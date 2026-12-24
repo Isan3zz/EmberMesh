@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=EmberMesh
+Comment=P2P AI Subscription Quota Mesh
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/embermesh.exe %u
+Terminal=false
+Type=Application
+Icon=embermesh.exe
+Categories=Utility;
+StartupWMClass=embermesh.exe
+
+ 

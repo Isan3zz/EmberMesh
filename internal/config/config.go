@@ -1,0 +1,261 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultLocalGatewayPort     = 17890
+	DefaultReservePrimaryPct    = 15.0
+	DefaultReserveSecondaryPct  = 10.0
+	DefaultExpiringOnlyMinutes  = 60
+	DefaultMaxConcurrentStreams = 2
+	MinConcurrentStreams        = 1
+	MaxConcurrentStreamsLimit   = 3
+)
+
+type RoutingMode string
+
+const (
+	RoutingModeManual    RoutingMode = "manual"
+	RoutingModeFailover  RoutingMode = "failover"
+	RoutingModeSmartBurn RoutingMode = "smart_burn"
+)
+
+type LendingMode string
+
+const (
+	LendingModeLocked            LendingMode = "locked"
+	LendingModeSharedWithReserve LendingMode = "shared_with_reserve"
+	LendingModeExpiringOnly      LendingMode = "expiring_only"
+)
+
+// LocalContributionStats tracks strictly zero-payload local counters (never prompts/code).
+type LocalContributionStats struct {
+	StatsDate               string `json:"stats_date,omitempty"`
+	TodayServedCount        int64  `json:"today_served_count"`
+	TotalServedCount        int64  `json:"total_served_count"`
+	TotalFailoverSavedCount int64  `json:"total_failover_saved_count"`
+	TotalServedDurationMs   int64  `json:"total_served_duration_ms"`
+}
+
+type Config struct {
+	LocalGatewayPort           int                    `json:"local_gateway_port"`
+	LocalGatewayAPIKey         string                 `json:"local_gateway_api_key,omitempty"`
+	OwnerLabel                 string                 `json:"owner_label,omitempty"`
+	RoutingMode                RoutingMode            `json:"routing_mode"`
+	TargetNodeID               string                 `json:"target_node_id,omitempty"`
+	AllowCrossProtocolFallback bool                   `json:"allow_cross_protocol_fallback"`
+	LendingMode                LendingMode            `json:"lending_mode"`
+	ReservePrimaryPct          float64                `json:"reserve_primary_pct"`
+	ReserveSecondaryPct        float64                `json:"reserve_secondary_pct"`
+	ExpiringOnlyMinutes        int                    `json:"expiring_only_minutes"`
+	MaxConcurrentStreams       int                    `json:"max_concurrent_streams"`
+	KeepAwake                  bool                   `json:"keep_awake"`
+	UpstreamAIProxyURL         string                 `json:"upstream_ai_proxy_url,omitempty"`
+	EnterpriseMeshProxyURL     string                 `json:"enterprise_mesh_proxy_url,omitempty"`
+	PairingSecret              string                 `json:"pairing_secret,omitempty"`
+	TailscaleAuthKey           string                 `json:"tailscale_auth_key,omitempty"`
+	TailscaleControlURL        string                 `json:"tailscale_control_url,omitempty"`
+	BlockedNodeIDs             []string               `json:"blocked_node_ids,omitempty"`
+	ApprovedExternalNodeIDs    []string               `json:"approved_external_node_ids,omitempty"`
+	LocalStats                 LocalContributionStats `json:"local_stats"`
+}
+
+func Default() Config {
+	return Config{
+		LocalGatewayPort:     DefaultLocalGatewayPort,
+		RoutingMode:          RoutingModeManual,
+		LendingMode:          LendingModeLocked,
+		ReservePrimaryPct:    DefaultReservePrimaryPct,
+		ReserveSecondaryPct:  DefaultReserveSecondaryPct,
+		ExpiringOnlyMinutes:  DefaultExpiringOnlyMinutes,
+		MaxConcurrentStreams: DefaultMaxConcurrentStreams,
+	}
+}
+
+// Normalize clamps out-of-range fields and ensures valid enum values.
+func (c *Config) Normalize() {
+	if c == nil {
+		return
+	}
+	if c.LocalGatewayPort <= 0 || c.LocalGatewayPort > 65535 {
+		c.LocalGatewayPort = DefaultLocalGatewayPort
+	}
+	switch c.RoutingMode {
+	case RoutingModeManual, RoutingModeFailover, RoutingModeSmartBurn:
+	default:
+		c.RoutingMode = RoutingModeManual
+	}
+	switch c.LendingMode {
+	case LendingModeLocked, LendingModeSharedWithReserve, LendingModeExpiringOnly:
+	default:
+		c.LendingMode = LendingModeLocked
+	}
+	if c.ReservePrimaryPct < 0 {
+		c.ReservePrimaryPct = DefaultReservePrimaryPct
+	} else if c.ReservePrimaryPct > 95 {
+		c.ReservePrimaryPct = 95
+	}
+	if c.ReserveSecondaryPct < 0 {
+		c.ReserveSecondaryPct = DefaultReserveSecondaryPct
+	} else if c.ReserveSecondaryPct > 95 {
+		c.ReserveSecondaryPct = 95
+	}
+	if c.ExpiringOnlyMinutes <= 0 {
+		c.ExpiringOnlyMinutes = DefaultExpiringOnlyMinutes
+	}
+	if c.MaxConcurrentStreams <= 0 {
+		c.MaxConcurrentStreams = DefaultMaxConcurrentStreams
+	} else if c.MaxConcurrentStreams < MinConcurrentStreams {
+		c.MaxConcurrentStreams = MinConcurrentStreams
+	} else if c.MaxConcurrentStreams > MaxConcurrentStreamsLimit {
+		c.MaxConcurrentStreams = MaxConcurrentStreamsLimit
+	}
+	c.OwnerLabel = strings.TrimSpace(c.OwnerLabel)
+	c.TargetNodeID = strings.TrimSpace(c.TargetNodeID)
+	c.LocalGatewayAPIKey = strings.TrimSpace(c.LocalGatewayAPIKey)
+	c.UpstreamAIProxyURL = strings.TrimSpace(c.UpstreamAIProxyURL)
+	c.EnterpriseMeshProxyURL = strings.TrimSpace(c.EnterpriseMeshProxyURL)
+	c.PairingSecret = strings.TrimSpace(c.PairingSecret)
+	c.TailscaleAuthKey = strings.TrimSpace(c.TailscaleAuthKey)
+	c.TailscaleControlURL = strings.TrimSpace(c.TailscaleControlURL)
+	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)
+	c.ApprovedExternalNodeIDs = dedupeTrimStrings(c.ApprovedExternalNodeIDs)
+}
+
+func (c *Config) IsNodeBlocked(nodeID string) bool {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return false
+	}
+	return slices.Contains(c.BlockedNodeIDs, id)
+}
+
+func (c *Config) SetNodeBlocked(nodeID string, blocked bool) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return
+	}
+	if blocked {
+		if !slices.Contains(c.BlockedNodeIDs, id) {
+			c.BlockedNodeIDs = append(c.BlockedNodeIDs, id)
+		}
+		return
+	}
+	c.BlockedNodeIDs = slices.DeleteFunc(c.BlockedNodeIDs, func(item string) bool {
+		return item == id
+	})
+}
+
+func (c *Config) IsExternalNodeApproved(nodeID string) bool {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return false
+	}
+	return slices.Contains(c.ApprovedExternalNodeIDs, id)
+}
+
+func (c *Config) ApproveExternalNode(nodeID string) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return
+	}
+	if !slices.Contains(c.ApprovedExternalNodeIDs, id) {
+		c.ApprovedExternalNodeIDs = append(c.ApprovedExternalNodeIDs, id)
+	}
+}
+
+func (c *Config) RolloverStatsIfNeeded(now time.Time) {
+	today := now.Format("2006-01-02")
+	if c.LocalStats.StatsDate != today {
+		c.LocalStats.StatsDate = today
+		c.LocalStats.TodayServedCount = 0
+	}
+}
+
+func (c *Config) RecordServedRequest(durationMs int64, now time.Time) {
+	c.RolloverStatsIfNeeded(now)
+	c.LocalStats.TodayServedCount++
+	c.LocalStats.TotalServedCount++
+	if durationMs > 0 {
+		c.LocalStats.TotalServedDurationMs += durationMs
+	}
+}
+
+func (c *Config) RecordFailoverSaved(now time.Time) {
+	c.RolloverStatsIfNeeded(now)
+	c.LocalStats.TotalFailoverSavedCount++
+}
+
+func dedupeTrimStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func AppDataDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "embermesh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func Load(path string) (Config, error) {
+	cfg := Default()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			cfg.Normalize()
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		def := Default()
+		def.Normalize()
+		return def, err
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func Save(path string, cfg Config) error {
+	cfg.Normalize()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}

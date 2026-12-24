@@ -1,0 +1,128 @@
+package mesh
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"embermesh/internal/quota"
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
+)
+
+func TestSanitizeHostname(t *testing.T) {
+	if got := sanitizeHostname("Work_MacBook.Pro "); got != "work-macbook-pro" {
+		t.Fatalf("unexpected sanitized hostname: %q", got)
+	}
+	if got := sanitizeHostname("!!!"); got != "node" {
+		t.Fatalf("expected fallback node, got %q", got)
+	}
+}
+
+func TestProxyIsolationUpdate(t *testing.T) {
+	if err := InitMeshProxyIsolation(""); err != nil {
+		t.Fatalf("InitMeshProxyIsolation failed: %v", err)
+	}
+	if err := UpdateEnterpriseMeshProxy("http://127.0.0.1:8080"); err != nil {
+		t.Fatalf("UpdateEnterpriseMeshProxy set failed: %v", err)
+	}
+	if enterpriseMeshProxy.Load() == nil || enterpriseMeshProxy.Load().String() != "http://127.0.0.1:8080" {
+		t.Fatalf("expected enterprise proxy stored, got %v", enterpriseMeshProxy.Load())
+	}
+	if err := UpdateEnterpriseMeshProxy(""); err != nil {
+		t.Fatalf("UpdateEnterpriseMeshProxy clear failed: %v", err)
+	}
+	if enterpriseMeshProxy.Load() != nil {
+		t.Fatalf("expected nil proxy after clear, got %v", enterpriseMeshProxy.Load())
+	}
+}
+
+func TestHMACSignAndVerify(t *testing.T) {
+	now := time.Unix(1766564500, 0)
+	req := httptest.NewRequest(http.MethodPost, "http://100.64.0.2:80/internal/v1/proxy/v1/responses", nil)
+	SignRequest(req, "pair-secret-1", "em-work-mac", now)
+
+	if err := VerifyRequest(req, "pair-secret-1", now.Add(30*time.Second)); err != nil {
+		t.Fatalf("expected valid HMAC within ±60s, got %v", err)
+	}
+	if err := VerifyRequest(req, "wrong-secret", now); err == nil {
+		t.Fatal("expected error with wrong secret")
+	}
+	if err := VerifyRequest(req, "pair-secret-1", now.Add(90*time.Second)); err == nil {
+		t.Fatal("expected replay window skew error")
+	}
+	// Tampered path must fail.
+	reqTampered := req.Clone(context.Background())
+	reqTampered.URL.Path = "/internal/v1/proxy/v1/messages"
+	if err := VerifyRequest(reqTampered, "pair-secret-1", now); err == nil {
+		t.Fatal("expected tampered path to fail verification")
+	}
+}
+
+type fakeWhoIs struct {
+	resp *apitype.WhoIsResponse
+	err  error
+}
+
+func (f fakeWhoIs) WhoIs(_ context.Context, _ string) (*apitype.WhoIsResponse, error) {
+	return f.resp, f.err
+}
+
+func TestGuardAuthMiddleware(t *testing.T) {
+	now := time.Unix(1766564500, 0)
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := CallerIdentityFromContext(r.Context())
+		if !ok || id.NodeID == "" {
+			t.Error("expected CallerIdentity in context")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// 1. Same personal account (non-tagged): allowed without HMAC.
+	personalWho := &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: "node-work", ComputedName: "em-work"},
+		UserProfile: &tailcfg.UserProfile{ID: 42, LoginName: "me@example.com"},
+	}
+	guard := NewGuard(fakeWhoIs{resp: personalWho}, 42, "pair-sec", nil)
+	guard.nowFn = func() time.Time { return now }
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:80/internal/v1/status", nil)
+	guard.AuthMiddleware(okHandler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected personal device 200, got %d", rec.Code)
+	}
+
+	// 2. Partner device without HMAC -> 401.
+	partnerWho := &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: "node-alex", ComputedName: "em-alex"},
+		UserProfile: &tailcfg.UserProfile{ID: 99, LoginName: "alex@example.com"},
+	}
+	guardPartner := NewGuard(fakeWhoIs{resp: partnerWho}, 42, "pair-sec", nil)
+	guardPartner.nowFn = func() time.Time { return now }
+
+	rec2 := httptest.NewRecorder()
+	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unsigned partner 401, got %d", rec2.Code)
+	}
+
+	// 3. Partner device with valid HMAC -> 200.
+	signedReq := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:80/internal/v1/status", nil)
+	SignRequest(signedReq, "pair-sec", "em-alex", now)
+	rec3 := httptest.NewRecorder()
+	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec3, signedReq)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected signed partner 200, got %d", rec3.Code)
+	}
+
+	// 4. Blocked partner device -> 403 with X-EM-Reject-Reason: caller_blocked.
+	guardPartner.UpdatePolicy("pair-sec", []string{"node-alex"})
+	rec4 := httptest.NewRecorder()
+	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec4, signedReq)
+	if rec4.Code != http.StatusForbidden || rec4.Header().Get(HeaderRejectReason) != quota.RejectCallerBlocked {
+		t.Fatalf("expected blocked partner 403 + caller_blocked, got code=%d reason=%q", rec4.Code, rec4.Header().Get(HeaderRejectReason))
+	}
+}

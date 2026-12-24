@@ -1,0 +1,117 @@
+package mcpserver
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type fakeController struct {
+	lastMode   string
+	lastTarget string
+	lastLend   string
+	lastKill   bool
+}
+
+func (f *fakeController) MCPSnapshot() (string, any, error) {
+	return "EmberMesh OK: remote em-home-pc", map[string]any{"routing_mode": "smart_burn"}, nil
+}
+
+func (f *fakeController) MCPSwitchRoute(mode, targetNode string) (string, any, error) {
+	f.lastMode = mode
+	f.lastTarget = targetNode
+	return "switched", map[string]any{"routing_mode": mode, "target_node_id": targetNode}, nil
+}
+
+func (f *fakeController) MCPSetLending(lendingMode string, killBorrowed bool) (string, any, error) {
+	f.lastLend = lendingMode
+	f.lastKill = killBorrowed
+	return "updated", map[string]any{"lending_mode": lendingMode}, nil
+}
+
+func postRPC(t *testing.T, h http.Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/mcp", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestStreamableHTTPMCPProtocol(t *testing.T) {
+	ctrl := &fakeController{}
+	srv := New(ctrl)
+
+	// 1. Initialize
+	rec := postRPC(t, srv, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initialize expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"protocolVersion":"2025-06-18"`) ||
+		!strings.Contains(rec.Body.String(), AppResourceMIME) {
+		t.Fatalf("unexpected initialize body: %s", rec.Body.String())
+	}
+
+	// 2. Notification returns 202 Accepted
+	recNotif := postRPC(t, srv, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if recNotif.Code != http.StatusAccepted {
+		t.Fatalf("notification expected 202, got %d", recNotif.Code)
+	}
+
+	// 3. tools/list declares aux_pane + global entrypoints and ui:// resourceUri
+	recTools := postRPC(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if recTools.Code != http.StatusOK {
+		t.Fatalf("tools/list expected 200, got %d", recTools.Code)
+	}
+	bodyStr := recTools.Body.String()
+	for _, want := range []string{
+		`"embermesh_dashboard"`,
+		`"embermesh_switch_route"`,
+		`"embermesh_set_lending"`,
+		`"embermesh_app_poll"`,
+		AppResourceURI,
+		`"aux_pane"`,
+		`"global"`,
+	} {
+		if !strings.Contains(bodyStr, want) {
+			t.Fatalf("tools/list missing %s: %s", want, bodyStr)
+		}
+	}
+
+	// 4. resources/read serves bundled single-file MCP App HTML
+	recRes := postRPC(t, srv, `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://embermesh/panel.html"}}`)
+	var resPayload struct {
+		Result struct {
+			Contents []struct {
+				URI      string `json:"uri"`
+				MimeType string `json:"mimeType"`
+				Text     string `json:"text"`
+			} `json:"contents"`
+		} `json:"result"`
+	}
+	if recRes.Code != http.StatusOK || json.Unmarshal(recRes.Body.Bytes(), &resPayload) != nil ||
+		len(resPayload.Result.Contents) != 1 ||
+		resPayload.Result.Contents[0].MimeType != AppResourceMIME ||
+		!strings.Contains(resPayload.Result.Contents[0].Text, "<!DOCTYPE html>") {
+		t.Fatalf("resources/read invalid: code=%d", recRes.Code)
+	}
+
+	// 5. tools/call switch_route & set_lending
+	recCall := postRPC(t, srv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"embermesh_switch_route","arguments":{"mode":"smart_burn","target_node":"em-home"}}}`)
+	if recCall.Code != http.StatusOK || ctrl.lastMode != "smart_burn" || ctrl.lastTarget != "em-home" {
+		t.Fatalf("switch_route failed: code=%d ctrl=%+v", recCall.Code, ctrl)
+	}
+
+	recLend := postRPC(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"embermesh_set_lending","arguments":{"lending_mode":"locked","kill_borrowed":true}}}`)
+	if recLend.Code != http.StatusOK || ctrl.lastLend != "locked" || !ctrl.lastKill {
+		t.Fatalf("set_lending failed: code=%d ctrl=%+v", recLend.Code, ctrl)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(recCall.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json response: %v", err)
+	}
+}

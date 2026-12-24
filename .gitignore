@@ -1,0 +1,10 @@
+.task/
+.wails/
+bin/
+*.exe
+*.syso
+*.bak
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+build/ios/xcode/wails-path.env

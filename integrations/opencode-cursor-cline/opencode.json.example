@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "embermesh": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "EmberMesh Local Mesh",
+      "options": {
+        "baseURL": "http://127.0.0.1:17890/v1",
+        "apiKey": "embermesh-local"
+      }
+    }
+  },
+  "mcp": {
+    "embermesh": {
+      "type": "remote",
+      "url": "http://127.0.0.1:17890/mcp"
+    }
+  }
+}

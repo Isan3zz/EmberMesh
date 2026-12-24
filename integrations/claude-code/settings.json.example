@@ -1,0 +1,10 @@
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:17890",
+    "ANTHROPIC_AUTH_TOKEN": "embermesh-local"
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/embermesh-statusline.sh"
+  }
+}

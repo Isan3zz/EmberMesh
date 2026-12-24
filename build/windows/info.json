@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "0.1.0",
+		"product_version": "0.1.0"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "0.1.0",
+			"ProductVersion": "0.1.0",
+			"CompanyName": "My Company",
+			"FileDescription": "P2P AI Subscription Quota Mesh",
+			"LegalCopyright": "© 2026, My Company",
+			"ProductName": "EmberMesh",
+			"Comments": "This is a comment"
+		}
+	}
+}
