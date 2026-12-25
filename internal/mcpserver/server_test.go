@@ -146,7 +146,11 @@ func runBridgeStdio(t *testing.T, scriptPath, mcpURL, input string) []map[string
 		}
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(line), &obj); err != nil {
-			t.Fatalf("invalid JSON line from bridge: %q err=%v", line, err)
+			preview := line
+			if len(preview) > 300 {
+				preview = preview[:300] + "..."
+			}
+			t.Fatalf("invalid JSON line from bridge (len=%d): %q err=%v", len(line), preview, err)
 		}
 		results = append(results, obj)
 	}
@@ -186,6 +190,17 @@ func TestMCPBridgeStdioOfflineAndOnline(t *testing.T) {
 	if len(offlineRes) != 3 {
 		t.Fatalf("expected 3 responses (notification suppressed), got %d", len(offlineRes))
 	}
+	offRead := findByID(t, offlineRes, 2)
+	offReadRes, _ := offRead["result"].(map[string]any)
+	offContents, _ := offReadRes["contents"].([]any)
+	if len(offContents) != 1 {
+		t.Fatalf("expected 1 offline resource content, got %+v", offRead)
+	}
+	offHTML, _ := offContents[0].(map[string]any)["text"].(string)
+	if !strings.Contains(offHTML, "<!DOCTYPE html>") || !strings.Contains(offHTML, "</html>") {
+		t.Fatalf("offline panel.html truncated (len=%d)", len(offHTML))
+	}
+
 	offCall := findByID(t, offlineRes, 3)
 	callResult, _ := offCall["result"].(map[string]any)
 	sc, _ := callResult["structuredContent"].(map[string]any)
@@ -200,6 +215,17 @@ func TestMCPBridgeStdioOfflineAndOnline(t *testing.T) {
 	if len(onlineRes) != 3 {
 		t.Fatalf("expected 3 online responses, got %d", len(onlineRes))
 	}
+	liveRead := findByID(t, onlineRes, 2)
+	liveReadRes, _ := liveRead["result"].(map[string]any)
+	liveContents, _ := liveReadRes["contents"].([]any)
+	if len(liveContents) != 1 {
+		t.Fatalf("expected 1 live resource content, got %+v", liveRead)
+	}
+	liveHTML, _ := liveContents[0].(map[string]any)["text"].(string)
+	if !strings.Contains(liveHTML, "<!DOCTYPE html>") || !strings.Contains(liveHTML, "</html>") {
+		t.Fatalf("live panel.html truncated (len=%d)", len(liveHTML))
+	}
+
 	liveCall := findByID(t, onlineRes, 3)
 	liveResult, _ := liveCall["result"].(map[string]any)
 	liveSC, _ := liveResult["structuredContent"].(map[string]any)

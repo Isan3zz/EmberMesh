@@ -63,10 +63,12 @@ function postLoopbackHTTP(mcpUrl, rawBody, timeoutMs = 5000) {
         port: u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80,
         path: u.pathname + u.search,
         method: 'POST',
+        agent: false,
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': payload.length,
           Accept: 'application/json',
+          Connection: 'close',
         },
         timeout: timeoutMs,
       },
@@ -401,15 +403,21 @@ async function processPayload(rawText) {
   }
 }
 
+let writeQueue = Promise.resolve()
+
 function writeFrame(obj, useContentLength) {
-  if (obj === null || obj === undefined) return
+  if (obj === null || obj === undefined) return writeQueue
   const json = JSON.stringify(obj)
-  if (useContentLength) {
-    const byteLen = Buffer.byteLength(json, 'utf8')
-    process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`)
-  } else {
-    process.stdout.write(`${json}\n`)
-  }
+  const frame = useContentLength
+    ? `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`
+    : `${json}\n`
+  writeQueue = writeQueue.then(
+    () =>
+      new Promise((resolve) => {
+        process.stdout.write(frame, 'utf8', () => resolve())
+      }),
+  )
+  return writeQueue
 }
 
 let inBuf = Buffer.alloc(0)
@@ -418,7 +426,9 @@ let stdinEnded = false
 
 function maybeExit() {
   if (stdinEnded && pendingCount === 0) {
-    process.exit(0)
+    void writeQueue.then(() => {
+      process.exit(0)
+    })
   }
 }
 
