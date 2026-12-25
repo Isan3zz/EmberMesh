@@ -420,10 +420,40 @@ func (e *EmbeddedEngine) ListCredentials() []CredentialSummary {
 			if plan, ok := a.Metadata["plan_type"].(string); ok {
 				summary.PlanType = strings.TrimSpace(plan)
 			}
+			if summary.PlanType == "" {
+				for _, key := range []string{"paid_tier", "tier", "current_tier"} {
+					if rawTier, ok := a.Metadata[key].(string); ok {
+						if norm := normalizeCredentialTier(rawTier); norm != "" {
+							summary.PlanType = norm
+							break
+						}
+					}
+				}
+			}
 		}
 		res = append(res, summary)
 	}
 	return res
+}
+
+func normalizeCredentialTier(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.Contains(s, "ultra"):
+		return "ultra"
+	case strings.Contains(s, "pro"):
+		return "pro"
+	case strings.Contains(s, "plus"):
+		return "plus"
+	case strings.Contains(s, "team"):
+		return "team"
+	case strings.Contains(s, "enterprise"):
+		return "enterprise"
+	case strings.Contains(s, "free"):
+		return "free"
+	default:
+		return ""
+	}
 }
 
 // DeleteCredential removes a managed credential via CPA management API and cleans up local state.

@@ -36,7 +36,7 @@ const (
 
 // Controller decouples the MCP server from internal/app to avoid circular imports.
 type Controller interface {
-	MCPSnapshot() (summaryText string, structured any, err error)
+	MCPSnapshot(forceRefresh bool) (summaryText string, structured any, err error)
 	MCPSwitchRoute(mode, targetNode string) (summaryText string, structured any, err error)
 	MCPSetLending(lendingMode string, killBorrowed bool) (summaryText string, structured any, err error)
 }
@@ -267,8 +267,13 @@ func (s *Server) handleToolsList() map[string]any {
 				"title":       "EmberMesh 算力看板",
 				"description": "Inspect live EmberMesh quota source attribution (whether requests consume local quota or a remote peer's quota), 5h/7d remaining quotas across all discovered nodes, recent request history, and open the live EmberMesh control panel.",
 				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
+					"type": "object",
+					"properties": map[string]any{
+						"refresh": map[string]any{
+							"type":        "boolean",
+							"description": "Set true to trigger an active upstream quota refresh (debounced).",
+						},
+					},
 				},
 				"_meta": map[string]any{
 					"ui": map[string]any{
@@ -335,8 +340,13 @@ func (s *Server) handleToolsList() map[string]any {
 				"title":       "Poll Live EmberMesh Snapshot",
 				"description": "App-only live polling tool for refreshing the embedded EmberMesh dashboard.",
 				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
+					"type": "object",
+					"properties": map[string]any{
+						"refresh": map[string]any{
+							"type":        "boolean",
+							"description": "Set true when user clicks Refresh to force an active upstream quota check.",
+						},
+					},
 				},
 				"_meta": map[string]any{
 					"ui": map[string]any{
@@ -368,7 +378,13 @@ func (s *Server) handleToolsCall(rawParams json.RawMessage) (any, *rpcError) {
 
 	switch strings.TrimSpace(params.Name) {
 	case "embermesh_dashboard", "embermesh_app_poll":
-		text, structured, err = s.ctrl.MCPSnapshot()
+		var args struct {
+			Refresh bool `json:"refresh"`
+		}
+		if len(params.Arguments) > 0 {
+			_ = json.Unmarshal(params.Arguments, &args)
+		}
+		text, structured, err = s.ctrl.MCPSnapshot(args.Refresh)
 	case "embermesh_switch_route":
 		var args struct {
 			Mode       string `json:"mode"`

@@ -37,12 +37,22 @@ type QuotaWindow struct {
 	ResetAtUnix  int64       `json:"reset_at_unix"`
 }
 
+type QuotaPool struct {
+	ID                 string        `json:"id"`
+	Label              string        `json:"label"`
+	AvailableForCaller bool          `json:"available_for_caller"`
+	SupportedProtocols []string      `json:"supported_protocols,omitempty"`
+	Windows            []QuotaWindow `json:"windows"`
+}
+
 type ProviderStatus struct {
 	Provider           string        `json:"provider"`
+	DisplayName        string        `json:"display_name,omitempty"`
 	PlanType           string        `json:"plan_type"`
 	AvailableForCaller bool          `json:"available_for_caller"`
 	SupportedProtocols []string      `json:"supported_protocols"`
 	Windows            []QuotaWindow `json:"windows"`
+	Pools              []QuotaPool   `json:"pools,omitempty"`
 	TelemetrySource    string        `json:"telemetry_source"`
 	UpdatedAtUnix      int64         `json:"updated_at_unix"`
 	AccountCount       int           `json:"account_count,omitempty"`

@@ -13,13 +13,15 @@ import (
 )
 
 type fakeController struct {
-	lastMode   string
-	lastTarget string
-	lastLend   string
-	lastKill   bool
+	lastMode    string
+	lastTarget  string
+	lastLend    string
+	lastKill    bool
+	lastRefresh bool
 }
 
-func (f *fakeController) MCPSnapshot() (string, any, error) {
+func (f *fakeController) MCPSnapshot(forceRefresh bool) (string, any, error) {
+	f.lastRefresh = forceRefresh
 	return "EmberMesh OK: remote em-home-pc", map[string]any{"routing_mode": "smart_burn"}, nil
 }
 
@@ -111,6 +113,11 @@ func TestStreamableHTTPMCPProtocol(t *testing.T) {
 	recLend := postRPC(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"embermesh_set_lending","arguments":{"lending_mode":"locked","kill_borrowed":true}}}`)
 	if recLend.Code != http.StatusOK || ctrl.lastLend != "locked" || !ctrl.lastKill {
 		t.Fatalf("set_lending failed: code=%d ctrl=%+v", recLend.Code, ctrl)
+	}
+
+	recRefresh := postRPC(t, srv, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"embermesh_app_poll","arguments":{"refresh":true}}}`)
+	if recRefresh.Code != http.StatusOK || !ctrl.lastRefresh {
+		t.Fatalf("app_poll refresh failed: code=%d ctrl=%+v", recRefresh.Code, ctrl)
 	}
 
 	var parsed map[string]any

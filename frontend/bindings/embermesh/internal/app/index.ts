@@ -6,7 +6,7 @@ export {
     AppService
 };
 
-export type {
+export {
     AppInfo,
     HostPolicyInput,
     MeshSnapshot,

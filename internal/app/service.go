@@ -113,6 +113,7 @@ type AppService struct {
 	outboundRecords    []quota.OutboundRecord
 	sessionSelfCount   int64
 	sessionRemoteCount int64
+	lastMCPRefresh     time.Time
 	cancel             context.CancelFunc
 }
 
@@ -702,7 +703,31 @@ func (s *AppService) GetAgentConfigSnippets() ([]agentcfg.AgentSnippet, error) {
 
 func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, error) {
 	cfg := s.GetConfig()
-	return agentcfg.Apply(agentType, "", cfg.LocalGatewayPort, cfg.LocalGatewayAPIKey)
+	res, err := agentcfg.Apply(agentType, "", cfg.LocalGatewayPort, cfg.LocalGatewayAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && res.Applied && strings.EqualFold(strings.TrimSpace(agentType), "codex") && s.engine != nil {
+		hasCodex := false
+		for _, cred := range s.engine.ListCredentials() {
+			if quota.CanonicalProvider(cred.Provider) == "codex" {
+				hasCodex = true
+				break
+			}
+		}
+		if !hasCodex {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			if errImport := s.engine.ImportLocalCodexAuth(ctx, ""); errImport == nil {
+				if s.collector != nil {
+					s.collector.RefreshActiveNow(ctx)
+				}
+				s.emitMeshSnapshot()
+				res.Message += "（已自动同步导入本机 ~/.codex/auth.json 凭证）"
+			}
+			cancel()
+		}
+	}
+	return res, nil
 }
 
 func (s *AppService) SetMiniMode(mini bool) {
@@ -732,7 +757,33 @@ func (s *AppService) HideToTray() {
 }
 
 // MCPSnapshot implements mcpserver.Controller for built-in :17890/mcp.
-func (s *AppService) MCPSnapshot() (string, any, error) {
+func (s *AppService) MCPSnapshot(forceRefresh bool) (string, any, error) {
+	needRefresh := false
+	if s.collector != nil {
+		if forceRefresh {
+			s.mu.Lock()
+			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
+				s.lastMCPRefresh = time.Now()
+				needRefresh = true
+			}
+			s.mu.Unlock()
+		} else if s.collector.HasUnpolledCredentials() {
+			s.mu.Lock()
+			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
+				s.lastMCPRefresh = time.Now()
+				needRefresh = true
+			}
+			s.mu.Unlock()
+		}
+	}
+	if needRefresh {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.collector.RefreshActiveNow(ctx)
+		if forceRefresh && s.node != nil {
+			s.node.RefreshPeers(ctx)
+		}
+		cancel()
+	}
 	snap := s.buildSnapshot()
 	return formatMCPSummary(snap), snap, nil
 }
@@ -834,13 +885,50 @@ func formatMCPSummary(snap *MeshSnapshot) string {
 		}
 		var parts []string
 		for _, p := range n.Status.Providers {
+			title := formatProviderTitle(p)
+			if len(p.Pools) > 0 {
+				var sub []string
+				for _, pool := range p.Pools {
+					poolView := quota.ProviderStatus{Provider: p.Provider, Windows: pool.Windows}
+					if rem, _, ok := quota.PrimaryWindowSummary(&poolView); ok {
+						sub = append(sub, fmt.Sprintf("%s %.0f%%", pool.Label, rem))
+					}
+				}
+				if len(sub) > 0 {
+					parts = append(parts, fmt.Sprintf("%s (%s)", title, strings.Join(sub, " / ")))
+					continue
+				}
+			}
 			if rem, _, ok := quota.PrimaryWindowSummary(&p); ok {
-				parts = append(parts, fmt.Sprintf("%s %.0f%%", p.Provider, rem))
+				parts = append(parts, fmt.Sprintf("%s %.0f%%", title, rem))
 			}
 		}
 		fmt.Fprintf(&b, "- [%s] %s (%s, %dms): %s\n", tag, n.Hostname, n.ConnectionMode, n.LatencyMs, strings.Join(parts, ", "))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func formatProviderTitle(p quota.ProviderStatus) string {
+	base := p.DisplayName
+	if base == "" {
+		switch p.Provider {
+		case "codex":
+			base = "Codex"
+		case "claude":
+			base = "Claude"
+		case "gemini":
+			base = "Gemini"
+		case "copilot":
+			base = "Copilot"
+		default:
+			base = p.Provider
+		}
+	}
+	plan := strings.TrimSpace(strings.ToLower(p.PlanType))
+	if plan == "" || plan == "standard" {
+		return base
+	}
+	return base + " " + strings.ToUpper(plan[:1]) + plan[1:]
 }
 
 const maxRecentOutboundRecords = 15
