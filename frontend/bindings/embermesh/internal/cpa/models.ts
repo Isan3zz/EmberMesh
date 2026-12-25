@@ -49,6 +49,47 @@ export class CredentialSummary {
     }
 }
 
+/**
+ * DetectedLocalAuth describes a locally signed-in AI client credential discovered
+ * on disk or in the OS credential store without exposing raw tokens.
+ */
+export class DetectedLocalAuth {
+    "provider": string;
+    "client_name": string;
+    "source": string;
+    "account_hint": string;
+    "already_imported": boolean;
+
+    /** Creates a new DetectedLocalAuth instance. */
+    constructor($$source: Partial<DetectedLocalAuth> = {}) {
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
+        }
+        if (!("client_name" in $$source)) {
+            this["client_name"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("account_hint" in $$source)) {
+            this["account_hint"] = "";
+        }
+        if (!("already_imported" in $$source)) {
+            this["already_imported"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DetectedLocalAuth instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DetectedLocalAuth {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DetectedLocalAuth($$parsedSource as Partial<DetectedLocalAuth>);
+    }
+}
+
 export class OAuthStartResult {
     "provider": string;
     "status": string;

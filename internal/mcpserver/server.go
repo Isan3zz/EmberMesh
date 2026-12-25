@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,24 @@ const (
 	ServerVersion   = "0.1.0"
 	SessionIDValue  = "embermesh-local"
 )
+
+var activeResourceURI = func() string {
+	sum := sha256.Sum256([]byte(panelHTML))
+	return fmt.Sprintf("ui://embermesh/panel-%x.html", sum[:4])
+}()
+
+// ActiveResourceURI returns the content-hashed ui:// URI for the bundled panel HTML
+// so MCP App hosts bust stale iframe/resource caches across binary upgrades.
+func ActiveResourceURI() string {
+	return activeResourceURI
+}
+
+func isPanelResourceURI(uri string) bool {
+	if uri == AppResourceURI || uri == activeResourceURI {
+		return true
+	}
+	return strings.HasPrefix(uri, "ui://embermesh/panel-") && strings.HasSuffix(uri, ".html")
+}
 
 // Controller decouples the MCP server from internal/app to avoid circular imports.
 type Controller interface {
@@ -213,7 +232,7 @@ func (s *Server) handleResourcesList() map[string]any {
 	return map[string]any{
 		"resources": []map[string]any{
 			{
-				"uri":         AppResourceURI,
+				"uri":         activeResourceURI,
 				"name":        "EmberMesh Quota & Routing Dashboard",
 				"description": "Live EmberMesh quota source attribution (local vs remote peer), 5h/weekly bars, and 1-click routing switcher.",
 				"mimeType":    AppResourceMIME,
@@ -237,13 +256,14 @@ func (s *Server) handleResourcesRead(rawParams json.RawMessage) (any, *rpcError)
 	if err := json.Unmarshal(rawParams, &params); err != nil || strings.TrimSpace(params.URI) == "" {
 		return nil, &rpcError{Code: -32602, Message: "uri parameter is required"}
 	}
-	if strings.TrimSpace(params.URI) != AppResourceURI {
+	reqURI := strings.TrimSpace(params.URI)
+	if !isPanelResourceURI(reqURI) {
 		return nil, &rpcError{Code: -32002, Message: "resource not found: " + params.URI}
 	}
 	return map[string]any{
 		"contents": []map[string]any{
 			{
-				"uri":      AppResourceURI,
+				"uri":      reqURI,
 				"mimeType": AppResourceMIME,
 				"text":     panelHTML,
 				"_meta": map[string]any{
@@ -277,7 +297,7 @@ func (s *Server) handleToolsList() map[string]any {
 				},
 				"_meta": map[string]any{
 					"ui": map[string]any{
-						"resourceUri": AppResourceURI,
+						"resourceUri": activeResourceURI,
 						"visibility":  []string{"model", "app"},
 					},
 					"com.google.antigravity/ui": map[string]any{

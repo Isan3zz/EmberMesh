@@ -77,7 +77,7 @@ func TestStreamableHTTPMCPProtocol(t *testing.T) {
 		`"embermesh_switch_route"`,
 		`"embermesh_set_lending"`,
 		`"embermesh_app_poll"`,
-		AppResourceURI,
+		ActiveResourceURI(),
 		`"aux_pane"`,
 		`"global"`,
 	} {
@@ -86,22 +86,25 @@ func TestStreamableHTTPMCPProtocol(t *testing.T) {
 		}
 	}
 
-	// 4. resources/read serves bundled single-file MCP App HTML
-	recRes := postRPC(t, srv, `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://embermesh/panel.html"}}`)
-	var resPayload struct {
-		Result struct {
-			Contents []struct {
-				URI      string `json:"uri"`
-				MimeType string `json:"mimeType"`
-				Text     string `json:"text"`
-			} `json:"contents"`
-		} `json:"result"`
-	}
-	if recRes.Code != http.StatusOK || json.Unmarshal(recRes.Body.Bytes(), &resPayload) != nil ||
-		len(resPayload.Result.Contents) != 1 ||
-		resPayload.Result.Contents[0].MimeType != AppResourceMIME ||
-		!strings.Contains(resPayload.Result.Contents[0].Text, "<!DOCTYPE html>") {
-		t.Fatalf("resources/read invalid: code=%d", recRes.Code)
+	// 4. resources/read serves bundled single-file MCP App HTML for both canonical and hashed URIs
+	for _, targetURI := range []string{AppResourceURI, ActiveResourceURI()} {
+		recRes := postRPC(t, srv, `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"`+targetURI+`"}}`)
+		var resPayload struct {
+			Result struct {
+				Contents []struct {
+					URI      string `json:"uri"`
+					MimeType string `json:"mimeType"`
+					Text     string `json:"text"`
+				} `json:"contents"`
+			} `json:"result"`
+		}
+		if recRes.Code != http.StatusOK || json.Unmarshal(recRes.Body.Bytes(), &resPayload) != nil ||
+			len(resPayload.Result.Contents) != 1 ||
+			resPayload.Result.Contents[0].URI != targetURI ||
+			resPayload.Result.Contents[0].MimeType != AppResourceMIME ||
+			!strings.Contains(resPayload.Result.Contents[0].Text, "<!DOCTYPE html>") {
+			t.Fatalf("resources/read(%s) invalid: code=%d", targetURI, recRes.Code)
+		}
 	}
 
 	// 5. tools/call switch_route & set_lending

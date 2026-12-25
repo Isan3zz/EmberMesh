@@ -25,6 +25,7 @@ export class Config {
     "tailscale_control_url"?: string;
     "blocked_node_ids"?: string[];
     "approved_external_node_ids"?: string[];
+    "skipped_auto_import_providers"?: string[];
     "local_stats": LocalContributionStats;
 
     /** Creates a new Config instance. */
@@ -69,7 +70,8 @@ export class Config {
     static createFrom($$source: any = {}): Config {
         const $$createField17_0 = $$createType0;
         const $$createField18_0 = $$createType0;
-        const $$createField19_0 = $$createType1;
+        const $$createField19_0 = $$createType0;
+        const $$createField20_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("blocked_node_ids" in $$parsedSource) {
             $$parsedSource["blocked_node_ids"] = $$createField17_0($$parsedSource["blocked_node_ids"]);
@@ -77,8 +79,11 @@ export class Config {
         if ("approved_external_node_ids" in $$parsedSource) {
             $$parsedSource["approved_external_node_ids"] = $$createField18_0($$parsedSource["approved_external_node_ids"]);
         }
+        if ("skipped_auto_import_providers" in $$parsedSource) {
+            $$parsedSource["skipped_auto_import_providers"] = $$createField19_0($$parsedSource["skipped_auto_import_providers"]);
+        }
         if ("local_stats" in $$parsedSource) {
-            $$parsedSource["local_stats"] = $$createField19_0($$parsedSource["local_stats"]);
+            $$parsedSource["local_stats"] = $$createField20_0($$parsedSource["local_stats"]);
         }
         return new Config($$parsedSource as Partial<Config>);
     }

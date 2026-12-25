@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AppService } from '../../bindings/embermesh/internal/app'
-import type { CredentialSummary, OAuthStartResult } from '../../bindings/embermesh/internal/cpa/models'
-import { IconChevronLeft, IconCopy, IconShield } from './Icons'
+import type { CredentialSummary, DetectedLocalAuth, OAuthStartResult } from '../../bindings/embermesh/internal/cpa/models'
+import { IconChevronLeft, IconCopy, IconRefresh, IconShield } from './Icons'
 
 interface AccountsDrawerProps {
   onClose: () => void
@@ -11,12 +11,13 @@ interface AccountsDrawerProps {
 const PROVIDERS = [
   { id: 'codex', name: 'OpenAI Codex', badge: '推荐', desc: 'ChatGPT Plus / Pro' },
   { id: 'claude', name: 'Claude Code', badge: 'Anthropic', desc: 'Claude Pro / Max' },
-  { id: 'gemini', name: 'Gemini CLI', badge: 'Google', desc: 'Google AI / Antigravity' },
+  { id: 'gemini', name: 'Google Antigravity', badge: 'Google', desc: 'Gemini Pro / Ultra' },
   { id: 'copilot', name: 'GitHub Copilot', badge: 'GitHub', desc: 'Copilot Subscription' },
 ]
 
 export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
   const [creds, setCreds] = useState<CredentialSummary[]>([])
+  const [detected, setDetected] = useState<DetectedLocalAuth[]>([])
   const [oauth, setOauth] = useState<OAuthStartResult | null>(null)
   const [oauthStatus, setOauthStatus] = useState<string>('')
   const [callbackInput, setCallbackInput] = useState('')
@@ -27,8 +28,12 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
 
   const loadCreds = async () => {
     try {
-      const list = await AppService.ListLocalCredentials()
+      const [list, localList] = await Promise.all([
+        AppService.ListLocalCredentials(),
+        AppService.DetectLocalCredentials(),
+      ])
       setCreds(list ?? [])
+      setDetected(localList ?? [])
     } catch (e) {
       setMessage({ type: 'err', text: String(e) })
     }
@@ -116,12 +121,16 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
     }
   }
 
-  const importLocalCodex = async () => {
+  const syncLocalAuths = async (provider: string) => {
     setBusy(true)
     setMessage(null)
     try {
-      await AppService.ImportLocalCodexAuth('')
-      setMessage({ type: 'ok', text: '已从 ~/.codex/auth.json 导入至隔离目录' })
+      const synced = await AppService.SyncLocalCredentials(provider)
+      if (!synced || synced.length === 0) {
+        setMessage({ type: 'err', text: '未检测到可导入的本机已登录凭证' })
+      } else {
+        setMessage({ type: 'ok', text: `已直接识别并同步：${synced.join('、')}` })
+      }
       await loadCreds()
       onChanged()
     } catch (e) {
@@ -235,18 +244,83 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
           </div>
         )}
 
+        {/* Auto-Detected Local Accounts */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-zinc-500">
+              本机已登录账号 ({detected.length})
+            </span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void loadCreds()}
+                className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 transition cursor-pointer"
+                title="重新扫描本机已登录账号"
+              >
+                <IconRefresh size={11} />
+                <span>扫描</span>
+              </button>
+              {detected.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void syncLocalAuths('all')}
+                  className="text-[11px] text-zinc-300 hover:text-white font-medium transition cursor-pointer"
+                >
+                  全部同步
+                </button>
+              )}
+            </div>
+          </div>
+          {detected.length === 0 ? (
+            <div className="rounded-xl px-3 py-2.5 bg-white/[0.02] border border-white/[0.06] text-[11px] text-zinc-500">
+              未检测到本机已登录的 Antigravity / Codex / Claude Code 凭证，可使用下方浏览器授权添加。
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {detected.map((item) => (
+                <div
+                  key={`${item.provider}:${item.source}`}
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-white/[0.025] border border-white/[0.06]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11.5px] font-medium text-zinc-100 truncate">
+                        {item.client_name}
+                      </span>
+                      {item.already_imported && (
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 shrink-0">
+                          已同步
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] text-zinc-500 truncate">
+                      {item.account_hint} · {item.source}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void syncLocalAuths(item.provider)}
+                    className={`px-2.5 py-1 rounded-md text-[10.5px] font-medium border transition shrink-0 cursor-pointer ${
+                      item.already_imported
+                        ? 'bg-transparent border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+                        : 'bg-zinc-100 border-zinc-100 text-zinc-950 hover:bg-white'
+                    }`}
+                  >
+                    {item.already_imported ? '重新同步' : '一键导入'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* OAuth Login Grid */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-zinc-500">添加订阅账号</span>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={importLocalCodex}
-              className="text-[11px] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
-            >
-              导入 ~/.codex/auth.json
-            </button>
+            <span className="text-[11px] font-medium text-zinc-500">浏览器授权添加 / 切换其他账号</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
             {PROVIDERS.map((p) => (

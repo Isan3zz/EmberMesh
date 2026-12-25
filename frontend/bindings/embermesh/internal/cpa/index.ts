@@ -3,6 +3,7 @@
 
 export {
     CredentialSummary,
+    DetectedLocalAuth,
     OAuthStartResult,
     OAuthStatusResult
 } from "./models.js";

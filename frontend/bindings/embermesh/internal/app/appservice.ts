@@ -39,31 +39,37 @@ export function ApplyAgentConfig(agentType: string): $CancellablePromise<agentcf
     });
 }
 
+export function DetectLocalCredentials(): $CancellablePromise<cpa$0.DetectedLocalAuth[]> {
+    return $Call.ByID(3907134725).then(($result: any) => {
+        return $$createType4($result);
+    });
+}
+
 export function GeneratePairingSecret(): $CancellablePromise<string> {
     return $Call.ByID(1806827230);
 }
 
 export function GetAgentConfigSnippets(): $CancellablePromise<agentcfg$0.AgentSnippet[]> {
     return $Call.ByID(808664712).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType6($result);
     });
 }
 
 export function GetConfig(): $CancellablePromise<config$0.Config> {
     return $Call.ByID(3703821677).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType7($result);
     });
 }
 
 export function GetMeshSnapshot(): $CancellablePromise<$models.MeshSnapshot | null> {
     return $Call.ByID(198346718).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType9($result);
     });
 }
 
 export function GetSelfStatus(): $CancellablePromise<quota$0.NodeStatus> {
     return $Call.ByID(3796070803).then(($result: any) => {
-        return $$createType8($result);
+        return $$createType10($result);
     });
 }
 
@@ -84,7 +90,7 @@ export function KillBorrowedStreams(): $CancellablePromise<number> {
 
 export function ListLocalCredentials(): $CancellablePromise<cpa$0.CredentialSummary[]> {
     return $Call.ByID(3012885402).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType12($result);
     });
 }
 
@@ -111,13 +117,13 @@ export function MCPSwitchRoute(mode: string, targetNode: string): $CancellablePr
 
 export function PollProviderOAuth(state: string): $CancellablePromise<cpa$0.OAuthStatusResult | null> {
     return $Call.ByID(1168991836, state).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType14($result);
     });
 }
 
 export function RefreshMesh(): $CancellablePromise<$models.MeshSnapshot | null> {
     return $Call.ByID(1587130513).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType9($result);
     });
 }
 
@@ -147,7 +153,7 @@ export function SetWindowPinned(pinned: boolean): $CancellablePromise<void> {
 
 export function StartProviderOAuth(provider: string, openBrowser: boolean): $CancellablePromise<cpa$0.OAuthStartResult | null> {
     return $Call.ByID(3156703525, provider, openBrowser).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType16($result);
     });
 }
 
@@ -157,6 +163,16 @@ export function StartTailscaleLogin(openBrowser: boolean): $CancellablePromise<s
 
 export function SubmitProviderOAuthCallback(provider: string, state: string, redirectURL: string): $CancellablePromise<void> {
     return $Call.ByID(3138951508, provider, state, redirectURL);
+}
+
+/**
+ * SyncLocalCredentials imports locally signed-in client accounts (Antigravity, Codex,
+ * Claude Code) into embedded CPA without browser OAuth callbacks.
+ */
+export function SyncLocalCredentials(provider: string): $CancellablePromise<string[]> {
+    return $Call.ByID(1403185837, provider).then(($result: any) => {
+        return $$createType17($result);
+    });
 }
 
 /**
@@ -177,15 +193,18 @@ export function UpdateNetworkConfig(input: $models.NetworkConfigInput): $Cancell
 const $$createType0 = $models.AppInfo.createFrom;
 const $$createType1 = agentcfg$0.ApplyResult.createFrom;
 const $$createType2 = $Create.Nullable($$createType1);
-const $$createType3 = agentcfg$0.AgentSnippet.createFrom;
+const $$createType3 = cpa$0.DetectedLocalAuth.createFrom;
 const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = config$0.Config.createFrom;
-const $$createType6 = $models.MeshSnapshot.createFrom;
-const $$createType7 = $Create.Nullable($$createType6);
-const $$createType8 = quota$0.NodeStatus.createFrom;
-const $$createType9 = cpa$0.CredentialSummary.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = cpa$0.OAuthStatusResult.createFrom;
-const $$createType12 = $Create.Nullable($$createType11);
-const $$createType13 = cpa$0.OAuthStartResult.createFrom;
+const $$createType5 = agentcfg$0.AgentSnippet.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = config$0.Config.createFrom;
+const $$createType8 = $models.MeshSnapshot.createFrom;
+const $$createType9 = $Create.Nullable($$createType8);
+const $$createType10 = quota$0.NodeStatus.createFrom;
+const $$createType11 = cpa$0.CredentialSummary.createFrom;
+const $$createType12 = $Create.Array($$createType11);
+const $$createType13 = cpa$0.OAuthStatusResult.createFrom;
 const $$createType14 = $Create.Nullable($$createType13);
+const $$createType15 = cpa$0.OAuthStartResult.createFrom;
+const $$createType16 = $Create.Nullable($$createType15);
+const $$createType17 = $Create.Array($Create.Any);
