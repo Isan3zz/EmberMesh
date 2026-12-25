@@ -7,7 +7,7 @@
 [![Tailscale tsnet](https://img.shields.io/badge/Mesh-tsnet%20WireGuard-4B5563)](https://tailscale.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
 
-EmberMesh 把成熟的 AI 多协议引擎（同进程免 Fork 内嵌 `CLIProxyAPI/v8` SDK）装进免提权的用户态 P2P 加密网格（`tailscale.com/tsnet`）中，封装为**单进程、单二进制原生桌面托盘客户端**（Windows / macOS / Linux）。
+EmberMesh 把成熟的 AI 多协议引擎（同进程免 Fork 内嵌 [`CLIProxyAPI/v8`](https://github.com/router-for-me/CLIProxyAPI) SDK）装进免提权的用户态 P2P 加密网格（[`tailscale.com/tsnet`](https://github.com/tailscale/tailscale)）中，基于 [`Wails v3`](https://github.com/wailsapp/wails) 封装为**单进程、单二进制原生桌面托盘客户端**（Windows / macOS / Linux）。
 
 让你的办公电脑在**零管理员权限、零个人 Token 落盘**的前提下，直接通过端到端加密隧道借用家里主力机（或熟人开发搭子即将过期的临期闲置额度）的原生住宅宽带出口进行无状态推理；所有代码读写与工具执行仍 100% 留在本地。
 
@@ -127,6 +127,18 @@ go build -tags "production,ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,
 - 源码级技术规格与避坑手册：[docs/TECH_SPEC.md](./docs/TECH_SPEC.md)
 - 多 Agent 接入与实时额度归属指南：[docs/AGENTS_GUIDE.md](./docs/AGENTS_GUIDE.md)
 
+## 致谢（Acknowledgments）
+
+EmberMesh 站在以下优秀开源项目的肩膀上构建，特此向相关作者与社区致谢：
+
+- **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)**（MIT）：提供同进程内嵌的多协议互转、隔离式多渠道 OAuth 托管、uTLS 指纹握手与实时限额响应头信号提取能力。
+- **[Tailscale (`tsnet`)](https://github.com/tailscale/tailscale)**（BSD-3-Clause）：提供零公网服务器、免管理员权限的用户态 P2P 加密组网能力（底层网络栈基于 [wireguard-go](https://github.com/WireGuard/wireguard-go) 与 [gVisor](https://github.com/google/gvisor)）。
+- **[Wails v3](https://github.com/wailsapp/wails)**（MIT）：提供轻量级跨平台单二进制原生系统托盘与 WebView 容器框架。
+- **[MCP Apps SDK (`@modelcontextprotocol/ext-apps`)](https://github.com/modelcontextprotocol/ext-apps)**（MIT / Apache-2.0）：提供内置 `/mcp` 服务的交互式实时监控看板能力。
+- **[React](https://github.com/facebook/react)**、**[Tailwind CSS](https://github.com/tailwindlabs/tailwindcss)** 与 **[Inter](https://github.com/rsms/inter)**：构建客户端界面与字体排版体验。
+
+完整的第三方依赖仓库清单与许可证全文详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
 ## License
 
-[MIT](./LICENSE)
+本项目采用 [MIT](./LICENSE) 许可证发布；第三方开源组件版权与许可声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
