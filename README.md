@@ -80,9 +80,10 @@ flowchart LR
 ## 从源码构建
 
 ### 环境要求
-- Go `1.26+`（推荐 `1.27.5`）
+- Go `1.27.4+`（推荐 `1.27.5`）
 - Node.js `22+` 与 `pnpm`
 - Wails v3 CLI (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0`)
+- Linux (Ubuntu/Debian) 构建依赖：`sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev`
 
 ### 强制裁剪编译 Tags（物理禁用 Tailscale `logtail` 上报并大幅缩减体积）
 
