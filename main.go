@@ -43,23 +43,26 @@ func main() {
 		cfg = config.Default()
 	}
 
-	// Isolate tsnet control/DERP proxy resolution before any tsnet server starts (Red Line #3).
-	if err := mesh.InitMeshProxyIsolation(cfg.EnterpriseMeshProxyURL); err != nil {
-		log.Printf("embermesh: init mesh proxy isolation: %v", err)
+	// Defer tsnet node & embedded CPA initialization into ServiceStartup so that
+	// Wails SingleInstance exits immediately on any duplicate launch without
+	// overwriting cpa-config.yaml or touching tsnet/auths state.
+	hooks := &app.RuntimeHooks{
+		InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
+			if err := mesh.InitMeshProxyIsolation(cfg.EnterpriseMeshProxyURL); err != nil {
+				log.Printf("embermesh: init mesh proxy isolation: %v", err)
+			}
+			node, err := mesh.NewNode(dataDir, "", cfg.TailscaleAuthKey, cfg.TailscaleControlURL)
+			if err != nil {
+				return nil, nil, err
+			}
+			engine, err := cpa.NewEmbeddedEngine(dataDir, cfg.UpstreamAIProxyURL)
+			if err != nil {
+				return nil, nil, err
+			}
+			return node, engine, nil
+		},
 	}
-
-	node, err := mesh.NewNode(dataDir, "", cfg.TailscaleAuthKey, cfg.TailscaleControlURL)
-	if err != nil {
-		log.Fatalf("embermesh: init tsnet node: %v", err)
-	}
-
-	engine, err := cpa.NewEmbeddedEngine(dataDir, cfg.UpstreamAIProxyURL)
-	if err != nil {
-		log.Fatalf("embermesh: init embedded cpa engine: %v", err)
-	}
-
-	hooks := &app.RuntimeHooks{}
-	appService := app.NewAppService(cfg, dataDir, node, engine, trayIcon, hooks)
+	appService := app.NewAppService(cfg, dataDir, nil, nil, trayIcon, hooks)
 
 	var (
 		systray           *application.SystemTray

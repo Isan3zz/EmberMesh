@@ -21,6 +21,8 @@ type OAuthStartResult struct {
 	Status   string `json:"status"`
 	URL      string `json:"url"`
 	State    string `json:"state"`
+	Flow     string `json:"flow,omitempty"`
+	UserCode string `json:"user_code,omitempty"`
 }
 
 type OAuthStatusResult struct {
@@ -131,20 +133,38 @@ func (e *EmbeddedEngine) StartOAuth(ctx context.Context, provider, proxyURL stri
 	if mapped == "" {
 		return nil, fmt.Errorf("provider is required")
 	}
-	reqBody := map[string]any{
-		"provider": mapped,
-		"is_webui": true,
-	}
-	if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
-		reqBody["proxy_url"] = trimmedProxy
+	makeReqBody := func(isWebUI bool) map[string]any {
+		body := map[string]any{
+			"provider": mapped,
+			"is_webui": isWebUI,
+		}
+		if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
+			body["proxy_url"] = trimmedProxy
+		}
+		return body
 	}
 	var rawResp struct {
-		Status string `json:"status"`
-		URL    string `json:"url"`
-		State  string `json:"state"`
-		Error  string `json:"error"`
+		Status   string `json:"status"`
+		URL      string `json:"url"`
+		State    string `json:"state"`
+		Flow     string `json:"flow"`
+		UserCode string `json:"user_code"`
+		Error    string `json:"error"`
 	}
-	if err := e.doMgmtJSON(ctx, http.MethodPost, "/v8/management/oauth/auth-url", reqBody, &rawResp); err != nil {
+	err := e.doMgmtJSON(ctx, http.MethodPost, "/v8/management/oauth/auth-url", makeReqBody(true), &rawResp)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "failed to start callback server") {
+		// Fallback when the local callback port (e.g. 1455 / 54545) is temporarily occupied by another CLI.
+		rawResp = struct {
+			Status   string `json:"status"`
+			URL      string `json:"url"`
+			State    string `json:"state"`
+			Flow     string `json:"flow"`
+			UserCode string `json:"user_code"`
+			Error    string `json:"error"`
+		}{}
+		err = e.doMgmtJSON(ctx, http.MethodPost, "/v8/management/oauth/auth-url", makeReqBody(false), &rawResp)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if strings.EqualFold(rawResp.Status, "error") || rawResp.Error != "" {
@@ -155,6 +175,8 @@ func (e *EmbeddedEngine) StartOAuth(ctx context.Context, provider, proxyURL stri
 		Status:   rawResp.Status,
 		URL:      rawResp.URL,
 		State:    rawResp.State,
+		Flow:     rawResp.Flow,
+		UserCode: rawResp.UserCode,
 	}, nil
 }
 
@@ -174,10 +196,15 @@ func (e *EmbeddedEngine) GetOAuthStatus(ctx context.Context, state string) (*OAu
 
 // SubmitOAuthCallback forwards a manually pasted browser redirect URL to CPA.
 func (e *EmbeddedEngine) SubmitOAuthCallback(ctx context.Context, provider, state, redirectURL string) error {
+	trimmedState := strings.TrimSpace(state)
 	reqBody := map[string]string{
-		"provider":     NormalizeCPAProvider(provider),
-		"state":        strings.TrimSpace(state),
+		"state":        trimmedState,
 		"redirect_url": strings.TrimSpace(redirectURL),
+	}
+	// When state is present, omit provider so CPA resolves the exact session provider
+	// (e.g. "anthropic" for Claude) without risking alias mismatch.
+	if trimmedState == "" {
+		reqBody["provider"] = NormalizeCPAProvider(provider)
 	}
 	return e.doMgmtJSON(ctx, http.MethodPost, "/v8/management/oauth/callback", reqBody, nil)
 }

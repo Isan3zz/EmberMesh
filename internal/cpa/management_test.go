@@ -194,9 +194,46 @@ func TestNewEmbeddedEngineColdStart(t *testing.T) {
 		t.Fatalf("embedded cpa failed to become ready: %v", err)
 	}
 
+	// Verify /v8/management/oauth/auth-url remains enabled (not 404) after Service.Run() -> UpdateClientsContext().
+	var oauthResp struct {
+		Status string `json:"status"`
+		URL    string `json:"url"`
+		State  string `json:"state"`
+	}
+	if err := eng.doMgmtJSON(waitCtx, http.MethodPost, "/v8/management/oauth/auth-url", map[string]any{
+		"provider": "codex",
+		"is_webui": false,
+	}, &oauthResp); err != nil {
+		cancel()
+		t.Fatalf("real embedded /v8/management/oauth/auth-url failed: %v", err)
+	}
+	if oauthResp.URL == "" || oauthResp.State == "" {
+		cancel()
+		t.Fatalf("expected non-empty oauth url & state from real embedded cpa, got %+v", oauthResp)
+	}
+
 	cancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutdownCancel()
 	_ = eng.Shutdown(shutdownCtx)
 	<-runDone
+}
+
+func TestParseSystemProxyString(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"127.0.0.1:7897", "http://127.0.0.1:7897"},
+		{"http=127.0.0.1:7890;https=127.0.0.1:7891", "http://127.0.0.1:7891"},
+		{"http=127.0.0.1:7890;socks=127.0.0.1:1080", "http://127.0.0.1:7890"},
+		{"socks=127.0.0.1:1080", "socks5://127.0.0.1:1080"},
+		{"socks5://127.0.0.1:7897", "socks5://127.0.0.1:7897"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := parseSystemProxyString(tc.in); got != tc.want {
+			t.Fatalf("parseSystemProxyString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

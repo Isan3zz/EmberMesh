@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AppService } from '../../bindings/embermesh/internal/app'
 import type { CredentialSummary, OAuthStartResult } from '../../bindings/embermesh/internal/cpa/models'
 import { IconChevronLeft, IconCopy, IconShield } from './Icons'
@@ -22,6 +22,8 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
   const [callbackInput, setCallbackInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const onChangedRef = useRef(onChanged)
+  onChangedRef.current = onChanged
 
   const loadCreds = async () => {
     try {
@@ -37,19 +39,21 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
   }, [])
 
   useEffect(() => {
-    if (!oauth?.state) return
+    const state = oauth?.state
+    const provider = oauth?.provider
+    if (!state) return
     let stopped = false
     const timer = window.setInterval(async () => {
       if (stopped) return
       try {
-        const res = await AppService.PollProviderOAuth(oauth.state)
+        const res = await AppService.PollProviderOAuth(state)
         if (!res || stopped) return
         if (res.status === 'ok') {
           setOauthStatus('授权完成')
           setOauth(null)
-          setMessage({ type: 'ok', text: `${oauth.provider} 凭证已保存至本机隔离目录` })
+          setMessage({ type: 'ok', text: `${provider} 凭证已保存至本机隔离目录` })
           await loadCreds()
-          onChanged()
+          onChangedRef.current()
         } else if (res.status === 'error') {
           setOauthStatus(`授权失败: ${res.error || '未知错误'}`)
           setOauth(null)
@@ -57,12 +61,12 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
       } catch {
         // transient poll error
       }
-    }, 1500)
+    }, 1000)
     return () => {
       stopped = true
       window.clearInterval(timer)
     }
-  }, [oauth, onChanged])
+  }, [oauth?.state, oauth?.provider])
 
   const startLogin = async (providerId: string) => {
     setBusy(true)
@@ -72,7 +76,11 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
       const res = await AppService.StartProviderOAuth(providerId, true)
       if (res) {
         setOauth(res)
-        setOauthStatus('等待浏览器完成授权...')
+        setOauthStatus(
+          res.flow === 'device' || res.user_code
+            ? '请在浏览器中输入设备验证码完成授权'
+            : '等待浏览器完成授权...',
+        )
       }
     } catch (e) {
       setMessage({ type: 'err', text: String(e) })
@@ -91,9 +99,18 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
       setOauthStatus('')
       setMessage({ type: 'ok', text: '回调 URL 验证通过，凭证已导入' })
       await loadCreds()
-      onChanged()
+      onChangedRef.current()
     } catch (e) {
-      setMessage({ type: 'err', text: String(e) })
+      if (String(e).toLowerCase().includes('already completed')) {
+        setCallbackInput('')
+        setOauth(null)
+        setOauthStatus('')
+        setMessage({ type: 'ok', text: '授权已自动完成，凭证已保存至本机隔离目录' })
+        await loadCreds()
+        onChangedRef.current()
+      } else {
+        setMessage({ type: 'err', text: String(e) })
+      }
     } finally {
       setBusy(false)
     }
@@ -173,26 +190,48 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
                 <span>复制链接</span>
               </button>
             </div>
-            <div className="text-[10.5px] text-zinc-500 leading-relaxed">
-              若隐私浏览器未自动触发本地回调，可在此粘贴跳转后的完整回调 URL：
-            </div>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                value={callbackInput}
-                onChange={(e) => setCallbackInput(e.target.value)}
-                placeholder="http://localhost:1455/auth/callback?..."
-                className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.08] text-[11px] text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-white/[0.22]"
-              />
-              <button
-                type="button"
-                disabled={busy || !callbackInput.trim()}
-                onClick={submitManualCallback}
-                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-[11px] disabled:opacity-35 cursor-pointer"
-              >
-                提交
-              </button>
-            </div>
+            {oauth.user_code && (
+              <div className="rounded-lg px-3 py-2 bg-black/40 border border-amber-500/25 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] text-zinc-400">GitHub 设备验证码</div>
+                  <div className="text-[15px] font-mono font-semibold tracking-wider text-amber-300">
+                    {oauth.user_code}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard.writeText(oauth.user_code || '')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[10.5px] transition cursor-pointer"
+                >
+                  <IconCopy size={11} />
+                  <span>复制验证码</span>
+                </button>
+              </div>
+            )}
+            {oauth.flow !== 'device' && (
+              <>
+                <div className="text-[10.5px] text-zinc-500 leading-relaxed">
+                  若隐私浏览器未自动触发本地回调，可在此粘贴跳转后的完整回调 URL：
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={callbackInput}
+                    onChange={(e) => setCallbackInput(e.target.value)}
+                    placeholder="http://localhost:1455/auth/callback?..."
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.08] text-[11px] text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-white/[0.22]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !callbackInput.trim()}
+                    onClick={submitManualCallback}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-[11px] disabled:opacity-35 cursor-pointer"
+                  >
+                    提交
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
 

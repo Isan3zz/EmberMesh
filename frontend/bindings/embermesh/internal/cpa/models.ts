@@ -18,6 +18,8 @@ export interface OAuthStartResult {
     "status": string;
     "url": string;
     "state": string;
+    "flow"?: string;
+    "user_code"?: string;
 }
 
 export interface OAuthStatusResult {

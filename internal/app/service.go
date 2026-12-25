@@ -33,6 +33,7 @@ const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
 // to Wails v3 without exposing non-serializable Wails types as JS-bound methods.
 type RuntimeHooks struct {
+	InitRuntime func() (*mesh.Node, *cpa.EmbeddedEngine, error)
 	Emit        func(name string, data any)
 	UpdateTray  func(label, tooltip string, icon []byte)
 	OpenURL     func(rawURL string) error
@@ -237,24 +238,45 @@ func NewAppService(
 		},
 	})
 
-	if svc.node != nil {
-		svc.node.UpdateAuthConfig(cfg.PairingSecret, cfg.BlockedNodeIDs)
-		svc.node.SetCallbacks(
-			func(authURL string) {
-				svc.emit("mesh:login_required", authURL)
-				svc.emitMeshSnapshot()
-			},
-			func() {
-				svc.emitMeshSnapshot()
-			},
-		)
-	}
+	svc.attachRuntime(node, engine)
 
 	return svc
 }
 
+func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) {
+	s.mu.Lock()
+	s.node = node
+	s.engine = engine
+	s.collector = quota.NewCollector(engine, AppVersion, func() {
+		s.emitMeshSnapshot()
+	})
+	cfg := s.cfg
+	s.mu.Unlock()
+
+	if node != nil {
+		node.UpdateAuthConfig(cfg.PairingSecret, cfg.BlockedNodeIDs)
+		node.SetCallbacks(
+			func(authURL string) {
+				s.emit("mesh:login_required", authURL)
+				s.emitMeshSnapshot()
+			},
+			func() {
+				s.emitMeshSnapshot()
+			},
+		)
+	}
+}
+
 // ServiceStartup implements Wails v3 application.ServiceStartup.
 func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	if s.node == nil && s.engine == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
+		node, engine, err := s.hooks.InitRuntime()
+		if err != nil {
+			return fmt.Errorf("init runtime: %w", err)
+		}
+		s.attachRuntime(node, engine)
+	}
+
 	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.cancel = cancel
@@ -532,7 +554,7 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	// 2. Hot-update embedded CPA upstream AI proxy URL.
 	if s.engine != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := s.engine.UpdateUpstreamProxy(ctx, upstreamProxy)
+		err := s.engine.UpdateUpstreamProxy(ctx, cpa.ResolveUpstreamAIProxy(upstreamProxy))
 		cancel()
 		if err != nil {
 			log.Printf("embermesh: hot-update cpa proxy warning: %v", err)
@@ -583,7 +605,8 @@ func (s *AppService) StartProviderOAuth(provider string, openBrowser bool) (*cpa
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	res, err := s.engine.StartOAuth(ctx, provider, s.GetConfig().UpstreamAIProxyURL)
+	effectiveProxy := cpa.ResolveUpstreamAIProxy(s.GetConfig().UpstreamAIProxyURL)
+	res, err := s.engine.StartOAuth(ctx, provider, effectiveProxy)
 	if err != nil {
 		return nil, err
 	}

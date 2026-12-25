@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // EmbeddedEngine wraps an in-process CLIProxyAPI/v8 SDK service bound strictly to
@@ -52,6 +52,10 @@ func NewEmbeddedEngine(baseDir string, upstreamAIProxyURL string) (*EmbeddedEngi
 	if err != nil {
 		return nil, fmt.Errorf("generate internal management key: %w", err)
 	}
+	hashedMgmtKey, err := bcrypt.GenerateFromPassword([]byte(internalMgmtKey), bcrypt.MinCost)
+	if err != nil {
+		return nil, fmt.Errorf("hash internal management key: %w", err)
+	}
 
 	cfg := &sdkconfig.Config{
 		Host:           "127.0.0.1",
@@ -61,7 +65,7 @@ func NewEmbeddedEngine(baseDir string, upstreamAIProxyURL string) (*EmbeddedEngi
 		LoggingToFile:  false,
 	}
 	cfg.SDKConfig.APIKeys = []string{internalAPIKey}
-	cfg.SDKConfig.ProxyURL = upstreamAIProxyURL
+	cfg.SDKConfig.ProxyURL = ResolveUpstreamAIProxy(upstreamAIProxyURL)
 	cfg.SDKConfig.RequestLog = false
 
 	// Disable SSE response compression to prevent encoder buffering in embedded mode.
@@ -70,16 +74,17 @@ func NewEmbeddedEngine(baseDir string, upstreamAIProxyURL string) (*EmbeddedEngi
 	cfg.ServerResponseCompression.Enabled = &disableCompression
 
 	// Keep the embedded engine minimal and self-contained.
+	// SecretKey must be populated with a bcrypt hash so CLIProxyAPI/v8 does not
+	// disable /v8/management/* routes during Service.Run() -> UpdateClientsContext().
 	cfg.Discovery.Enabled = false
 	cfg.Plugins.Enabled = false
 	cfg.RemoteManagement.AllowRemote = false
 	cfg.RemoteManagement.DisableControlPanel = true
+	cfg.RemoteManagement.SecretKey = string(hashedMgmtKey)
 
 	cfgPath := filepath.Join(cpaDir, "cpa-config.yaml")
-	if st, statErr := os.Stat(cfgPath); errors.Is(statErr, os.ErrNotExist) || (statErr == nil && st.Size() == 0) {
-		if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
-			return nil, fmt.Errorf("seed initial cpa config: %w", err)
-		}
+	if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("seed initial cpa config: %w", err)
 	}
 	if err := sdkconfig.SaveConfigPreserveComments(cfgPath, cfg); err != nil {
 		return nil, fmt.Errorf("write initial cpa config: %w", err)
