@@ -12,11 +12,20 @@ interface QuotaWindow {
   reset_at_unix: number
 }
 
+interface QuotaPool {
+  id: string
+  label: string
+  available_for_caller: boolean
+  windows?: QuotaWindow[] | null
+}
+
 interface ProviderStatus {
   provider: string
+  display_name?: string
   plan_type: string
   available_for_caller: boolean
   windows?: QuotaWindow[] | null
+  pools?: QuotaPool[] | null
 }
 
 interface PeerNode {
@@ -102,11 +111,13 @@ const SVG_LAPTOP = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" 
 const SVG_SERVER = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="1.8"/><rect x="3" y="14" width="18" height="7" rx="1.8"/><line x1="7" y1="6.5" x2="7.01" y2="6.5"/><line x1="7" y1="17.5" x2="7.01" y2="17.5"/></svg>`
 const SVG_USERS = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`
 const SVG_SHIELD = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`
+const SVG_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`
 
 const root = document.getElementById('app') as HTMLElement
 let currentSnapshot: MeshSnapshot | null = null
 let busyAction = false
 let polling = false
+const collapsedProviders = new Set<string>()
 
 const app = new App({ name: 'EmberMesh', version: '0.1.0' }, {})
 
@@ -129,9 +140,60 @@ function fmtDur(sec: number): string {
   return `${d}d${h % 24}h`
 }
 
+function fmtPlanBadge(planType?: string): string {
+  const s = (planType ?? '').trim().toLowerCase()
+  if (!s || s === 'standard') return ''
+  switch (s) {
+    case 'pro':
+      return 'Pro'
+    case 'ultra':
+      return 'Ultra'
+    case 'max':
+      return 'Max'
+    case 'plus':
+      return 'Plus'
+    case 'team':
+      return 'Team'
+    case 'enterprise':
+      return 'Enterprise'
+    case 'free':
+      return 'Free'
+    default:
+      return s.charAt(0).toUpperCase() + s.slice(1)
+  }
+}
+
+function fmtProviderTitle(p: ProviderStatus): string {
+  const plan = fmtPlanBadge(p.plan_type)
+  if (p.display_name) {
+    return plan ? `${p.display_name} · ${plan}` : p.display_name
+  }
+  const base =
+    p.provider === 'codex'
+      ? 'Codex'
+      : p.provider === 'claude'
+        ? 'Claude'
+        : p.provider === 'gemini'
+          ? 'Gemini'
+          : p.provider === 'agy_claude_gpt'
+            ? 'Claude 与 GPT'
+            : p.provider === 'gemini_argon'
+              ? 'Gemini Argon'
+              : p.provider === 'copilot'
+                ? 'Copilot'
+                : p.provider
+  return plan ? `${base} ${plan}` : base
+}
+
 function fmtReset(w: QuotaWindow): { text: string; cls: string } {
   if (w.state === 'idle_unstarted') return { text: '未激活', cls: 'tag-muted' }
-  if (w.state === 'exhausted') return { text: '已耗尽', cls: 'tag-err' }
+  if (w.state === 'exhausted') {
+    if (w.reset_at_unix > 0) {
+      const rem = Math.max(0, w.reset_at_unix - Math.floor(Date.now() / 1000))
+      return { text: `${fmtDur(rem)}恢复`, cls: 'tag-err' }
+    }
+    return { text: '已耗尽', cls: 'tag-err' }
+  }
   if (!w.reset_at_unix) return { text: '运行中', cls: 'tag-muted' }
   const rem = Math.max(0, w.reset_at_unix - Math.floor(Date.now() / 1000))
   const soon = w.id === 'window_5h' && rem > 0 && rem <= 3600
@@ -153,6 +215,28 @@ function barCls(pct: number, state: string): string {
   return 'bar-green'
 }
 
+function poolShortSummary(pools: QuotaPool[]): string {
+  const parts: string[] = []
+  for (const pool of pools) {
+    const wins = pool.windows ?? []
+    const primary = wins.find((w) => w.id === 'window_5h') ?? wins[0]
+    if (!primary) continue
+    const pct = Math.max(0, Math.min(100, Math.round(primary.remaining_pct)))
+    parts.push(`${pool.label} ${pct}%`)
+  }
+  return parts.join(' · ')
+}
+
+function windowShortSummary(windows?: QuotaWindow[] | null): string {
+  const parts: string[] = []
+  for (const w of windows ?? []) {
+    const pct = Math.max(0, Math.min(100, Math.round(w.remaining_pct)))
+    const shortLbl = w.id === 'window_5h' ? '5h' : w.label
+    parts.push(`${shortLbl} ${pct}%`)
+  }
+  return parts.join(' · ')
+}
+
 function renderNodeCard(node: PeerNode, selectedTarget: string): string {
   const icon = node.is_self ? SVG_LAPTOP : node.is_partner ? SVG_USERS : SVG_SERVER
   const badge = node.status?.owner_label || (node.is_self ? '本机' : node.is_partner ? '搭子' : '')
@@ -168,32 +252,64 @@ function renderNodeCard(node: PeerNode, selectedTarget: string): string {
         ? `<span class="link-pill"><span class="mini-dot dot-green"></span>P2P 直连 · ${node.latency_ms}ms</span>`
         : `<span class="link-pill"><span class="mini-dot dot-amber"></span>中继${node.derp_region ? ' ' + esc(node.derp_region) : ''} · ${node.latency_ms}ms</span>`
 
+  const renderWindows = (windows?: QuotaWindow[] | null) =>
+    (windows ?? [])
+      .map((w) => {
+        const pct = Math.max(0, Math.min(100, Math.round(w.remaining_pct)))
+        const r = fmtReset(w)
+        return `
+          <div class="win-row">
+            <span class="win-lbl">${esc(w.label)}</span>
+            <div class="bar-track"><div class="bar-fill ${barCls(pct, w.state)}" style="width:${pct}%"></div></div>
+            <span class="win-pct">${pct}%</span>
+            <span class="win-reset ${r.cls}">${esc(r.text)}</span>
+          </div>`
+      })
+      .join('')
+
   const providers = node.status?.providers ?? []
   const provHTML =
     providers.length === 0
       ? `<div class="empty-row">${SVG_SHIELD}<span>${node.is_self ? '未配置本地凭证 · 零敏感落盘' : '未共享可用订阅凭证'}</span></div>`
       : `<div class="prov-list">${providers
           .map((p) => {
-            const wins = (p.windows ?? [])
-              .map((w) => {
-                const pct = Math.max(0, Math.min(100, Math.round(w.remaining_pct)))
-                const r = fmtReset(w)
-                return `
-                  <div class="win-row">
-                    <span class="win-lbl">${esc(w.label)}</span>
-                    <div class="bar-track"><div class="bar-fill ${barCls(pct, w.state)}" style="width:${pct}%"></div></div>
-                    <span class="win-pct">${pct}%</span>
-                    <span class="win-reset ${r.cls}">${esc(r.text)}</span>
-                  </div>`
-              })
-              .join('')
+            const pools = p.pools ?? []
+            const collapseKey = `${node.node_id || node.hostname}:${p.provider}`
+            const isCollapsed = collapsedProviders.has(collapseKey)
+            const summary = isCollapsed
+              ? pools.length > 0
+                ? poolShortSummary(pools)
+                : windowShortSummary(p.windows)
+              : ''
+            const bodyHTML = isCollapsed
+              ? ''
+              : pools.length > 0
+                ? `<div class="pool-list">${pools
+                    .map(
+                      (pool) => `
+                  <div class="pool-item">
+                    <div class="pool-head">
+                      <span>${esc(pool.label)}</span>
+                      ${!node.is_self ? `<span class="${pool.available_for_caller ? 'txt-green' : 'txt-muted'}">${pool.available_for_caller ? '可借用' : '受限'}</span>` : ''}
+                    </div>
+                    ${renderWindows(pool.windows)}
+                  </div>`,
+                    )
+                    .join('')}</div>`
+                : `<div class="pool-list"><div class="pool-item">${renderWindows(p.windows)}</div></div>`
             return `
-              <div class="prov-item">
-                <div class="prov-head">
-                  <span>${esc(p.provider.toUpperCase())}${p.plan_type ? ' ' + esc(p.plan_type) : ''}</span>
-                  ${!node.is_self ? `<span class="${p.available_for_caller ? 'txt-green' : 'txt-muted'}">${p.available_for_caller ? '可借用' : '受限'}</span>` : ''}
-                </div>
-                ${wins}
+              <div class="prov-box">
+                <button type="button" class="prov-toggle" data-action="toggle-prov" data-key="${esc(collapseKey)}" aria-expanded="${!isCollapsed}">
+                  <span class="prov-toggle-left">
+                    <span class="prov-chevron ${isCollapsed ? 'prov-chevron-collapsed' : ''}">${SVG_CHEVRON}</span>
+                    <span>${esc(fmtProviderTitle(p))}</span>
+                  </span>
+                  <span class="prov-toggle-right">
+                    ${summary ? `<span class="pool-summary" title="${esc(summary)}">${esc(summary)}</span>` : ''}
+                    ${!node.is_self ? `<span class="${p.available_for_caller ? 'txt-green' : 'txt-muted'}">${p.available_for_caller ? '可借用' : '受限'}</span>` : ''}
+                  </span>
+                </button>
+                ${bodyHTML}
               </div>`
           })
           .join('')}</div>`
@@ -398,8 +514,16 @@ root.addEventListener('click', (ev) => {
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]')
   if (!target) return
   const action = target.dataset.action
-  if (action === 'refresh') {
-    void callAction('embermesh_app_poll', {})
+  if (action === 'toggle-prov' && target.dataset.key) {
+    const key = target.dataset.key
+    if (collapsedProviders.has(key)) {
+      collapsedProviders.delete(key)
+    } else {
+      collapsedProviders.add(key)
+    }
+    render(currentSnapshot)
+  } else if (action === 'refresh') {
+    void callAction('embermesh_app_poll', { refresh: true })
   } else if (action === 'route-mode' && target.dataset.mode) {
     void callAction('embermesh_switch_route', { mode: target.dataset.mode })
   } else if (action === 'route-node' && target.dataset.node) {

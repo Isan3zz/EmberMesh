@@ -149,13 +149,23 @@ func matchProvider(providers []quota.ProviderStatus, meta RequestMeta, isSelf bo
 	wantProv := quota.CanonicalProvider(meta.PreferredProvider)
 
 	// Pass 1: native preferred provider match (or any available for /v1/models or unspecified model).
+	// Subscriptions (codex, claude, gemini, copilot) remain strictly separated peer-level pools.
 	for i := range providers {
 		p := &providers[i]
-		if !isProviderUsable(p, isSelf) {
-			continue
-		}
 		if meta.IsModelsList || wantProv == "" || quota.CanonicalProvider(p.Provider) == wantProv {
-			return p, true
+			if wantProv == "gemini" && len(p.Pools) > 0 {
+				poolID := "gemini"
+				if meta.Protocol != "" && meta.Protocol != quota.ProtocolGemini {
+					poolID = "claude_gpt"
+				}
+				if poolView, ok := quota.PoolAsProviderStatus(p, poolID); ok && isProviderUsable(poolView, isSelf) {
+					return poolView, true
+				}
+				continue
+			}
+			if isProviderUsable(p, isSelf) {
+				return p, true
+			}
 		}
 	}
 
@@ -163,6 +173,18 @@ func matchProvider(providers []quota.ProviderStatus, meta RequestMeta, isSelf bo
 	if crossProtocol && meta.Protocol != "" {
 		for i := range providers {
 			p := &providers[i]
+			if len(p.Pools) > 0 {
+				poolID := "claude_gpt"
+				if meta.Protocol == quota.ProtocolGemini {
+					poolID = "gemini"
+				}
+				if poolView, ok := quota.PoolAsProviderStatus(p, poolID); ok &&
+					isProviderUsable(poolView, isSelf) &&
+					slices.Contains(poolView.SupportedProtocols, meta.Protocol) {
+					return poolView, true
+				}
+				continue
+			}
 			if !isProviderUsable(p, isSelf) {
 				continue
 			}

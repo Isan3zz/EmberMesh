@@ -2,6 +2,7 @@
 // EmberMesh Auto-Wake & Offline-Resilient MCP Stdio-to-HTTP Bridge.
 // Zero external dependencies; never write anything except JSON-RPC frames to stdout.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
@@ -146,6 +147,23 @@ async function ensureDaemonStarted(cfg) {
   return inFlightWake
 }
 
+function getActiveResourceURI() {
+  const panelPath = path.join(__dirname, 'panel.html')
+  try {
+    if (fs.existsSync(panelPath)) {
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(panelPath)).digest('hex').slice(0, 8)
+      return `ui://embermesh/panel-${hash}.html`
+    }
+  } catch {
+    // Fall back to static URI
+  }
+  return APP_RESOURCE_URI
+}
+
+function isPanelResourceURI(uri) {
+  return uri === APP_RESOURCE_URI || /^ui:\/\/embermesh\/panel-[0-9a-f]+\.html$/i.test(uri)
+}
+
 function loadFallbackPanelHTML() {
   const panelPath = path.join(__dirname, 'panel.html')
   try {
@@ -169,7 +187,7 @@ function offlineToolsList() {
         inputSchema: { type: 'object', properties: {} },
         _meta: {
           ui: {
-            resourceUri: APP_RESOURCE_URI,
+            resourceUri: getActiveResourceURI(),
             visibility: ['model', 'app'],
           },
           'com.google.antigravity/ui': {
@@ -279,7 +297,7 @@ function handleOfflineSingle(req, cfg) {
       result = {
         resources: [
           {
-            uri: APP_RESOURCE_URI,
+            uri: getActiveResourceURI(),
             name: 'EmberMesh Quota & Routing Dashboard',
             description:
               'Live EmberMesh quota source attribution (local vs remote peer), 5h/weekly bars, and 1-click routing switcher.',
@@ -296,13 +314,13 @@ function handleOfflineSingle(req, cfg) {
       const uri = typeof req.params?.uri === 'string' ? req.params.uri.trim() : ''
       if (!uri) {
         error = { code: -32602, message: 'uri parameter is required' }
-      } else if (uri !== APP_RESOURCE_URI) {
+      } else if (!isPanelResourceURI(uri)) {
         error = { code: -32002, message: `resource not found: ${uri}` }
       } else {
         result = {
           contents: [
             {
-              uri: APP_RESOURCE_URI,
+              uri,
               mimeType: APP_RESOURCE_MIME,
               text: loadFallbackPanelHTML(),
               _meta: {

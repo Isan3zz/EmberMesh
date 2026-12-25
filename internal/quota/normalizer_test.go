@@ -194,3 +194,119 @@ func TestEvaluateLendingGuardAllBranches(t *testing.T) {
 		t.Fatalf("expiring-only idle_unstarted should reject: ok=%v reason=%s", ok, reason)
 	}
 }
+
+func TestAntigravityMultiGroupQuotaParsingAndNormalization(t *testing.T) {
+	now := time.Date(2026, 12, 25, 6, 39, 0, 0, time.UTC)
+	rawBody := `{
+		"groups": [
+			{
+				"displayName": "Gemini 模型",
+				"buckets": [
+					{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.93, "resetTime": "2026-12-31T06:39:00Z"},
+					{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.75, "resetTime": "2026-12-25T07:19:00Z"}
+				]
+			},
+			{
+				"displayName": "Claude 与 GPT 模型",
+				"buckets": [
+					{"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.93, "resetTime": "2027-01-01T05:39:00Z"},
+					{"bucketId": "3p-5h", "window": "5h", "remainingFraction": 0.85, "resetTime": "2026-12-25T11:35:00Z"}
+				]
+			},
+			{
+				"displayName": "Gemini 4 Argon",
+				"buckets": [
+					{"bucketId": "gemini-argon-wtu-weekly", "window": "weekly", "remainingFraction": null, "resetTime": "2027-01-01T00:00:00Z"},
+					{"bucketId": "gemini-argon-5h", "window": "5h", "remainingFraction": 0.5, "disabled": true}
+				]
+			}
+		]
+	}`
+
+	snap, err := ParseAntigravityActiveUsage([]byte(rawBody), "g1-pro-tier", now)
+	if err != nil {
+		t.Fatalf("ParseAntigravityActiveUsage failed: %v", err)
+	}
+	if snap.PlanType != "pro" {
+		t.Fatalf("expected normalized plan 'pro', got %q", snap.PlanType)
+	}
+	if len(snap.Groups) != 2 {
+		t.Fatalf("expected 2 entitled groups (unentitled/disabled Argon skipped), got %d: %+v", len(snap.Groups), snap.Groups)
+	}
+
+	auth := &coreauth.Auth{
+		ID:       "antigravity-user.json",
+		Provider: "antigravity",
+		Metadata: map[string]any{
+			"type":         "antigravity",
+			"paid_tier":    "g1-pro-tier",
+			"current_tier": "standard-tier",
+		},
+	}
+
+	providers := AggregateProviders([]*coreauth.Auth{auth}, map[string]*ActiveUsageSnapshot{auth.ID: snap}, now)
+	if len(providers) != 1 {
+		t.Fatalf("expected 1 top-level gemini subscription container, got %d: %+v", len(providers), providers)
+	}
+
+	gem := providers[0]
+	if gem.Provider != "gemini" || gem.PlanType != "pro" || gem.TelemetrySource != "active_poll" {
+		t.Fatalf("unexpected gemini provider: %+v", gem)
+	}
+	w5, ok5 := FindShortWindow(&gem)
+	w7, ok7 := FindWeeklyWindow(&gem)
+	if !ok5 || !ok7 || w5.RemainingPct != 75 || w7.RemainingPct != 93 || w5.ResetAtUnix == 0 || w7.ResetAtUnix == 0 {
+		t.Fatalf("unexpected gemini primary windows: %+v", gem.Windows)
+	}
+	if len(gem.Pools) != 2 {
+		t.Fatalf("expected 2 sub-pools under Gemini container, got %d: %+v", len(gem.Pools), gem.Pools)
+	}
+	if gem.Pools[0].ID != "gemini" || gem.Pools[0].Label != "Gemini" {
+		t.Fatalf("unexpected first pool: %+v", gem.Pools[0])
+	}
+	if gem.Pools[1].ID != "claude_gpt" || gem.Pools[1].Label != "Claude 与 GPT" {
+		t.Fatalf("unexpected second pool: %+v", gem.Pools[1])
+	}
+
+	tpView, okTp := PoolAsProviderStatus(&gem, "claude_gpt")
+	if !okTp {
+		t.Fatalf("PoolAsProviderStatus(claude_gpt) failed")
+	}
+	tp5, okTp5 := FindShortWindow(tpView)
+	tp7, okTp7 := FindWeeklyWindow(tpView)
+	if !okTp5 || !okTp7 || tp5.RemainingPct != 85 || tp7.RemainingPct != 93 {
+		t.Fatalf("unexpected 3p pool windows: %+v", tpView.Windows)
+	}
+
+	// Explicit 0 remainingFraction must be treated as exhausted 0% (not skipped).
+	exhaustedSnap, err := ParseAntigravityActiveUsage([]byte(`{
+		"response": {
+			"groups": [{
+				"displayName": "Gemini Models",
+				"buckets": [
+					{"bucketId": "gemini-5h", "remaining": {"remainingFraction": 0}, "resetTime": "2026-12-25T08:00:00Z"}
+				]
+			}]
+		}
+	}`), "g1-ultra-tier", now)
+	if err != nil {
+		t.Fatalf("ParseAntigravityActiveUsage exhausted failed: %v", err)
+	}
+	if exhaustedSnap.PlanType != "ultra" || len(exhaustedSnap.Groups) != 1 {
+		t.Fatalf("unexpected exhausted snap: %+v", exhaustedSnap)
+	}
+	ew := exhaustedSnap.Groups[0].Windows[0]
+	if ew.ID != WindowID5h || ew.State != WindowStateExhausted || ew.RemainingPct != 0 {
+		t.Fatalf("expected explicit 0 to be exhausted 0%%, got %+v", ew)
+	}
+
+	// Unpolled antigravity auth must not fall back to "standard" plan type.
+	unpolled := NormalizeAuthEntries(&coreauth.Auth{
+		ID:       "antigravity-fresh.json",
+		Provider: "antigravity",
+		Metadata: map[string]any{"current_tier": "standard-tier"},
+	}, nil, now)
+	if len(unpolled) != 1 || unpolled[0].PlanType != "" || unpolled[0].Provider != "gemini" {
+		t.Fatalf("unexpected unpolled antigravity status: %+v", unpolled)
+	}
+}

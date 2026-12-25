@@ -1,5 +1,6 @@
-import type { PeerNode, ProviderStatus, QuotaWindow } from '../../bindings/embermesh/internal/quota/models'
-import { IconArrowRight, IconLaptop, IconServer, IconShield, IconUsers } from './Icons'
+import { useState } from 'react'
+import type { PeerNode, ProviderStatus, QuotaPool, QuotaWindow } from '../../bindings/embermesh/internal/quota/models'
+import { IconArrowRight, IconChevronDown, IconLaptop, IconServer, IconShield, IconUsers } from './Icons'
 
 interface NodeCardProps {
   node: PeerNode
@@ -44,7 +45,34 @@ function formatResetCountdown(win: QuotaWindow): { text: string; tone: 'muted' |
   }
 }
 
+function formatPlanBadge(planType?: string): string {
+  const s = (planType ?? '').trim().toLowerCase()
+  if (!s || s === 'standard') return ''
+  switch (s) {
+    case 'pro':
+      return 'Pro'
+    case 'ultra':
+      return 'Ultra'
+    case 'max':
+      return 'Max'
+    case 'plus':
+      return 'Plus'
+    case 'team':
+      return 'Team'
+    case 'enterprise':
+      return 'Enterprise'
+    case 'free':
+      return 'Free'
+    default:
+      return s.charAt(0).toUpperCase() + s.slice(1)
+  }
+}
+
 function providerDisplayName(p: ProviderStatus): string {
+  const plan = formatPlanBadge(p.plan_type)
+  if (p.display_name) {
+    return plan ? `${p.display_name} · ${plan}` : p.display_name
+  }
   const base =
     p.provider === 'codex'
       ? 'Codex'
@@ -52,11 +80,14 @@ function providerDisplayName(p: ProviderStatus): string {
         ? 'Claude'
         : p.provider === 'gemini'
           ? 'Gemini'
-          : p.provider === 'copilot'
-            ? 'Copilot'
-            : p.provider
-  if (!p.plan_type) return base
-  return `${base} ${p.plan_type.charAt(0).toUpperCase()}${p.plan_type.slice(1)}`
+          : p.provider === 'agy_claude_gpt'
+            ? 'Claude 与 GPT'
+            : p.provider === 'gemini_argon'
+              ? 'Gemini Argon'
+              : p.provider === 'copilot'
+                ? 'Copilot'
+                : p.provider
+  return plan ? `${base} ${plan}` : base
 }
 
 function barColor(pct: number, state: string): string {
@@ -64,6 +95,28 @@ function barColor(pct: number, state: string): string {
   if (state === 'idle_unstarted') return 'bg-zinc-500'
   if (pct <= 40) return 'bg-amber-400'
   return 'bg-emerald-400'
+}
+
+function poolShortSummary(pools: QuotaPool[]): string {
+  const parts: string[] = []
+  for (const pool of pools) {
+    const wins = pool.windows ?? []
+    const primary = wins.find((w) => w.id === 'window_5h') ?? wins[0]
+    if (!primary) continue
+    const pct = Math.max(0, Math.min(100, Math.round(primary.remaining_pct)))
+    parts.push(`${pool.label} ${pct}%`)
+  }
+  return parts.join(' · ')
+}
+
+function windowShortSummary(windows?: QuotaWindow[] | null): string {
+  const parts: string[] = []
+  for (const w of windows ?? []) {
+    const pct = Math.max(0, Math.min(100, Math.round(w.remaining_pct)))
+    const shortLbl = w.id === 'window_5h' ? '5h' : w.label
+    parts.push(`${shortLbl} ${pct}%`)
+  }
+  return parts.join(' · ')
 }
 
 export function NodeCard({
@@ -74,6 +127,7 @@ export function NodeCard({
   onToggleBlock,
   onManageAccounts,
 }: NodeCardProps) {
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({})
   const providers = node.status?.providers ?? []
   const hostPolicy = node.status?.host_policy
   const badgeText = node.status?.owner_label || (node.is_self ? '本机' : node.is_partner ? '搭子' : '')
@@ -214,56 +268,122 @@ export function NodeCard({
           )}
         </div>
       ) : (
-        <div className="mt-2.5 pt-2.5 border-t border-white/[0.05] space-y-2.5">
+        <div className="mt-2.5 pt-2.5 border-t border-white/[0.05] space-y-2">
           {providers.map((prov) => {
-            const windows = prov.windows ?? []
-            return (
-              <div key={prov.provider} className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-zinc-200">{providerDisplayName(prov)}</span>
-                  {!node.is_self && (
-                    <span
-                      className={`text-[10px] ${
-                        prov.available_for_caller ? 'text-emerald-400/90' : 'text-zinc-600'
-                      }`}
-                    >
-                      {prov.available_for_caller ? '可借用' : '受限'}
-                    </span>
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  {windows.map((w) => {
-                    const resetInfo = formatResetCountdown(w)
-                    const pct = Math.max(0, Math.min(100, w.remaining_pct))
-                    return (
-                      <div key={w.id} className="flex items-center gap-2 text-[11px] tabular-nums">
-                        <span className="w-10 shrink-0 text-zinc-500 text-[10.5px]">{w.label}</span>
-                        <div className="flex-1 h-[3.5px] rounded-full bg-white/[0.07] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all duration-300 ${barColor(pct, w.state)}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                        <span className="w-8 text-right font-mono text-[10.5px] text-zinc-300">
-                          {Math.round(pct)}%
-                        </span>
-                        <span
-                          className={`w-[68px] text-right truncate text-[10px] ${
-                            resetInfo.tone === 'warn'
-                              ? 'text-amber-400 font-medium'
-                              : resetInfo.tone === 'danger'
-                                ? 'text-rose-400'
-                                : 'text-zinc-500'
-                          }`}
-                          title={resetInfo.text}
-                        >
-                          {resetInfo.text}
-                        </span>
+            const renderWindowRows = (wins: QuotaWindow[]) => (
+              <div className="space-y-1">
+                {wins.map((w) => {
+                  const resetInfo = formatResetCountdown(w)
+                  const pct = Math.max(0, Math.min(100, w.remaining_pct))
+                  return (
+                    <div key={w.id} className="flex items-center gap-2 text-[11px] tabular-nums">
+                      <span className="w-10 shrink-0 text-zinc-500 text-[10.5px]">{w.label}</span>
+                      <div className="flex-1 h-[3.5px] rounded-full bg-white/[0.07] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barColor(pct, w.state)}`}
+                          style={{ width: `${pct}%` }}
+                        />
                       </div>
-                    )
-                  })}
-                </div>
+                      <span className="w-8 text-right font-mono text-[10.5px] text-zinc-300">
+                        {Math.round(pct)}%
+                      </span>
+                      <span
+                        className={`w-[68px] text-right truncate text-[10px] ${
+                          resetInfo.tone === 'warn'
+                            ? 'text-amber-400 font-medium'
+                            : resetInfo.tone === 'danger'
+                              ? 'text-rose-400'
+                              : 'text-zinc-500'
+                        }`}
+                        title={resetInfo.text}
+                      >
+                        {resetInfo.text}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )
+
+            const pools = prov.pools ?? []
+            const isCollapsed = Boolean(collapsedMap[prov.provider])
+            const summary = isCollapsed
+              ? pools.length > 0
+                ? poolShortSummary(pools)
+                : windowShortSummary(prov.windows)
+              : ''
+            return (
+              <div
+                key={prov.provider}
+                className="rounded-lg bg-white/[0.02] border border-white/[0.06] px-2.5 py-2 space-y-2"
+              >
+                <button
+                  type="button"
+                  aria-expanded={!isCollapsed}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setCollapsedMap((prev) => ({ ...prev, [prov.provider]: !prev[prov.provider] }))
+                  }}
+                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group/prov"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <IconChevronDown
+                      size={12}
+                      className={`text-zinc-500 group-hover/prov:text-zinc-200 transition-transform duration-150 shrink-0 ${
+                        isCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                    <span className="text-[11px] font-medium text-zinc-100 truncate">
+                      {providerDisplayName(prov)}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-2 min-w-0 shrink">
+                    {summary && (
+                      <span
+                        className="text-[10px] font-mono text-zinc-500 truncate"
+                        title={summary}
+                      >
+                        {summary}
+                      </span>
+                    )}
+                    {!node.is_self && (
+                      <span
+                        className={`text-[10px] shrink-0 ${
+                          prov.available_for_caller ? 'text-emerald-400/90' : 'text-zinc-600'
+                        }`}
+                      >
+                        {prov.available_for_caller ? '可借用' : '受限'}
+                      </span>
+                    )}
+                  </span>
+                </button>
+
+                {!isCollapsed &&
+                  (pools.length > 0 ? (
+                    <div className="pt-1.5 border-t border-white/[0.05] divide-y divide-dashed divide-white/[0.05]">
+                      {pools.map((pool, idx) => (
+                        <div key={pool.id} className={idx > 0 ? 'pt-2 mt-2 space-y-1' : 'space-y-1'}>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10.5px] font-medium text-zinc-400">{pool.label}</span>
+                            {!node.is_self && (
+                              <span
+                                className={`text-[10px] ${
+                                  pool.available_for_caller ? 'text-emerald-400/90' : 'text-zinc-600'
+                                }`}
+                              >
+                                {pool.available_for_caller ? '可借用' : '受限'}
+                              </span>
+                            )}
+                          </div>
+                          {renderWindowRows(pool.windows ?? [])}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pt-1.5 border-t border-white/[0.05]">
+                      {renderWindowRows(prov.windows ?? [])}
+                    </div>
+                  ))}
               </div>
             )
           })}

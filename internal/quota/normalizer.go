@@ -11,11 +11,76 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
+// AntigravityGroupQuota represents one independent quota pool returned by
+// Cloud Code retrieveUserQuotaSummary (e.g. Gemini Models vs Claude & GPT).
+type AntigravityGroupQuota struct {
+	ProviderKey string
+	DisplayName string
+	Protocols   []string
+	Windows     []QuotaWindow
+}
+
 // ActiveUsageSnapshot caches results fetched via Track 2 active usage polling.
 type ActiveUsageSnapshot struct {
 	FetchedAt time.Time
 	PlanType  string
 	Windows   []QuotaWindow
+	Groups    []AntigravityGroupQuota
+}
+
+// NormalizeAntigravityTier maps Google Cloud Code / Antigravity tier identifiers
+// (e.g. "g1-pro-tier", "g1-ultra-tier", "Google AI Pro") to concise plan labels.
+func NormalizeAntigravityTier(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(s, "ultra"):
+		return "ultra"
+	case strings.Contains(s, "pro"):
+		return "pro"
+	case strings.Contains(s, "plus"):
+		return "plus"
+	case strings.Contains(s, "team"):
+		return "team"
+	case strings.Contains(s, "enterprise"):
+		return "enterprise"
+	case strings.Contains(s, "free"):
+		return "free"
+	default:
+		return ""
+	}
+}
+
+// ExtractAntigravityPlanTier inspects Antigravity credential metadata keys in priority order.
+func ExtractAntigravityPlanTier(metadata map[string]any) string {
+	if len(metadata) == 0 {
+		return ""
+	}
+	for _, key := range []string{"paid_tier", "plan_type", "tier", "current_tier"} {
+		if raw, ok := metadata[key].(string); ok {
+			if norm := NormalizeAntigravityTier(raw); norm != "" {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
+func isAntigravityAuth(auth *coreauth.Auth) bool {
+	if auth == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
+		return true
+	}
+	if auth.Metadata != nil {
+		if typ, ok := auth.Metadata["type"].(string); ok && strings.EqualFold(strings.TrimSpace(typ), "antigravity") {
+			return true
+		}
+	}
+	return false
 }
 
 // CanonicalProvider maps raw CPA provider identifiers to EmberMesh display/routing provider names.
@@ -50,13 +115,28 @@ func SupportedProtocolsForProvider(provider string) []string {
 }
 
 // NormalizeAuth converts an in-memory CPA *coreauth.Auth plus optional active poll snapshot
-// into a normalized ProviderStatus using dynamic window duration classification.
+// into a primary normalized ProviderStatus using dynamic window duration classification.
 func NormalizeAuth(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) ProviderStatus {
-	if auth == nil {
+	entries := NormalizeAuthEntries(auth, activeSnap, now)
+	if len(entries) == 0 {
 		return ProviderStatus{}
+	}
+	return entries[0]
+}
+
+// NormalizeAuthEntries converts a single CPA *coreauth.Auth into one or more ProviderStatus
+// entries. Antigravity subscriptions expose independent quota pools (Gemini vs Claude & GPT)
+// as separate entries so each pool tracks its own 5h/weekly windows and lending guard state.
+func NormalizeAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) []ProviderStatus {
+	if auth == nil {
+		return nil
 	}
 	if now.IsZero() {
 		now = time.Now()
+	}
+
+	if isAntigravityAuth(auth) {
+		return normalizeAntigravityAuthEntries(auth, activeSnap, now)
 	}
 
 	prov := CanonicalProvider(auth.Provider)
@@ -94,7 +174,107 @@ func NormalizeAuth(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now tim
 	}
 
 	sortWindows(status.Windows)
-	return status
+	return []ProviderStatus{status}
+}
+
+func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) []ProviderStatus {
+	planType := ExtractAntigravityPlanTier(auth.Metadata)
+	if activeSnap != nil && strings.TrimSpace(activeSnap.PlanType) != "" {
+		if norm := NormalizeAntigravityTier(activeSnap.PlanType); norm != "" {
+			planType = norm
+		} else if planType == "" {
+			planType = strings.ToLower(strings.TrimSpace(activeSnap.PlanType))
+		}
+	}
+
+	inCooldown := auth.Disabled || auth.Unavailable || isAuthInCooldown(auth, now)
+	var recoverUnix int64
+	if !auth.Quota.NextRecoverAt.IsZero() {
+		recoverUnix = auth.Quota.NextRecoverAt.Unix()
+	}
+
+	if activeSnap != nil && len(activeSnap.Groups) > 0 {
+		updatedAt := activeSnap.FetchedAt.Unix()
+		if updatedAt <= 0 {
+			updatedAt = auth.UpdatedAt.Unix()
+		}
+
+		pools := make([]QuotaPool, 0, len(activeSnap.Groups))
+		protoSeen := make(map[string]struct{}, 4)
+		var mergedProtocols []string
+		var primaryWindows []QuotaWindow
+
+		for _, grp := range activeSnap.Groups {
+			wins := applyTimeRecovery(cloneWindows(grp.Windows), now)
+			if len(wins) == 0 {
+				continue
+			}
+			sortWindows(wins)
+			if inCooldown {
+				markPrimaryExhausted(wins, recoverUnix)
+			}
+			protocols := make([]string, len(grp.Protocols))
+			copy(protocols, grp.Protocols)
+			if len(protocols) == 0 {
+				protocols = SupportedProtocolsForProvider("gemini")
+			}
+			for _, pr := range protocols {
+				if _, ok := protoSeen[pr]; !ok {
+					protoSeen[pr] = struct{}{}
+					mergedProtocols = append(mergedProtocols, pr)
+				}
+			}
+			pools = append(pools, QuotaPool{
+				ID:                 grp.ProviderKey,
+				Label:              grp.DisplayName,
+				SupportedProtocols: protocols,
+				Windows:            wins,
+			})
+			if grp.ProviderKey == "gemini" && len(primaryWindows) == 0 {
+				primaryWindows = cloneWindows(wins)
+			}
+		}
+
+		if len(pools) > 0 {
+			if len(primaryWindows) == 0 {
+				primaryWindows = cloneWindows(pools[0].Windows)
+			}
+			if len(mergedProtocols) == 0 {
+				mergedProtocols = SupportedProtocolsForProvider("gemini")
+			}
+			return []ProviderStatus{{
+				Provider:           "gemini",
+				PlanType:           planType,
+				SupportedProtocols: mergedProtocols,
+				Windows:            primaryWindows,
+				Pools:              pools,
+				TelemetrySource:    "active_poll",
+				UpdatedAtUnix:      updatedAt,
+				AccountCount:       1,
+			}}
+		}
+	}
+
+	w := QuotaWindow{
+		ID:           WindowID5h,
+		Label:        "5h 窗口",
+		State:        WindowStateIdleUnstarted,
+		RemainingPct: 100,
+	}
+	if inCooldown {
+		w.State = WindowStateExhausted
+		w.RemainingPct = 0
+		w.ResetAtUnix = recoverUnix
+	}
+	return []ProviderStatus{{
+		Provider:           "gemini",
+		PlanType:           planType,
+		SupportedProtocols: SupportedProtocolsForProvider("gemini"),
+		Windows:            []QuotaWindow{w},
+		TelemetrySource:    "credential_only",
+		UpdatedAtUnix:      auth.UpdatedAt.Unix(),
+		AccountCount:       1,
+	}}
 }
 
 func normalizeCodexAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) {
@@ -499,6 +679,375 @@ func ParseClaudeActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, e
 	}, nil
 }
 
+// ParseAntigravityActiveUsage parses Cloud Code POST /v1internal:retrieveUserQuotaSummary
+// JSON into normalized per-group quota windows (Gemini Models, Claude & GPT, Argon).
+func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.Time) (*ActiveUsageSnapshot, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var top map[string]any
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, err
+	}
+	root := unwrapAntigravityQuotaRoot(top)
+
+	rawGroups := extractAntigravityRawGroups(root)
+	if len(rawGroups) == 0 {
+		return &ActiveUsageSnapshot{
+			FetchedAt: now,
+			PlanType:  NormalizeAntigravityTier(fallbackPlanType),
+		}, nil
+	}
+
+	byProvider := make(map[string]*AntigravityGroupQuota)
+	order := make([]string, 0, len(rawGroups))
+
+	for _, rg := range rawGroups {
+		byWinID := make(map[string]QuotaWindow, 2)
+		bucketFamily := ""
+		for _, b := range rg.buckets {
+			if bucketFamily == "" {
+				if fam := extractAntigravityBucketFamily(b); fam != "" {
+					bucketFamily = fam
+				}
+			}
+			w, ok := parseAntigravityBucketWindow(b, now)
+			if !ok {
+				continue
+			}
+			byWinID[w.ID] = w
+		}
+		if len(byWinID) == 0 {
+			continue
+		}
+
+		provKey, displayName, protocols := classifyAntigravityQuotaGroup(rg.displayName, bucketFamily)
+		grp, exists := byProvider[provKey]
+		if !exists {
+			grp = &AntigravityGroupQuota{
+				ProviderKey: provKey,
+				DisplayName: displayName,
+				Protocols:   protocols,
+			}
+			byProvider[provKey] = grp
+			order = append(order, provKey)
+		}
+
+		merged := make(map[string]QuotaWindow, len(grp.Windows)+len(byWinID))
+		for _, w := range grp.Windows {
+			merged[w.ID] = w
+		}
+		for id, w := range byWinID {
+			merged[id] = w
+		}
+		grp.Windows = grp.Windows[:0]
+		for _, w := range merged {
+			grp.Windows = append(grp.Windows, w)
+		}
+		sortWindows(grp.Windows)
+	}
+
+	groups := make([]AntigravityGroupQuota, 0, len(order))
+	var primaryWindows []QuotaWindow
+	for _, key := range order {
+		grp := byProvider[key]
+		if grp == nil || len(grp.Windows) == 0 {
+			continue
+		}
+		groups = append(groups, *grp)
+		if key == "gemini" && len(primaryWindows) == 0 {
+			primaryWindows = cloneWindows(grp.Windows)
+		}
+	}
+	if len(primaryWindows) == 0 && len(groups) > 0 {
+		primaryWindows = cloneWindows(groups[0].Windows)
+	}
+
+	return &ActiveUsageSnapshot{
+		FetchedAt: now,
+		PlanType:  NormalizeAntigravityTier(fallbackPlanType),
+		Windows:   primaryWindows,
+		Groups:    groups,
+	}, nil
+}
+
+type rawAntigravityGroup struct {
+	displayName string
+	buckets     []map[string]any
+}
+
+func unwrapAntigravityQuotaRoot(top map[string]any) map[string]any {
+	if top == nil {
+		return nil
+	}
+	for _, key := range []string{"response", "quotaSummary", "quota_summary"} {
+		if nested, ok := top[key].(map[string]any); ok && nested != nil {
+			if _, hasGroups := nested["groups"]; hasGroups {
+				return nested
+			}
+			if _, hasBuckets := nested["buckets"]; hasBuckets {
+				return nested
+			}
+			if qs, okQS := nested["quotaSummary"].(map[string]any); okQS && qs != nil {
+				return qs
+			}
+			if qs, okQS := nested["quota_summary"].(map[string]any); okQS && qs != nil {
+				return qs
+			}
+		}
+	}
+	return top
+}
+
+func extractAntigravityRawGroups(root map[string]any) []rawAntigravityGroup {
+	if root == nil {
+		return nil
+	}
+	if rawArr, ok := root["groups"].([]any); ok && len(rawArr) > 0 {
+		out := make([]rawAntigravityGroup, 0, len(rawArr))
+		for _, item := range rawArr {
+			gm, ok := item.(map[string]any)
+			if !ok || gm == nil {
+				continue
+			}
+			g := rawAntigravityGroup{
+				displayName: firstStringField(gm, "displayName", "display_name"),
+			}
+			if bArr, ok := gm["buckets"].([]any); ok {
+				for _, bi := range bArr {
+					if bm, ok := bi.(map[string]any); ok && bm != nil {
+						g.buckets = append(g.buckets, bm)
+					}
+				}
+			}
+			if len(g.buckets) > 0 {
+				out = append(out, g)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	if rawBuckets, ok := root["buckets"].([]any); ok && len(rawBuckets) > 0 {
+		byFamily := make(map[string]*rawAntigravityGroup)
+		order := make([]string, 0, len(rawBuckets))
+		for idx, bi := range rawBuckets {
+			bm, ok := bi.(map[string]any)
+			if !ok || bm == nil {
+				continue
+			}
+			fam := extractAntigravityBucketFamily(bm)
+			if fam == "" {
+				fam = "group-" + strconv.Itoa(idx)
+			}
+			grp, exists := byFamily[fam]
+			if !exists {
+				dn := firstStringField(bm, "displayName", "display_name")
+				if dn == "" {
+					dn = fam
+				}
+				grp = &rawAntigravityGroup{displayName: dn}
+				byFamily[fam] = grp
+				order = append(order, fam)
+			}
+			grp.buckets = append(grp.buckets, bm)
+		}
+		out := make([]rawAntigravityGroup, 0, len(order))
+		for _, fam := range order {
+			out = append(out, *byFamily[fam])
+		}
+		return out
+	}
+
+	return nil
+}
+
+func firstStringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func extractAntigravityBucketFamily(b map[string]any) string {
+	bid := strings.ToLower(firstStringField(b, "bucketId", "bucket_id"))
+	if bid == "" {
+		return ""
+	}
+	for _, suffix := range []string{"-5h", "_5h", "-weekly", "_weekly", "-7d", "_7d"} {
+		if strings.HasSuffix(bid, suffix) {
+			return strings.TrimSuffix(bid, suffix)
+		}
+	}
+	return bid
+}
+
+func parseAntigravityBucketWindow(b map[string]any, now time.Time) (QuotaWindow, bool) {
+	if b == nil {
+		return QuotaWindow{}, false
+	}
+	if disabled, ok := b["disabled"].(bool); ok && disabled {
+		return QuotaWindow{}, false
+	}
+
+	frac, hasFrac := parseAntigravityRemainingFraction(b)
+	if !hasFrac {
+		return QuotaWindow{}, false
+	}
+
+	var resetAt int64
+	if ts := firstStringField(b, "resetTime", "reset_time"); ts != "" {
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			resetAt = t.Unix()
+		} else if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			resetAt = t.Unix()
+		}
+	}
+
+	winID, label, okCadence := resolveAntigravityBucketCadence(b, resetAt, now)
+	if !okCadence {
+		return QuotaWindow{}, false
+	}
+
+	if resetAt > 0 && now.Unix() >= resetAt {
+		return QuotaWindow{
+			ID:           winID,
+			Label:        label,
+			State:        WindowStateIdleUnstarted,
+			RemainingPct: 100,
+			ResetAtUnix:  0,
+		}, true
+	}
+
+	pct := roundOneDecimal(clampPct(frac * 100.0))
+	state := WindowStateActive
+	if pct <= 0 {
+		state = WindowStateExhausted
+		pct = 0
+	} else if pct >= 100 && resetAt <= 0 {
+		state = WindowStateIdleUnstarted
+		pct = 100
+	}
+
+	return QuotaWindow{
+		ID:           winID,
+		Label:        label,
+		State:        state,
+		RemainingPct: pct,
+		ResetAtUnix:  resetAt,
+	}, true
+}
+
+func parseAntigravityRemainingFraction(b map[string]any) (float64, bool) {
+	// Flat canonical keys take precedence (including explicit null -> unentitled).
+	for _, key := range []string{"remainingFraction", "remaining_fraction"} {
+		if val, exists := b[key]; exists {
+			return parseStrictFractionValue(val)
+		}
+	}
+	if nested, ok := b["remaining"].(map[string]any); ok && nested != nil {
+		for _, key := range []string{"remainingFraction", "remaining_fraction"} {
+			if val, exists := nested[key]; exists {
+				return parseStrictFractionValue(val)
+			}
+		}
+	}
+	return 0, false
+}
+
+func parseStrictFractionValue(raw any) (float64, bool) {
+	if raw == nil {
+		return 0, false
+	}
+	var v float64
+	switch t := raw.(type) {
+	case float64:
+		v = t
+	case int:
+		v = float64(t)
+	case int64:
+		v = float64(t)
+	case string:
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "0x") {
+			return 0, false
+		}
+		parsed, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return 0, false
+		}
+		v = parsed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		return 0, false
+	}
+	return v, true
+}
+
+func resolveAntigravityBucketCadence(b map[string]any, resetAt int64, now time.Time) (string, string, bool) {
+	if rawWin, exists := b["window"]; exists {
+		winStr, _ := rawWin.(string)
+		switch strings.ToLower(strings.TrimSpace(winStr)) {
+		case "5h":
+			return WindowID5h, "5h 窗口", true
+		case "weekly", "7d":
+			return WindowID7d, "周限额", true
+		default:
+			return "", "", false
+		}
+	}
+
+	bid := strings.ToLower(firstStringField(b, "bucketId", "bucket_id"))
+	switch {
+	case strings.HasSuffix(bid, "-5h") || strings.HasSuffix(bid, "_5h"):
+		return WindowID5h, "5h 窗口", true
+	case strings.HasSuffix(bid, "-weekly") || strings.HasSuffix(bid, "_weekly") || strings.HasSuffix(bid, "-7d") || strings.HasSuffix(bid, "_7d"):
+		return WindowID7d, "周限额", true
+	}
+
+	labelHint := strings.ToLower(firstStringField(b, "refreshWindowLabel", "refresh_window_label", "displayName", "display_name"))
+	switch {
+	case strings.Contains(labelHint, "5h") || strings.Contains(labelHint, "5 hour") || strings.Contains(labelHint, "5-hour") || strings.Contains(labelHint, "5 小时"):
+		return WindowID5h, "5h 窗口", true
+	case strings.Contains(labelHint, "week") || strings.Contains(labelHint, "7d") || strings.Contains(labelHint, "每周") || strings.Contains(labelHint, "周限额"):
+		return WindowID7d, "周限额", true
+	}
+
+	if resetAt > now.Unix() {
+		delta := resetAt - now.Unix()
+		if delta <= 6*3600 {
+			return WindowID5h, "5h 窗口", true
+		}
+		if delta >= 24*3600 {
+			return WindowID7d, "周限额", true
+		}
+	}
+	return "", "", false
+}
+
+func classifyAntigravityQuotaGroup(displayName, bucketFamily string) (poolID, label string, protocols []string) {
+	combined := strings.ToLower(strings.TrimSpace(displayName + " " + bucketFamily))
+	switch {
+	case strings.Contains(combined, "argon"):
+		return "gemini_argon", "Gemini Argon", []string{ProtocolGemini, ProtocolOpenAIChat}
+	case strings.Contains(combined, "claude") ||
+		strings.Contains(combined, "gpt") ||
+		strings.Contains(combined, "3p") ||
+		strings.Contains(combined, "third") ||
+		strings.Contains(combined, "perplexity"):
+		return "claude_gpt", "Claude 与 GPT", []string{ProtocolClaudeMessages, ProtocolOpenAIChat, ProtocolResponses}
+	default:
+		return "gemini", "Gemini", []string{ProtocolGemini, ProtocolOpenAIChat}
+	}
+}
+
 // AggregateProviders groups active credentials by canonical provider name, picking the
 // healthiest account snapshot for each provider while recording total account count.
 func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUsageSnapshot, now time.Time) []ProviderStatus {
@@ -518,11 +1067,12 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 		if activeCache != nil {
 			snap = activeCache[a.ID]
 		}
-		st := NormalizeAuth(a, snap, now)
-		if st.Provider == "" {
-			continue
+		for _, st := range NormalizeAuthEntries(a, snap, now) {
+			if st.Provider == "" {
+				continue
+			}
+			grouped[st.Provider] = append(grouped[st.Provider], st)
 		}
-		grouped[st.Provider] = append(grouped[st.Provider], st)
 	}
 
 	out := make([]ProviderStatus, 0, len(grouped))
@@ -535,7 +1085,12 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 		out = append(out, best)
 	}
 
-	providerOrder := map[string]int{"codex": 0, "claude": 1, "gemini": 2, "copilot": 3}
+	providerOrder := map[string]int{
+		"codex":   0,
+		"claude":  1,
+		"gemini":  2,
+		"copilot": 3,
+	}
 	sort.Slice(out, func(i, j int) bool {
 		oi, oki := providerOrder[out[i].Provider]
 		oj, okj := providerOrder[out[j].Provider]

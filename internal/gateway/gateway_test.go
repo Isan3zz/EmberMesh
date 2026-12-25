@@ -357,3 +357,94 @@ func TestLocalGatewayFailoverAndPiggyback(t *testing.T) {
 		t.Fatalf("unexpected outbound attribution callback: node=%q status=%d failover=%v", finalOutboundNode, finalOutboundStatus, finalWasFailover)
 	}
 }
+
+func TestAntigravitySubPoolRouting(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+
+	// Node has only a Gemini Ultra container whose Gemini 5h pool is exhausted,
+	// while its Claude & GPT sub-pool still has 63% remaining.
+	peer := quota.PeerNode{
+		NodeID:         "peer-agy",
+		Hostname:       "em-agy-ultra",
+		TailscaleIP:    "100.64.0.9",
+		Online:         true,
+		ConnectionMode: "p2p",
+		LatencyMs:      8,
+		Status: &quota.NodeStatus{
+			Providers: []quota.ProviderStatus{{
+				Provider:           "gemini",
+				PlanType:           "ultra",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat, quota.ProtocolClaudeMessages},
+				Windows: []quota.QuotaWindow{
+					{ID: quota.WindowID5h, State: quota.WindowStateExhausted, RemainingPct: 0},
+				},
+				Pools: []quota.QuotaPool{
+					{
+						ID:                 "gemini",
+						Label:              "Gemini",
+						AvailableForCaller: false,
+						SupportedProtocols: []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat},
+						Windows: []quota.QuotaWindow{
+							{ID: quota.WindowID5h, State: quota.WindowStateExhausted, RemainingPct: 0},
+						},
+					},
+					{
+						ID:                 "claude_gpt",
+						Label:              "Claude 与 GPT",
+						AvailableForCaller: true,
+						SupportedProtocols: []string{quota.ProtocolClaudeMessages, quota.ProtocolOpenAIChat, quota.ProtocolResponses},
+						Windows: []quota.QuotaWindow{
+							{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 63},
+						},
+					},
+				},
+			}},
+		},
+	}
+
+	selfStatus := quota.NodeStatus{NodeID: "self", Hostname: "em-local"}
+
+	// By default (AllowCrossProtocolFallback == false), codex and claude subscriptions are
+	// strictly separated from gemini (Antigravity) and must NOT silently match peer-agy.
+	codexCands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, RequestMeta{
+		Protocol:          quota.ProtocolResponses,
+		PreferredProvider: "codex",
+		Model:             "gpt-5.3-codex",
+	}, now)
+	if len(codexCands) != 1 || !codexCands[0].IsSelf {
+		t.Fatalf("expected codex request not to cross-match gemini node by default, got %+v", codexCands)
+	}
+	claudeDefaultCands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, RequestMeta{
+		Protocol:          quota.ProtocolClaudeMessages,
+		PreferredProvider: "claude",
+		Model:             "claude-sonnet-5-5",
+	}, now)
+	if len(claudeDefaultCands) != 1 || !claudeDefaultCands[0].IsSelf {
+		t.Fatalf("expected claude request not to cross-match gemini node by default, got %+v", claudeDefaultCands)
+	}
+
+	// When AllowCrossProtocolFallback is explicitly enabled, a Claude request may fall back
+	// to peer-agy's usable claude_gpt sub-pool (63%), while Gemini still sees its gemini pool exhausted.
+	cfg.AllowCrossProtocolFallback = true
+	cands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, RequestMeta{
+		Protocol:          quota.ProtocolClaudeMessages,
+		PreferredProvider: "claude",
+		Model:             "claude-sonnet-5-5",
+	}, now)
+	if len(cands) != 1 || cands[0].NodeID != "peer-agy" || cands[0].ShortWindow == nil || cands[0].ShortWindow.RemainingPct != 63 {
+		t.Fatalf("expected peer-agy claude_gpt sub-pool (63%%) under cross-protocol fallback, got %+v", cands)
+	}
+
+	// Gemini request must NOT select peer-agy because its gemini sub-pool is exhausted.
+	gemCands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, RequestMeta{
+		Protocol:          quota.ProtocolGemini,
+		PreferredProvider: "gemini",
+		Model:             "gemini-4-carbon",
+	}, now)
+	if len(gemCands) != 1 || !gemCands[0].IsSelf {
+		t.Fatalf("expected fallback to self when gemini sub-pool is exhausted, got %+v", gemCands)
+	}
+}

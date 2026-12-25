@@ -65,6 +65,7 @@ type Config struct {
 	TailscaleControlURL        string                 `json:"tailscale_control_url,omitempty"`
 	BlockedNodeIDs             []string               `json:"blocked_node_ids,omitempty"`
 	ApprovedExternalNodeIDs    []string               `json:"approved_external_node_ids,omitempty"`
+	SkippedAutoImportProviders []string               `json:"skipped_auto_import_providers,omitempty"`
 	LocalStats                 LocalContributionStats `json:"local_stats"`
 }
 
@@ -128,6 +129,7 @@ func (c *Config) Normalize() {
 	c.TailscaleControlURL = strings.TrimSpace(c.TailscaleControlURL)
 	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)
 	c.ApprovedExternalNodeIDs = dedupeTrimStrings(c.ApprovedExternalNodeIDs)
+	c.SkippedAutoImportProviders = dedupeLowerStrings(c.SkippedAutoImportProviders)
 }
 
 func (c *Config) IsNodeBlocked(nodeID string) bool {
@@ -172,6 +174,30 @@ func (c *Config) ApproveExternalNode(nodeID string) {
 	}
 }
 
+func (c *Config) IsAutoImportSkipped(provider string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		return false
+	}
+	return slices.Contains(c.SkippedAutoImportProviders, p)
+}
+
+func (c *Config) SetAutoImportSkipped(provider string, skipped bool) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		return
+	}
+	if skipped {
+		if !slices.Contains(c.SkippedAutoImportProviders, p) {
+			c.SkippedAutoImportProviders = append(c.SkippedAutoImportProviders, p)
+		}
+		return
+	}
+	c.SkippedAutoImportProviders = slices.DeleteFunc(c.SkippedAutoImportProviders, func(item string) bool {
+		return item == p
+	})
+}
+
 func (c *Config) RolloverStatsIfNeeded(now time.Time) {
 	today := now.Format("2006-01-02")
 	if c.LocalStats.StatsDate != today {
@@ -192,6 +218,29 @@ func (c *Config) RecordServedRequest(durationMs int64, now time.Time) {
 func (c *Config) RecordFailoverSaved(now time.Time) {
 	c.RolloverStatsIfNeeded(now)
 	c.LocalStats.TotalFailoverSavedCount++
+}
+
+func dedupeLowerStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		lower := strings.ToLower(strings.TrimSpace(s))
+		if lower == "" {
+			continue
+		}
+		if _, ok := seen[lower]; ok {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, lower)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func dedupeTrimStrings(in []string) []string {

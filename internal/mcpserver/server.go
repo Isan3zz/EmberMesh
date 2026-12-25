@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -34,9 +35,27 @@ const (
 	SessionIDValue  = "embermesh-local"
 )
 
+var activeResourceURI = func() string {
+	sum := sha256.Sum256([]byte(panelHTML))
+	return fmt.Sprintf("ui://embermesh/panel-%x.html", sum[:4])
+}()
+
+// ActiveResourceURI returns the content-hashed ui:// URI for the bundled panel HTML
+// so MCP App hosts bust stale iframe/resource caches across binary upgrades.
+func ActiveResourceURI() string {
+	return activeResourceURI
+}
+
+func isPanelResourceURI(uri string) bool {
+	if uri == AppResourceURI || uri == activeResourceURI {
+		return true
+	}
+	return strings.HasPrefix(uri, "ui://embermesh/panel-") && strings.HasSuffix(uri, ".html")
+}
+
 // Controller decouples the MCP server from internal/app to avoid circular imports.
 type Controller interface {
-	MCPSnapshot() (summaryText string, structured any, err error)
+	MCPSnapshot(forceRefresh bool) (summaryText string, structured any, err error)
 	MCPSwitchRoute(mode, targetNode string) (summaryText string, structured any, err error)
 	MCPSetLending(lendingMode string, killBorrowed bool) (summaryText string, structured any, err error)
 }
@@ -213,7 +232,7 @@ func (s *Server) handleResourcesList() map[string]any {
 	return map[string]any{
 		"resources": []map[string]any{
 			{
-				"uri":         AppResourceURI,
+				"uri":         activeResourceURI,
 				"name":        "EmberMesh Quota & Routing Dashboard",
 				"description": "Live EmberMesh quota source attribution (local vs remote peer), 5h/weekly bars, and 1-click routing switcher.",
 				"mimeType":    AppResourceMIME,
@@ -237,13 +256,14 @@ func (s *Server) handleResourcesRead(rawParams json.RawMessage) (any, *rpcError)
 	if err := json.Unmarshal(rawParams, &params); err != nil || strings.TrimSpace(params.URI) == "" {
 		return nil, &rpcError{Code: -32602, Message: "uri parameter is required"}
 	}
-	if strings.TrimSpace(params.URI) != AppResourceURI {
+	reqURI := strings.TrimSpace(params.URI)
+	if !isPanelResourceURI(reqURI) {
 		return nil, &rpcError{Code: -32002, Message: "resource not found: " + params.URI}
 	}
 	return map[string]any{
 		"contents": []map[string]any{
 			{
-				"uri":      AppResourceURI,
+				"uri":      reqURI,
 				"mimeType": AppResourceMIME,
 				"text":     panelHTML,
 				"_meta": map[string]any{
@@ -267,12 +287,17 @@ func (s *Server) handleToolsList() map[string]any {
 				"title":       "EmberMesh 算力看板",
 				"description": "Inspect live EmberMesh quota source attribution (whether requests consume local quota or a remote peer's quota), 5h/7d remaining quotas across all discovered nodes, recent request history, and open the live EmberMesh control panel.",
 				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
+					"type": "object",
+					"properties": map[string]any{
+						"refresh": map[string]any{
+							"type":        "boolean",
+							"description": "Set true to trigger an active upstream quota refresh (debounced).",
+						},
+					},
 				},
 				"_meta": map[string]any{
 					"ui": map[string]any{
-						"resourceUri": AppResourceURI,
+						"resourceUri": activeResourceURI,
 						"visibility":  []string{"model", "app"},
 					},
 					"com.google.antigravity/ui": map[string]any{
@@ -335,8 +360,13 @@ func (s *Server) handleToolsList() map[string]any {
 				"title":       "Poll Live EmberMesh Snapshot",
 				"description": "App-only live polling tool for refreshing the embedded EmberMesh dashboard.",
 				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
+					"type": "object",
+					"properties": map[string]any{
+						"refresh": map[string]any{
+							"type":        "boolean",
+							"description": "Set true when user clicks Refresh to force an active upstream quota check.",
+						},
+					},
 				},
 				"_meta": map[string]any{
 					"ui": map[string]any{
@@ -368,7 +398,13 @@ func (s *Server) handleToolsCall(rawParams json.RawMessage) (any, *rpcError) {
 
 	switch strings.TrimSpace(params.Name) {
 	case "embermesh_dashboard", "embermesh_app_poll":
-		text, structured, err = s.ctrl.MCPSnapshot()
+		var args struct {
+			Refresh bool `json:"refresh"`
+		}
+		if len(params.Arguments) > 0 {
+			_ = json.Unmarshal(params.Arguments, &args)
+		}
+		text, structured, err = s.ctrl.MCPSnapshot(args.Refresh)
 	case "embermesh_switch_route":
 		var args struct {
 			Mode       string `json:"mode"`

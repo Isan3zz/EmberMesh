@@ -113,6 +113,7 @@ type AppService struct {
 	outboundRecords    []quota.OutboundRecord
 	sessionSelfCount   int64
 	sessionRemoteCount int64
+	lastMCPRefresh     time.Time
 	cancel             context.CancelFunc
 }
 
@@ -292,6 +293,8 @@ func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 		}()
 		if err := s.engine.WaitReady(runCtx); err != nil {
 			log.Printf("embermesh: embedded cpa wait ready warning: %v", err)
+		} else {
+			s.autoSyncLocalCredentials(runCtx)
 		}
 	}
 
@@ -627,6 +630,9 @@ func (s *AppService) PollProviderOAuth(state string) (*cpa.OAuthStatusResult, er
 		return nil, err
 	}
 	if strings.EqualFold(res.Status, "ok") {
+		for _, cred := range s.engine.ListCredentials() {
+			s.setAutoImportSkipped(cred.Provider, false)
+		}
 		go func() {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer rCancel()
@@ -648,6 +654,9 @@ func (s *AppService) SubmitProviderOAuthCallback(provider, state, redirectURL st
 	if err := s.engine.SubmitOAuthCallback(ctx, provider, state, redirectURL); err != nil {
 		return err
 	}
+	if canon := quota.CanonicalProvider(provider); canon != "" {
+		s.setAutoImportSkipped(canon, false)
+	}
 	go func() {
 		rCtx, rCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer rCancel()
@@ -668,11 +677,119 @@ func (s *AppService) ImportLocalCodexAuth(customPath string) error {
 	if err := s.engine.ImportLocalCodexAuth(ctx, customPath); err != nil {
 		return err
 	}
+	s.setAutoImportSkipped("codex", false)
 	if s.collector != nil {
 		s.collector.RefreshActiveNow(ctx)
 	}
 	s.emitMeshSnapshot()
 	return nil
+}
+
+func (s *AppService) DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error) {
+	if s.engine == nil {
+		return []cpa.DetectedLocalAuth{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.engine.DetectLocalCredentials(ctx), nil
+}
+
+// SyncLocalCredentials imports locally signed-in client accounts (Antigravity, Codex,
+// Claude Code) into embedded CPA without browser OAuth callbacks.
+func (s *AppService) SyncLocalCredentials(provider string) ([]string, error) {
+	if s.engine == nil {
+		return nil, errors.New("embedded cpa engine unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	target := strings.ToLower(strings.TrimSpace(provider))
+	if target == "" || target == "all" {
+		target = "all"
+	} else {
+		target = quota.CanonicalProvider(target)
+	}
+
+	var imported []string
+	var lastErr error
+
+	tryOne := func(canon, displayName string, fn func(context.Context) error) {
+		if target != "all" && target != canon {
+			return
+		}
+		if err := fn(ctx); err != nil {
+			if target != "all" {
+				lastErr = err
+			}
+			return
+		}
+		s.setAutoImportSkipped(canon, false)
+		imported = append(imported, displayName)
+	}
+
+	tryOne("gemini", "Google Antigravity", s.engine.ImportLocalAntigravityAuth)
+	tryOne("codex", "OpenAI Codex", func(c context.Context) error {
+		return s.engine.ImportLocalCodexAuth(c, "")
+	})
+	tryOne("claude", "Claude Code", func(c context.Context) error {
+		return s.engine.ImportLocalClaudeAuth(c, "")
+	})
+
+	if len(imported) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return []string{}, nil
+	}
+
+	if s.collector != nil {
+		s.collector.RefreshActiveNow(ctx)
+	}
+	s.emitMeshSnapshot()
+	return imported, nil
+}
+
+func (s *AppService) autoSyncLocalCredentials(parentCtx context.Context) {
+	if s.engine == nil {
+		return
+	}
+	cfg := s.GetConfig()
+	existing := make(map[string]bool)
+	for _, cred := range s.engine.ListCredentials() {
+		if canon := quota.CanonicalProvider(cred.Provider); canon != "" {
+			existing[canon] = true
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancel()
+
+	if !existing["gemini"] && !cfg.IsAutoImportSkipped("gemini") {
+		_ = s.engine.ImportLocalAntigravityAuth(ctx)
+	}
+	if !existing["codex"] && !cfg.IsAutoImportSkipped("codex") {
+		_ = s.engine.ImportLocalCodexAuth(ctx, "")
+	}
+	if !existing["claude"] && !cfg.IsAutoImportSkipped("claude") {
+		_ = s.engine.ImportLocalClaudeAuth(ctx, "")
+	}
+}
+
+func (s *AppService) setAutoImportSkipped(canonicalProvider string, skipped bool) {
+	p := quota.CanonicalProvider(canonicalProvider)
+	if p == "" {
+		return
+	}
+	s.mu.Lock()
+	changed := s.cfg.IsAutoImportSkipped(p) != skipped
+	if changed {
+		s.cfg.SetAutoImportSkipped(p, skipped)
+	}
+	cfgCopy := s.cfg
+	s.mu.Unlock()
+	if changed {
+		_ = config.Save(s.configPath, cfgCopy)
+	}
 }
 
 func (s *AppService) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
@@ -686,11 +803,36 @@ func (s *AppService) RemoveLocalCredential(name string) error {
 	if s.engine == nil {
 		return errors.New("embedded cpa engine unavailable")
 	}
+	trimmed := strings.TrimSpace(name)
+	var removedProvider string
+	for _, cred := range s.engine.ListCredentials() {
+		if cred.FileName == trimmed || cred.ID == trimmed {
+			removedProvider = quota.CanonicalProvider(cred.Provider)
+			break
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := s.engine.DeleteCredential(ctx, name); err != nil {
 		return err
 	}
+
+	// If the user explicitly removed the last credential for a provider, remember
+	// that choice so restarting EmberMesh respects zero-credential borrower mode.
+	if removedProvider != "" {
+		stillHas := false
+		for _, cred := range s.engine.ListCredentials() {
+			if quota.CanonicalProvider(cred.Provider) == removedProvider {
+				stillHas = true
+				break
+			}
+		}
+		if !stillHas {
+			s.setAutoImportSkipped(removedProvider, true)
+		}
+	}
+
 	s.emitMeshSnapshot()
 	return nil
 }
@@ -702,7 +844,56 @@ func (s *AppService) GetAgentConfigSnippets() ([]agentcfg.AgentSnippet, error) {
 
 func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, error) {
 	cfg := s.GetConfig()
-	return agentcfg.Apply(agentType, "", cfg.LocalGatewayPort, cfg.LocalGatewayAPIKey)
+	res, err := agentcfg.Apply(agentType, "", cfg.LocalGatewayPort, cfg.LocalGatewayAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && res.Applied && s.engine != nil {
+		normType := strings.ToLower(strings.TrimSpace(agentType))
+		switch normType {
+		case "codex":
+			hasCodex := false
+			for _, cred := range s.engine.ListCredentials() {
+				if quota.CanonicalProvider(cred.Provider) == "codex" {
+					hasCodex = true
+					break
+				}
+			}
+			if !hasCodex {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				if errImport := s.engine.ImportLocalCodexAuth(ctx, ""); errImport == nil {
+					s.setAutoImportSkipped("codex", false)
+					if s.collector != nil {
+						s.collector.RefreshActiveNow(ctx)
+					}
+					s.emitMeshSnapshot()
+					res.Message += "（已自动同步导入本机 ~/.codex/auth.json 凭证）"
+				}
+				cancel()
+			}
+		case "agy":
+			hasGemini := false
+			for _, cred := range s.engine.ListCredentials() {
+				if quota.CanonicalProvider(cred.Provider) == "gemini" {
+					hasGemini = true
+					break
+				}
+			}
+			if !hasGemini {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				if errImport := s.engine.ImportLocalAntigravityAuth(ctx); errImport == nil {
+					s.setAutoImportSkipped("gemini", false)
+					if s.collector != nil {
+						s.collector.RefreshActiveNow(ctx)
+					}
+					s.emitMeshSnapshot()
+					res.Message += "（已自动同步本机 Antigravity 登录凭证）"
+				}
+				cancel()
+			}
+		}
+	}
+	return res, nil
 }
 
 func (s *AppService) SetMiniMode(mini bool) {
@@ -732,7 +923,33 @@ func (s *AppService) HideToTray() {
 }
 
 // MCPSnapshot implements mcpserver.Controller for built-in :17890/mcp.
-func (s *AppService) MCPSnapshot() (string, any, error) {
+func (s *AppService) MCPSnapshot(forceRefresh bool) (string, any, error) {
+	needRefresh := false
+	if s.collector != nil {
+		if forceRefresh {
+			s.mu.Lock()
+			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
+				s.lastMCPRefresh = time.Now()
+				needRefresh = true
+			}
+			s.mu.Unlock()
+		} else if s.collector.HasUnpolledCredentials() {
+			s.mu.Lock()
+			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
+				s.lastMCPRefresh = time.Now()
+				needRefresh = true
+			}
+			s.mu.Unlock()
+		}
+	}
+	if needRefresh {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.collector.RefreshActiveNow(ctx)
+		if forceRefresh && s.node != nil {
+			s.node.RefreshPeers(ctx)
+		}
+		cancel()
+	}
 	snap := s.buildSnapshot()
 	return formatMCPSummary(snap), snap, nil
 }
@@ -834,13 +1051,50 @@ func formatMCPSummary(snap *MeshSnapshot) string {
 		}
 		var parts []string
 		for _, p := range n.Status.Providers {
+			title := formatProviderTitle(p)
+			if len(p.Pools) > 0 {
+				var sub []string
+				for _, pool := range p.Pools {
+					poolView := quota.ProviderStatus{Provider: p.Provider, Windows: pool.Windows}
+					if rem, _, ok := quota.PrimaryWindowSummary(&poolView); ok {
+						sub = append(sub, fmt.Sprintf("%s %.0f%%", pool.Label, rem))
+					}
+				}
+				if len(sub) > 0 {
+					parts = append(parts, fmt.Sprintf("%s (%s)", title, strings.Join(sub, " / ")))
+					continue
+				}
+			}
 			if rem, _, ok := quota.PrimaryWindowSummary(&p); ok {
-				parts = append(parts, fmt.Sprintf("%s %.0f%%", p.Provider, rem))
+				parts = append(parts, fmt.Sprintf("%s %.0f%%", title, rem))
 			}
 		}
 		fmt.Fprintf(&b, "- [%s] %s (%s, %dms): %s\n", tag, n.Hostname, n.ConnectionMode, n.LatencyMs, strings.Join(parts, ", "))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func formatProviderTitle(p quota.ProviderStatus) string {
+	base := p.DisplayName
+	if base == "" {
+		switch p.Provider {
+		case "codex":
+			base = "Codex"
+		case "claude":
+			base = "Claude"
+		case "gemini":
+			base = "Gemini"
+		case "copilot":
+			base = "Copilot"
+		default:
+			base = p.Provider
+		}
+	}
+	plan := strings.TrimSpace(strings.ToLower(p.PlanType))
+	if plan == "" || plan == "standard" {
+		return base
+	}
+	return base + " " + strings.ToUpper(plan[:1]) + plan[1:]
 }
 
 const maxRecentOutboundRecords = 15

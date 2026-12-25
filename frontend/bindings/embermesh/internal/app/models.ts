@@ -3,21 +3,57 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import { Create as $Create } from "@wailsio/runtime";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as quota$0 from "../quota/models.js";
 
-export interface AppInfo {
+export class AppInfo {
     "name": string;
     "version": string;
     "os": string;
     "arch": string;
     "config_dir": string;
     "gateway_url": string;
+
+    /** Creates a new AppInfo instance. */
+    constructor($$source: Partial<AppInfo> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("version" in $$source)) {
+            this["version"] = "";
+        }
+        if (!("os" in $$source)) {
+            this["os"] = "";
+        }
+        if (!("arch" in $$source)) {
+            this["arch"] = "";
+        }
+        if (!("config_dir" in $$source)) {
+            this["config_dir"] = "";
+        }
+        if (!("gateway_url" in $$source)) {
+            this["gateway_url"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AppInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AppInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AppInfo($$parsedSource as Partial<AppInfo>);
+    }
 }
 
-export interface HostPolicyInput {
+export class HostPolicyInput {
     "lending_mode": string;
     "reserve_primary_pct": number;
     "reserve_secondary_pct": number;
@@ -25,9 +61,44 @@ export interface HostPolicyInput {
     "max_concurrent_streams": number;
     "keep_awake": boolean;
     "owner_label": string;
+
+    /** Creates a new HostPolicyInput instance. */
+    constructor($$source: Partial<HostPolicyInput> = {}) {
+        if (!("lending_mode" in $$source)) {
+            this["lending_mode"] = "";
+        }
+        if (!("reserve_primary_pct" in $$source)) {
+            this["reserve_primary_pct"] = 0;
+        }
+        if (!("reserve_secondary_pct" in $$source)) {
+            this["reserve_secondary_pct"] = 0;
+        }
+        if (!("expiring_only_minutes" in $$source)) {
+            this["expiring_only_minutes"] = 0;
+        }
+        if (!("max_concurrent_streams" in $$source)) {
+            this["max_concurrent_streams"] = 0;
+        }
+        if (!("keep_awake" in $$source)) {
+            this["keep_awake"] = false;
+        }
+        if (!("owner_label" in $$source)) {
+            this["owner_label"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new HostPolicyInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): HostPolicyInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new HostPolicyInput($$parsedSource as Partial<HostPolicyInput>);
+    }
 }
 
-export interface MeshSnapshot {
+export class MeshSnapshot {
     "gateway_addr": string;
     "gateway_running": boolean;
     "mesh_state": string;
@@ -38,15 +109,95 @@ export interface MeshSnapshot {
     "window_pinned": boolean;
     "mini_mode": boolean;
     "self": quota$0.PeerNode;
-    "peers": quota$0.PeerNode[] | null;
-    "active_streams": quota$0.ActiveStreamInfo[] | null;
+    "peers": quota$0.PeerNode[];
+    "active_streams": quota$0.ActiveStreamInfo[];
     "outbound": quota$0.OutboundActivity;
     "stats": config$0.LocalContributionStats;
     "last_failover"?: quota$0.FailoverEvent | null;
     "updated_at_unix": number;
+
+    /** Creates a new MeshSnapshot instance. */
+    constructor($$source: Partial<MeshSnapshot> = {}) {
+        if (!("gateway_addr" in $$source)) {
+            this["gateway_addr"] = "";
+        }
+        if (!("gateway_running" in $$source)) {
+            this["gateway_running"] = false;
+        }
+        if (!("mesh_state" in $$source)) {
+            this["mesh_state"] = "";
+        }
+        if (!("routing_mode" in $$source)) {
+            this["routing_mode"] = "";
+        }
+        if (!("target_node_id" in $$source)) {
+            this["target_node_id"] = "";
+        }
+        if (!("keep_awake" in $$source)) {
+            this["keep_awake"] = false;
+        }
+        if (!("window_pinned" in $$source)) {
+            this["window_pinned"] = false;
+        }
+        if (!("mini_mode" in $$source)) {
+            this["mini_mode"] = false;
+        }
+        if (!("self" in $$source)) {
+            this["self"] = (new quota$0.PeerNode());
+        }
+        if (!("peers" in $$source)) {
+            this["peers"] = [];
+        }
+        if (!("active_streams" in $$source)) {
+            this["active_streams"] = [];
+        }
+        if (!("outbound" in $$source)) {
+            this["outbound"] = (new quota$0.OutboundActivity());
+        }
+        if (!("stats" in $$source)) {
+            this["stats"] = (new config$0.LocalContributionStats());
+        }
+        if (!("updated_at_unix" in $$source)) {
+            this["updated_at_unix"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new MeshSnapshot instance from a string or object.
+     */
+    static createFrom($$source: any = {}): MeshSnapshot {
+        const $$createField9_0 = $$createType0;
+        const $$createField10_0 = $$createType1;
+        const $$createField11_0 = $$createType3;
+        const $$createField12_0 = $$createType4;
+        const $$createField13_0 = $$createType5;
+        const $$createField14_0 = $$createType7;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("self" in $$parsedSource) {
+            $$parsedSource["self"] = $$createField9_0($$parsedSource["self"]);
+        }
+        if ("peers" in $$parsedSource) {
+            $$parsedSource["peers"] = $$createField10_0($$parsedSource["peers"]);
+        }
+        if ("active_streams" in $$parsedSource) {
+            $$parsedSource["active_streams"] = $$createField11_0($$parsedSource["active_streams"]);
+        }
+        if ("outbound" in $$parsedSource) {
+            $$parsedSource["outbound"] = $$createField12_0($$parsedSource["outbound"]);
+        }
+        if ("stats" in $$parsedSource) {
+            $$parsedSource["stats"] = $$createField13_0($$parsedSource["stats"]);
+        }
+        if ("last_failover" in $$parsedSource) {
+            $$parsedSource["last_failover"] = $$createField14_0($$parsedSource["last_failover"]);
+        }
+        return new MeshSnapshot($$parsedSource as Partial<MeshSnapshot>);
+    }
 }
 
-export interface NetworkConfigInput {
+export class NetworkConfigInput {
     "upstream_ai_proxy_url": string;
     "enterprise_mesh_proxy_url": string;
     "pairing_secret": string;
@@ -54,4 +205,49 @@ export interface NetworkConfigInput {
     "tailscale_control_url": string;
     "local_gateway_api_key": string;
     "allow_cross_protocol_fallback": boolean;
+
+    /** Creates a new NetworkConfigInput instance. */
+    constructor($$source: Partial<NetworkConfigInput> = {}) {
+        if (!("upstream_ai_proxy_url" in $$source)) {
+            this["upstream_ai_proxy_url"] = "";
+        }
+        if (!("enterprise_mesh_proxy_url" in $$source)) {
+            this["enterprise_mesh_proxy_url"] = "";
+        }
+        if (!("pairing_secret" in $$source)) {
+            this["pairing_secret"] = "";
+        }
+        if (!("tailscale_auth_key" in $$source)) {
+            this["tailscale_auth_key"] = "";
+        }
+        if (!("tailscale_control_url" in $$source)) {
+            this["tailscale_control_url"] = "";
+        }
+        if (!("local_gateway_api_key" in $$source)) {
+            this["local_gateway_api_key"] = "";
+        }
+        if (!("allow_cross_protocol_fallback" in $$source)) {
+            this["allow_cross_protocol_fallback"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new NetworkConfigInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): NetworkConfigInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new NetworkConfigInput($$parsedSource as Partial<NetworkConfigInput>);
+    }
 }
+
+// Private type creation functions
+const $$createType0 = quota$0.PeerNode.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = quota$0.ActiveStreamInfo.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = quota$0.OutboundActivity.createFrom;
+const $$createType5 = config$0.LocalContributionStats.createFrom;
+const $$createType6 = quota$0.FailoverEvent.createFrom;
+const $$createType7 = $Create.Nullable($$createType6);
