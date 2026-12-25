@@ -51,7 +51,7 @@ func RenderTrayIconWithBadge(basePNG []byte, state TrayBadgeState) []byte {
 	default:
 		fill = color.RGBA{R: 52, G: 211, B: 153, A: 255} // emerald: consuming local quota
 	}
-	ring := color.RGBA{R: 15, G: 17, B: 23, A: 255}
+	ring := color.RGBA{R: 9, G: 9, B: 11, A: 255}
 
 	r := w / 6
 	if r < 4 {

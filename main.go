@@ -19,16 +19,16 @@ import (
 )
 
 const (
-	fullWindowWidth  = 370
+	fullWindowWidth  = 380
 	fullWindowHeight = 560
-	miniWindowWidth  = 288
-	miniWindowHeight = 78
+	miniWindowWidth  = 292
+	miniWindowHeight = 72
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
-//go:embed build/appicon.png
+//go:embed build/trayicon.png
 var trayIcon []byte
 
 func main() {
@@ -112,7 +112,7 @@ func main() {
 		AlwaysOnTop:      true,
 		Hidden:           true,
 		DisableResize:    true,
-		BackgroundColour: application.NewRGB(15, 17, 23),
+		BackgroundColour: application.NewRGB(9, 9, 11),
 		Mac: application.MacWindow{
 			Backdrop: application.MacBackdropTranslucent,
 			TitleBar: application.MacTitleBarHiddenInset,

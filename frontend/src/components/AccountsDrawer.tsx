@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AppService } from '../../bindings/embermesh/internal/app'
 import type { CredentialSummary, OAuthStartResult } from '../../bindings/embermesh/internal/cpa/models'
+import { IconChevronLeft, IconCopy, IconShield } from './Icons'
 
 interface AccountsDrawerProps {
   onClose: () => void
@@ -8,10 +9,10 @@ interface AccountsDrawerProps {
 }
 
 const PROVIDERS = [
-  { id: 'codex', name: 'OpenAI Codex', badge: 'P0 主推', desc: 'ChatGPT Plus / Pro OAuth' },
-  { id: 'claude', name: 'Claude Code', badge: 'Anthropic', desc: 'Claude Pro / Max OAuth' },
-  { id: 'gemini', name: 'Gemini CLI', badge: 'Google', desc: 'Google AI / Antigravity OAuth' },
-  { id: 'copilot', name: 'GitHub Copilot', badge: 'GitHub', desc: 'Copilot 订阅 OAuth' },
+  { id: 'codex', name: 'OpenAI Codex', badge: '推荐', desc: 'ChatGPT Plus / Pro' },
+  { id: 'claude', name: 'Claude Code', badge: 'Anthropic', desc: 'Claude Pro / Max' },
+  { id: 'gemini', name: 'Gemini CLI', badge: 'Google', desc: 'Google AI / Antigravity' },
+  { id: 'copilot', name: 'GitHub Copilot', badge: 'GitHub', desc: 'Copilot Subscription' },
 ]
 
 export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
@@ -44,13 +45,13 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
         const res = await AppService.PollProviderOAuth(oauth.state)
         if (!res || stopped) return
         if (res.status === 'ok') {
-          setOauthStatus('登录成功！')
+          setOauthStatus('授权完成')
           setOauth(null)
-          setMessage({ type: 'ok', text: `${oauth.provider} 凭证已安全保存至隔离目录` })
+          setMessage({ type: 'ok', text: `${oauth.provider} 凭证已保存至本机隔离目录` })
           await loadCreds()
           onChanged()
         } else if (res.status === 'error') {
-          setOauthStatus(`登录失败: ${res.error || '未知错误'}`)
+          setOauthStatus(`授权失败: ${res.error || '未知错误'}`)
           setOauth(null)
         }
       } catch {
@@ -88,7 +89,7 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
       setCallbackInput('')
       setOauth(null)
       setOauthStatus('')
-      setMessage({ type: 'ok', text: '回调 URL 提交成功，凭证已导入' })
+      setMessage({ type: 'ok', text: '回调 URL 验证通过，凭证已导入' })
       await loadCreds()
       onChanged()
     } catch (e) {
@@ -103,7 +104,7 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
     setMessage(null)
     try {
       await AppService.ImportLocalCodexAuth('')
-      setMessage({ type: 'ok', text: '已从 ~/.codex/auth.json 安全导入至隔离目录' })
+      setMessage({ type: 'ok', text: '已从 ~/.codex/auth.json 导入至隔离目录' })
       await loadCreds()
       onChanged()
     } catch (e) {
@@ -127,28 +128,28 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#0f1117] flex flex-col">
-      <div className="wails-drag flex items-center justify-between px-3 py-2.5 border-b border-slate-800">
-        <div>
-          <h2 className="text-xs font-semibold text-slate-100">🔑 本机订阅凭证管理</h2>
-          <p className="text-[10px] text-slate-400">凭证严格保存在本机隔离目录，永不跨设备同步</p>
-        </div>
+    <div className="fixed inset-0 z-30 bg-[#09090b] flex flex-col">
+      <div className="wails-drag h-11 px-3.5 border-b border-white/[0.06] flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+          title="返回"
+          className="w-7 h-7 -ml-1 rounded-md hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition cursor-pointer"
         >
-          返回
+          <IconChevronLeft size={15} />
         </button>
+        <div className="min-w-0">
+          <h2 className="text-[12.5px] font-medium text-zinc-100 leading-tight">订阅凭证</h2>
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
         {message && (
           <div
-            className={`rounded-lg px-2.5 py-1.5 text-[11px] border ${
+            className={`rounded-lg px-3 py-2 text-[11px] border ${
               message.type === 'ok'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/20 text-rose-300'
             }`}
           >
             {message.text}
@@ -157,19 +158,23 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
 
         {/* Active OAuth Flow */}
         {oauth && (
-          <div className="rounded-xl p-2.5 bg-amber-500/10 border border-amber-500/30 space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-amber-300">⏳ {oauthStatus}</span>
+          <div className="rounded-xl p-3 bg-white/[0.03] border border-white/[0.1] space-y-2.5">
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="inline-flex items-center gap-2 font-medium text-zinc-200">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 pulse-subtle" />
+                {oauthStatus}
+              </span>
               <button
                 type="button"
                 onClick={() => navigator.clipboard.writeText(oauth.url)}
-                className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-[10px] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-[10.5px] transition cursor-pointer"
               >
-                复制登录链接
+                <IconCopy size={11} />
+                <span>复制链接</span>
               </button>
             </div>
-            <div className="text-[10px] text-slate-400">
-              如使用独立隐私浏览器导致本地回调未触发，可粘贴浏览器跳转后的完整回调 URL：
+            <div className="text-[10.5px] text-zinc-500 leading-relaxed">
+              若隐私浏览器未自动触发本地回调，可在此粘贴跳转后的完整回调 URL：
             </div>
             <div className="flex gap-1.5">
               <input
@@ -177,13 +182,13 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
                 value={callbackInput}
                 onChange={(e) => setCallbackInput(e.target.value)}
                 placeholder="http://localhost:1455/auth/callback?..."
-                className="flex-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 outline-none focus:border-amber-400"
+                className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.08] text-[11px] text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-white/[0.22]"
               />
               <button
                 type="button"
                 disabled={busy || !callbackInput.trim()}
                 onClick={submitManualCallback}
-                className="px-2 py-1 rounded bg-amber-500 text-slate-950 font-medium text-[11px] disabled:opacity-40 cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-medium text-[11px] disabled:opacity-35 cursor-pointer"
               >
                 提交
               </button>
@@ -191,74 +196,81 @@ export function AccountsDrawer({ onClose, onChanged }: AccountsDrawerProps) {
           </div>
         )}
 
-        {/* OAuth Login Buttons */}
-        <div className="space-y-1.5">
+        {/* OAuth Login Grid */}
+        <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-slate-300">登录新订阅账号</span>
+            <span className="text-[11px] font-medium text-zinc-500">添加订阅账号</span>
             <button
               type="button"
               disabled={busy}
               onClick={importLocalCodex}
-              className="text-[10.5px] text-sky-400 hover:text-sky-300 cursor-pointer"
+              className="text-[11px] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
             >
               导入 ~/.codex/auth.json
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
             {PROVIDERS.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 disabled={busy}
                 onClick={() => startLogin(p.id)}
-                className="text-left p-2 rounded-lg bg-[#151922] hover:bg-[#1b2130] border border-slate-800 hover:border-slate-700 transition cursor-pointer"
+                className="text-left p-2.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] border border-white/[0.06] hover:border-white/[0.13] transition cursor-pointer"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11.5px] font-medium text-slate-100">{p.name}</span>
-                  <span className="text-[9.5px] px-1 py-0.5 rounded bg-slate-800 text-amber-300">{p.badge}</span>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[12px] font-medium text-zinc-100 truncate">{p.name}</span>
+                  <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 shrink-0">
+                    {p.badge}
+                  </span>
                 </div>
-                <div className="mt-0.5 text-[10px] text-slate-400 truncate">{p.desc}</div>
+                <div className="mt-1 text-[10.5px] text-zinc-500 truncate">{p.desc}</div>
               </button>
             ))}
           </div>
         </div>
 
         {/* Managed Credentials */}
-        <div className="space-y-1.5">
-          <div className="text-[11px] font-medium text-slate-300">
-            已托管本机凭证 ({creds.length})
+        <div className="space-y-2">
+          <div className="text-[11px] font-medium text-zinc-500">
+            本机已托管 ({creds.length})
           </div>
           {creds.length === 0 ? (
-            <div className="rounded-lg p-3 bg-slate-900/60 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-              🛡️ 当前处于<strong className="text-slate-200">纯借用无号模式</strong>（办公电脑推荐）：本机硬盘无任何 AI 账号 Token 文件，直接借用家里主力机算力即可。
+            <div className="rounded-xl p-3 bg-white/[0.02] border border-white/[0.06] text-[11px] text-zinc-400 leading-relaxed flex items-start gap-2.5">
+              <IconShield size={14} className="text-zinc-500 shrink-0 mt-0.5" />
+              <div>
+                当前为<span className="text-zinc-200 font-medium">零落盘无号模式</span>。本机不保存任何账号 Token，可直接借用远端主力机算力；凭证仅保存在本机隔离目录，永不跨设备同步。
+              </div>
             </div>
           ) : (
-            creds.map((c) => (
-              <div
-                key={c.id}
-                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 bg-[#151922] border border-slate-800"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11.5px] font-medium text-slate-100 uppercase">{c.provider}</span>
-                    {c.plan_type && (
-                      <span className="text-[9.5px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                        {c.plan_type}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">{c.email || c.file_name || c.id}</div>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => removeCred(c.file_name || c.id)}
-                  className="px-2 py-1 rounded text-[10px] border border-slate-700 text-slate-400 hover:border-rose-500/50 hover:text-rose-300 cursor-pointer"
+            <div className="space-y-1.5">
+              {creds.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-white/[0.025] border border-white/[0.06]"
                 >
-                  移除
-                </button>
-              </div>
-            ))
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11.5px] font-medium text-zinc-100 uppercase">{c.provider}</span>
+                      {c.plan_type && (
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                          {c.plan_type}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] text-zinc-500 truncate">{c.email || c.file_name || c.id}</div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => removeCred(c.file_name || c.id)}
+                    className="px-2 py-1 rounded-md text-[10.5px] text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer"
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>
