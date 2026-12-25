@@ -57,6 +57,8 @@ interface OutboundRecord {
 }
 
 interface MeshSnapshot {
+  offline?: boolean
+  offline_hint?: string
   gateway_addr: string
   gateway_running: boolean
   mesh_state: string
@@ -214,6 +216,44 @@ function renderNodeCard(node: PeerNode, selectedTarget: string): string {
 function render(snap: MeshSnapshot | null, statusText?: string) {
   if (!snap) {
     root.innerHTML = `<div class="loading">${esc(statusText || '正在连接本地 EmberMesh (127.0.0.1:17890)...')}</div>`
+    return
+  }
+
+  if (snap.offline) {
+    const hint =
+      snap.offline_hint ||
+      '未检测到本地 EmberMesh 守护进程 (127.0.0.1:17890)。请启动 EmberMesh 桌面客户端，或点击下方按钮尝试唤醒/重连（启动后每 2 秒自动恢复实时监控）。'
+    root.innerHTML = `
+      <div class="wrap">
+        <div class="top-bar">
+          <div class="top-left">
+            <span class="dot dot-amber"></span>
+            <span class="brand">EmberMesh</span>
+            <span class="mono txt-muted">${esc(snap.gateway_addr || '127.0.0.1:17890')}</span>
+          </div>
+          <button class="btn" data-action="refresh" ${busyAction ? 'disabled' : ''}>↻ 重试</button>
+        </div>
+
+        <div class="banner banner-amber">
+          <div class="banner-row">
+            <div class="banner-title">⚠️ 本地 EmberMesh 守护进程未运行</div>
+            <span class="mesh-tag">离线</span>
+          </div>
+          <div class="banner-sub">
+            <span>${esc(hint)}</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head" style="margin-bottom:0;align-items:center;">
+            <div class="card-title-wrap">
+              <div class="card-title">自动唤醒与重连</div>
+              <div class="card-sub">通过客户端一键安装插件后，点击按钮可静默拉起托盘进程</div>
+            </div>
+            <button class="btn btn-active" data-action="refresh" ${busyAction ? 'disabled' : ''}>🚀 唤醒 / 重新连接 EmberMesh</button>
+          </div>
+        </div>
+      </div>`
     return
   }
 

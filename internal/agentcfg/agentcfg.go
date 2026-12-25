@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"embermesh/internal/mcpserver"
 )
 
 type AgentSnippet struct {
@@ -56,13 +58,16 @@ url = "%s"`, baseV1, tok, mcpURL)
 	codexMCPOnly := fmt.Sprintf(`[mcp_servers.embermesh]
 url = "%s"`, mcpURL)
 
-	agyMCP := fmt.Sprintf(`{
+	agyMCP := `{
   "mcpServers": {
     "mesh": {
-      "url": "%s"
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp-bridge.mjs"
+      ]
     }
   }
-}`, mcpURL)
+}`
 
 	claudeJSON := fmt.Sprintf(`{
   "env": {
@@ -346,7 +351,8 @@ func applyAGYPlugin(homeDir string, gatewayPort int) (*ApplyResult, error) {
 	mcpConfig := map[string]any{
 		"mcpServers": map[string]any{
 			"mesh": map[string]any{
-				"url": mcpURL,
+				"command": "node",
+				"args":    []string{"${PLUGIN_ROOT}/mcp-bridge.mjs"},
 			},
 		},
 	}
@@ -356,6 +362,37 @@ func applyAGYPlugin(homeDir string, gatewayPort int) (*ApplyResult, error) {
 	}
 	mcpBytes = append(mcpBytes, '\n')
 	if err := os.WriteFile(filepath.Join(pluginDir, "mcp_config.json"), mcpBytes, 0o644); err != nil {
+		return nil, err
+	}
+
+	if err := os.WriteFile(filepath.Join(pluginDir, "mcp-bridge.mjs"), []byte(mcpserver.BridgeMJS()), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "panel.html"), []byte(mcpserver.PanelHTML()), 0o644); err != nil {
+		return nil, err
+	}
+
+	execPath := ""
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		lowerBase := strings.ToLower(filepath.Base(exe))
+		if !strings.Contains(lowerBase, ".test") && !strings.HasPrefix(lowerBase, "__debug_bin") {
+			execPath = exe
+		}
+	}
+	bridgeCfg := map[string]any{
+		"mcpUrl":         mcpURL,
+		"executablePath": execPath,
+		"autoStart":      true,
+	}
+	bridgeCfgBytes, err := json.MarshalIndent(bridgeCfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	bridgeCfgBytes = append(bridgeCfgBytes, '\n')
+	if err := os.WriteFile(filepath.Join(pluginDir, "bridge_config.json"), bridgeCfgBytes, 0o644); err != nil {
 		return nil, err
 	}
 
@@ -414,7 +451,7 @@ Use the bundled ` + "`embermesh_mesh`" + ` MCP tools whenever the user asks abou
 		AgentType:  "agy",
 		TargetPath: pluginDir,
 		Applied:    true,
-		Message:    "已安装 AGY 原生插件至 ~/.gemini/config/plugins/embermesh/，请保持 EmberMesh 运行并在 AGY 右侧边栏「+」菜单打开 EmberMesh",
+		Message:    "已安装 AGY 原生插件至 ~/.gemini/config/plugins/embermesh/（支持打开侧边栏自动静默唤醒 EmberMesh 托盘服务）",
 	}, nil
 }
 

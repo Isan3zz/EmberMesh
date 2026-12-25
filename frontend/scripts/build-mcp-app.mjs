@@ -7,6 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const frontendDir = path.resolve(__dirname, '..')
 const entryFile = path.join(frontendDir, 'mcp-app', 'main.ts')
 const outFile = path.resolve(frontendDir, '..', 'internal', 'mcpserver', 'panel.html')
+const agyOutFile = path.resolve(frontendDir, '..', 'integrations', 'antigravity', 'panel.html')
 
 const result = await build({
   entryPoints: [entryFile],
@@ -115,4 +116,6 @@ const html = `<!DOCTYPE html>
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true })
 fs.writeFileSync(outFile, html, 'utf8')
-console.log(`Built MCP App bundle -> ${outFile} (${Buffer.byteLength(html, 'utf8')} bytes)`)
+fs.mkdirSync(path.dirname(agyOutFile), { recursive: true })
+fs.writeFileSync(agyOutFile, html, 'utf8')
+console.log(`Built MCP App bundle -> ${outFile} & ${agyOutFile} (${Buffer.byteLength(html, 'utf8')} bytes)`)

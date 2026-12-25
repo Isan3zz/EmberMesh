@@ -13,6 +13,19 @@ import (
 //go:embed panel.html
 var panelHTML string
 
+//go:embed mcp-bridge.mjs
+var bridgeMJS string
+
+// PanelHTML returns the bundled single-file SEP-1865 MCP App HTML.
+func PanelHTML() string {
+	return panelHTML
+}
+
+// BridgeMJS returns the zero-dependency Node.js stdio-to-HTTP auto-wake MCP bridge script.
+func BridgeMJS() string {
+	return bridgeMJS
+}
+
 const (
 	AppResourceURI  = "ui://embermesh/panel.html"
 	AppResourceMIME = "text/html;profile=mcp-app"

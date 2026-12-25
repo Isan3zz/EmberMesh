@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -113,5 +116,94 @@ func TestStreamableHTTPMCPProtocol(t *testing.T) {
 	var parsed map[string]any
 	if err := json.Unmarshal(recCall.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid json response: %v", err)
+	}
+}
+
+func runBridgeStdio(t *testing.T, scriptPath, mcpURL, input string) []map[string]any {
+	t.Helper()
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not found in PATH")
+	}
+	cmd := exec.Command(nodePath, scriptPath)
+	cmd.Env = append(os.Environ(),
+		"EMBERMESH_MCP_URL="+mcpURL,
+		"EMBERMESH_NO_AUTOSTART=1",
+	)
+	cmd.Stdin = strings.NewReader(input)
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("node bridge failed: %v stderr=%s", err, stderr.String())
+	}
+	var results []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("invalid JSON line from bridge: %q err=%v", line, err)
+		}
+		results = append(results, obj)
+	}
+	return results
+}
+
+func findByID(t *testing.T, items []map[string]any, id float64) map[string]any {
+	t.Helper()
+	for _, it := range items {
+		if v, ok := it["id"].(float64); ok && v == id {
+			return it
+		}
+	}
+	t.Fatalf("missing response with id=%v in %d responses", id, len(items))
+	return nil
+}
+
+func TestMCPBridgeStdioOfflineAndOnline(t *testing.T) {
+	tmp := t.TempDir()
+	scriptPath := filepath.Join(tmp, "mcp-bridge.mjs")
+	if err := os.WriteFile(scriptPath, []byte(BridgeMJS()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "panel.html"), []byte(PanelHTML()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"ui://embermesh/panel.html"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"embermesh_dashboard","arguments":{}}}`,
+	}, "\n") + "\n"
+
+	// 1. Offline mode (closed loopback port): zero transport errors, graceful offline card payload.
+	offlineRes := runBridgeStdio(t, scriptPath, "http://127.0.0.1:1/mcp", input)
+	if len(offlineRes) != 3 {
+		t.Fatalf("expected 3 responses (notification suppressed), got %d", len(offlineRes))
+	}
+	offCall := findByID(t, offlineRes, 3)
+	callResult, _ := offCall["result"].(map[string]any)
+	sc, _ := callResult["structuredContent"].(map[string]any)
+	if sc == nil || sc["offline"] != true {
+		t.Fatalf("expected offline=true structuredContent, got %+v", offCall)
+	}
+
+	// 2. Online mode: transparently proxies to live Streamable HTTP server.
+	ts := httptest.NewServer(New(&fakeController{}))
+	defer ts.Close()
+	onlineRes := runBridgeStdio(t, scriptPath, ts.URL, input)
+	if len(onlineRes) != 3 {
+		t.Fatalf("expected 3 online responses, got %d", len(onlineRes))
+	}
+	liveCall := findByID(t, onlineRes, 3)
+	liveResult, _ := liveCall["result"].(map[string]any)
+	liveSC, _ := liveResult["structuredContent"].(map[string]any)
+	if liveSC == nil || liveSC["routing_mode"] != "smart_burn" {
+		t.Fatalf("expected proxied live structuredContent, got %+v", liveCall)
 	}
 }

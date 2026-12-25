@@ -96,6 +96,9 @@ func TestApplyAGYPluginBundle(t *testing.T) {
 	for _, rel := range []string{
 		"plugin.json",
 		"mcp_config.json",
+		"mcp-bridge.mjs",
+		"panel.html",
+		"bridge_config.json",
 		filepath.Join("assets", "logo.svg"),
 		filepath.Join("skills", "embermesh", "SKILL.md"),
 	} {
@@ -112,8 +115,13 @@ func TestApplyAGYPluginBundle(t *testing.T) {
 	}
 
 	rawMCP, _ := os.ReadFile(filepath.Join(res.TargetPath, "mcp_config.json"))
-	if !strings.Contains(string(rawMCP), `"http://127.0.0.1:17890/mcp"`) {
+	if !strings.Contains(string(rawMCP), `"command": "node"`) || !strings.Contains(string(rawMCP), `${PLUGIN_ROOT}/mcp-bridge.mjs`) {
 		t.Fatalf("invalid mcp_config.json: %s", string(rawMCP))
+	}
+
+	rawBridgeCfg, _ := os.ReadFile(filepath.Join(res.TargetPath, "bridge_config.json"))
+	if !strings.Contains(string(rawBridgeCfg), `"http://127.0.0.1:17890/mcp"`) {
+		t.Fatalf("invalid bridge_config.json: %s", string(rawBridgeCfg))
 	}
 }
 
