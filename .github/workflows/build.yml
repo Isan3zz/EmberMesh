@@ -11,7 +11,7 @@ env:
 
 jobs:
   test:
-    name: Go Unit & Headless Viva UI Tests
+    name: Go Unit & Integration Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
