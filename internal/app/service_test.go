@@ -43,13 +43,21 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
 	var emittedEvents []string
+	var latestSnap *MeshSnapshot
+	var observedTheme config.ThemeMode
 
 	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
 		Emit: func(name string, _ any) {
 			emittedEvents = append(emittedEvents, name)
 		},
+		OnSnapshot: func(snap *MeshSnapshot) {
+			latestSnap = snap
+		},
+		OnThemeChanged: func(mode config.ThemeMode) {
+			observedTheme = mode
+		},
 	})
-	defer func() { _ = svc.ServiceShutdown() }()
+	defer func() { _ = svc.Shutdown() }()
 
 	// Switching to an unapproved external peer must demand compliance confirmation first (PRD U-03).
 	err := svc.SetRoutingPolicy("manual", "node-partner-1", false)
@@ -85,7 +93,27 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	if err != nil || len(secret) < 16 {
 		t.Fatalf("GeneratePairingSecret failed: secret=%q err=%v", secret, err)
 	}
-	if len(emittedEvents) == 0 {
-		t.Fatal("expected mesh:peers_updated events to be emitted")
+	if len(emittedEvents) == 0 || latestSnap == nil {
+		t.Fatal("expected mesh:peers_updated events and typed OnSnapshot callback to be emitted")
+	}
+
+	// Verify SetThemeMode and CycleThemeMode persistence + hook notifications.
+	if err := svc.SetThemeMode("invalid"); err == nil {
+		t.Fatal("expected invalid theme mode to fail")
+	}
+	nextTheme, err := svc.CycleThemeMode()
+	if err != nil || nextTheme != config.ThemeModeLight || observedTheme != config.ThemeModeLight {
+		t.Fatalf("expected cycle system -> light, got next=%q observed=%q err=%v", nextTheme, observedTheme, err)
+	}
+	if latestSnap.ThemeMode != string(config.ThemeModeLight) {
+		t.Fatalf("expected snapshot ThemeMode=light, got %q", latestSnap.ThemeMode)
+	}
+	nextTheme, err = svc.CycleThemeMode()
+	if err != nil || nextTheme != config.ThemeModeDark {
+		t.Fatalf("expected cycle light -> dark, got %q err=%v", nextTheme, err)
+	}
+	nextTheme, err = svc.CycleThemeMode()
+	if err != nil || nextTheme != config.ThemeModeSystem {
+		t.Fatalf("expected cycle dark -> system, got %q err=%v", nextTheme, err)
 	}
 }

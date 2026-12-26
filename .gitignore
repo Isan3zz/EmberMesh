@@ -1,11 +1,7 @@
 .task/
-.wails/
 bin/
 *.exe
 *.syso
 *.bak
-frontend/node_modules/
-frontend/dist/*
-!frontend/dist/.gitkeep
+internal/mcpserver/ui/node_modules/
 integrations/antigravity/bridge_config.json
-build/ios/xcode/wails-path.env

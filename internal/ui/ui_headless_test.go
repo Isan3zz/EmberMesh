@@ -1,0 +1,495 @@
+package ui
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"strings"
+	"testing"
+	"time"
+
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/cpa"
+	"embermesh/internal/quota"
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+)
+
+func makeTestTrayPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 255, G: 122, B: 24, A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func openHeadlessController(t *testing.T, width, height int) (*Controller, *emapp.AppService, *vapp.Driver) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Default()
+	hooks := &emapp.RuntimeHooks{}
+	iconBytes := makeTestTrayPNG(t)
+	svc := emapp.NewAppService(cfg, dir, nil, nil, iconBytes, hooks)
+	t.Cleanup(func() { _ = svc.Shutdown() })
+
+	ctrl := NewController(svc, iconBytes, false)
+	ctrl.BindHooks(hooks)
+
+	page := ui.NewPage(ctrl.PageConfig())
+	driver, err := vapp.NewDriver(desktop.Configure(page, ctrl.AttachWindowSync(vapp.Config{
+		Title:  WindowTitle,
+		Width:  width,
+		Height: height,
+	})), nil)
+	if err != nil {
+		t.Fatalf("NewDriver failed: %v", err)
+	}
+	t.Cleanup(driver.Close)
+	return ctrl, svc, driver
+}
+
+func screenContainsText(driver *vapp.Driver, sub string) bool {
+	_ = driver.Pump()
+	snap := driver.Snapshot()
+	for _, lbl := range snap.Labels {
+		if strings.Contains(lbl.Value, sub) {
+			return true
+		}
+	}
+	for _, txt := range snap.Texts {
+		if strings.Contains(txt.Value, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func clickHitByLabel(t *testing.T, driver *vapp.Driver, prefix string) {
+	t.Helper()
+	_ = driver.Pump()
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, prefix) {
+			b := hit.Bounds
+			if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatalf("click %q failed: %v", hit.Label, err)
+			}
+			_ = driver.Pump()
+			return
+		}
+	}
+	var available []string
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label != "" {
+			available = append(available, hit.Label)
+		}
+	}
+	t.Fatalf("no hit matching %q on screen; available hits: %v", prefix, available)
+}
+
+func waitCondition(t *testing.T, driver *vapp.Driver, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = driver.Pump()
+		if cond() {
+			_ = driver.Pump()
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestDualThemePaletteIntegrity(t *testing.T) {
+	if ResolveIsDark(config.ThemeModeLight, vapp.AppearanceDark) {
+		t.Fatal("ThemeModeLight must resolve to light even on dark system")
+	}
+	if !ResolveIsDark(config.ThemeModeDark, vapp.AppearanceLight) {
+		t.Fatal("ThemeModeDark must resolve to dark even on light system")
+	}
+	if ResolveIsDark(config.ThemeModeSystem, vapp.AppearanceLight) {
+		t.Fatal("ThemeModeSystem on light OS must resolve to light")
+	}
+	if !ResolveIsDark(config.ThemeModeSystem, vapp.AppearanceDark) {
+		t.Fatal("ThemeModeSystem on dark OS must resolve to dark")
+	}
+
+	darkTheme, darkPal := BuildTheme(true)
+	lightTheme, lightPal := BuildTheme(false)
+
+	if darkTheme.Background == lightTheme.Background {
+		t.Fatal("dark and light theme backgrounds must differ")
+	}
+	if !darkPal.IsDark || lightPal.IsDark {
+		t.Fatal("palette IsDark flag mismatch")
+	}
+	if darkPal.TextPrimary == lightPal.TextPrimary {
+		t.Fatal("dark and light primary text colors must differ")
+	}
+}
+
+func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	// Inject rich multi-node snapshot (self + partner node with pools & windows)
+	now := time.Now().Unix()
+	snap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		ThemeMode:      "system",
+		RoutingMode:    "manual",
+		TargetNodeID:   "self",
+		WindowPinned:   true,
+		MiniMode:       false,
+		Self: quota.PeerNode{
+			NodeID:         "em-work-pc",
+			Hostname:       "Work-PC",
+			IsSelf:         true,
+			Online:         true,
+			ConnectionMode: "local",
+			Status:         &quota.NodeStatus{NodeID: "em-work-pc", Hostname: "Work-PC"},
+		},
+		Peers: []quota.PeerNode{
+			{
+				NodeID:         "em-partner-mac",
+				Hostname:       "Alex-Studio",
+				IsPartner:      true,
+				Online:         true,
+				ConnectionMode: "p2p",
+				LatencyMs:      12,
+				Status: &quota.NodeStatus{
+					NodeID:     "em-partner-mac",
+					Hostname:   "Alex-Studio",
+					OwnerLabel: "搭子主机",
+					HostPolicy: quota.HostPolicyStatus{
+						LendingMode:       "shared_with_reserve",
+						ReservePrimaryPct: 20,
+					},
+					Providers: []quota.ProviderStatus{
+						{
+							Provider:           "codex",
+							PlanType:           "pro",
+							AvailableForCaller: true,
+							Windows: []quota.QuotaWindow{
+								{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 82, ResetAtUnix: now + 2400},
+								{ID: "window_7d", Label: "周", State: quota.WindowStateActive, RemainingPct: 90, ResetAtUnix: now + 172800},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	ctrl.applySnapshotOnUI(snap)
+	// Trigger a clean repaint via harmless theme check
+	_ = driver.Snapshot()
+
+	if !screenContainsText(driver, "127.0.0.1:17890") {
+		s := driver.Snapshot()
+		t.Fatalf("expected gateway address in top bar; labels=%+v texts=%+v", s.Labels, s.Texts)
+	}
+	if !screenContainsText(driver, "Alex-Studio") || !screenContainsText(driver, "Codex Pro") {
+		t.Fatal("expected partner node card and Codex Pro provider on dashboard")
+	}
+
+	// 1. Collapse provider box and verify compact summary renders
+	clickHitByLabel(t, driver, "折叠或展开 Codex Pro")
+	if !screenContainsText(driver, "5h 82%") {
+		t.Fatal("expected collapsed summary '5h 82%' after clicking provider header")
+	}
+
+	// 2. Switch to unapproved partner node -> triggers corporate compliance modal (PRD U-03)
+	clickHitByLabel(t, driver, "借用")
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil
+	}, "PendingConfirm compliance state")
+	if !screenContainsText(driver, "切换至远端节点确认") {
+		t.Fatal("expected corporate compliance modal headline on screen")
+	}
+
+	clickHitByLabel(t, driver, "确认切换")
+	waitCondition(t, driver, func() bool {
+		curCfg := svc.GetConfig()
+		return curCfg.IsExternalNodeApproved("em-partner-mac") &&
+			curCfg.TargetNodeID == "em-partner-mac"
+	}, "partner node approval and route switch")
+
+	// 3. Cycle theme mode from Top Bar (system -> light)
+	clickHitByLabel(t, driver, "外观：跟随系统")
+	waitCondition(t, driver, func() bool {
+		return svc.GetConfig().ThemeMode == config.ThemeModeLight && !ctrl.palette.IsDark
+	}, "ThemeModeLight persistence and palette switch")
+
+	// 4. Navigate through all three secondary drawers and back
+	clickHitByLabel(t, driver, "订阅凭证管理")
+	if !screenContainsText(driver, "订阅凭证") || !screenContainsText(driver, "OpenAI Codex") {
+		t.Fatal("expected AccountsView to render provider OAuth cards")
+	}
+	clickHitByLabel(t, driver, "返回主面板")
+
+	clickHitByLabel(t, driver, "一键接入 Agent")
+	waitCondition(t, driver, func() bool {
+		return len(ctrl.state.AgentSnippets) > 0
+	}, "AgentSnippets loaded")
+	ctrl.wake.Invalidate()
+	if !screenContainsText(driver, "Agent 接入配置") {
+		t.Fatal("expected AgentConfigView header")
+	}
+	clickHitByLabel(t, driver, "返回主面板")
+
+	clickHitByLabel(t, driver, "网络与搭子配对设置")
+	if !screenContainsText(driver, "网络与配对设置") || !screenContainsText(driver, "界面外观") {
+		t.Fatal("expected NetworkView with appearance selector")
+	}
+	// Switch to Dark Mode inside NetworkView
+	clickHitByLabel(t, driver, "深色模式")
+	waitCondition(t, driver, func() bool {
+		return svc.GetConfig().ThemeMode == config.ThemeModeDark && ctrl.palette.IsDark
+	}, "ThemeModeDark from NetworkView")
+	clickHitByLabel(t, driver, "返回主面板")
+
+	// 5. Switch to 292x72 Mini Floating HUD mode and expand back
+	clickHitByLabel(t, driver, "迷你悬浮条模式")
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.Snapshot != nil && ctrl.state.Snapshot.MiniMode
+	}, "MiniMode=true in snapshot")
+	clickHitByLabel(t, driver, "展开完整面板")
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.Snapshot != nil && !ctrl.state.Snapshot.MiniMode
+	}, "MiniMode=false after clicking expand")
+}
+
+func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	now := time.Now().Unix()
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		RoutingMode:    "smart_burn",
+		WindowPinned:   true,
+		Self: quota.PeerNode{
+			NodeID:   "em-home-pc",
+			Hostname: "Home-PC",
+			IsSelf:   true,
+			Online:   true,
+		},
+		ActiveStreams: []quota.ActiveStreamInfo{
+			{StreamID: "s1", CallerName: "Work-Laptop", Provider: "codex"},
+		},
+		Outbound: quota.OutboundActivity{
+			InFlightCount:      1,
+			ActiveNodeName:     "Home-PC",
+			ActiveIsSelf:       true,
+			ActiveProvider:     "codex",
+			SessionSelfCount:   3,
+			SessionRemoteCount: 2,
+			RecentRecords: []quota.OutboundRecord{
+				{
+					ID:            "req-1",
+					TimestampUnix: now,
+					NodeName:      "Alex-Studio",
+					IsSelf:        false,
+					Provider:      "codex",
+					Model:         "gpt-5.4",
+					StatusCode:    200,
+					DurationMs:    420,
+					WasFailover:   true,
+				},
+			},
+		},
+	})
+
+	if !screenContainsText(driver, "推理中 · codex") {
+		t.Fatal("expected active inference badge in hero section")
+	}
+	if !screenContainsText(driver, "Work-Laptop 借用中 ×1") {
+		t.Fatal("expected active borrowing indicator in footer")
+	}
+
+	// Expand recent request attribution log
+	clickHitByLabel(t, driver, "展开请求流水")
+	if !screenContainsText(driver, "gpt-5.4") || !screenContainsText(driver, "420ms") {
+		t.Fatal("expected recent outbound attribution row after expanding log")
+	}
+
+	// Expand inline lending policy tuner
+	clickHitByLabel(t, driver, "展开出借参数微调")
+	if !screenContainsText(driver, "5h 保留%") || !screenContainsText(driver, "并发上限") {
+		t.Fatal("expected inline lending policy numeric fields")
+	}
+
+	// Click emergency disconnect on borrowed stream -> locks lending mode
+	clickHitByLabel(t, driver, "断开")
+	waitCondition(t, driver, func() bool {
+		return svc.GetConfig().LendingMode == config.LendingModeLocked
+	}, "KillBorrowedStreams locking lending mode")
+}
+
+func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	clickHitByLabel(t, driver, "网络与搭子配对设置")
+	if ctrl.state.Drawer != DrawerNetwork {
+		t.Fatalf("expected DrawerNetwork, got %v", ctrl.state.Drawer)
+	}
+
+	// Focus "节点备注名" TextField and input Chinese text
+	clickHitByLabel(t, driver, "节点备注名")
+	if err := driver.Type("家里主力机"); err != nil {
+		t.Fatalf("Type Chinese label failed: %v", err)
+	}
+	_ = driver.Pump()
+
+	// Click Generate Pairing Secret
+	clickHitByLabel(t, driver, "生成配对密钥")
+	waitCondition(t, driver, func() bool {
+		return strings.HasPrefix(ctrl.state.NetPairingSecret, "em_pair_")
+	}, "generated pairing secret")
+
+	// Scroll down inside NetworkView to reveal the bottom cross-protocol fallback switch
+	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 300, DeltaY: 320, Precise: true}); err != nil {
+		t.Fatalf("Scroll NetworkView failed: %v", err)
+	}
+	clickHitByLabel(t, driver, "允许跨协议兜底")
+	clickHitByLabel(t, driver, "保存更改")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.state.NetSaving && ctrl.state.NetMsg != ""
+	}, "saveNetworkConfigAsync completed")
+	saved := svc.GetConfig()
+	if saved.OwnerLabel != "家里主力机" || !strings.HasPrefix(saved.PairingSecret, "em_pair_") || !saved.AllowCrossProtocolFallback {
+		t.Fatalf("unexpected saved config: OwnerLabel=%q (ui=%q) PairingSecret=%q CrossProto=%v (ui=%v) NetMsg=%q",
+			saved.OwnerLabel, ctrl.state.NetOwnerLabel, saved.PairingSecret, saved.AllowCrossProtocolFallback, ctrl.state.NetCrossProto, ctrl.state.NetMsg)
+	}
+}
+
+func TestHeadlessAccountsOAuthFlowsAndMultiPoolMiniHUD(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	// 1. Verify Antigravity multi-pool NodeCard collapse/expand in Light Mode
+	if err := svc.SetThemeMode(string(config.ThemeModeLight)); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, driver, func() bool {
+		return !ctrl.palette.IsDark
+	}, "Light theme applied before injecting synthetic multi-pool snapshot")
+	now := time.Now().Unix()
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		ThemeMode:      "light",
+		RoutingMode:    "failover",
+		TargetNodeID:   "em-partner-agy",
+		Self: quota.PeerNode{
+			NodeID:   "em-local",
+			Hostname: "Office-Win11",
+			IsSelf:   true,
+			Online:   true,
+		},
+		Peers: []quota.PeerNode{
+			{
+				NodeID:         "em-partner-agy",
+				Hostname:       "Alex-Studio",
+				IsPartner:      true,
+				Online:         true,
+				ConnectionMode: "derp",
+				DERPRegion:     "tok",
+				LatencyMs:      42,
+				Status: &quota.NodeStatus{
+					NodeID:   "em-partner-agy",
+					Hostname: "Alex-Studio",
+					Providers: []quota.ProviderStatus{
+						{
+							Provider:           "gemini",
+							DisplayName:        "Google Antigravity",
+							PlanType:           "ultra",
+							AvailableForCaller: true,
+							Pools: []quota.QuotaPool{
+								{
+									ID:                 "agy_claude_gpt",
+									Label:              "Claude 与 GPT",
+									AvailableForCaller: true,
+									Windows: []quota.QuotaWindow{
+										{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 75, ResetAtUnix: now + 1800},
+									},
+								},
+								{
+									ID:                 "gemini_argon",
+									Label:              "Gemini Argon",
+									AvailableForCaller: true,
+									Windows: []quota.QuotaWindow{
+										{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 92, ResetAtUnix: now + 7200},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Outbound: quota.OutboundActivity{
+			SessionSelfCount:   4,
+			SessionRemoteCount: 9,
+			NextRoute: quota.NextRoutePreview{
+				NodeID:         "em-partner-agy",
+				Hostname:       "Alex-Studio",
+				IsSelf:         false,
+				IsPartner:      true,
+				HasCredentials: true,
+			},
+		},
+	})
+
+	if !screenContainsText(driver, "中继 tok · 42ms") || !screenContainsText(driver, "Claude 与 GPT") {
+		t.Fatal("expected DERP relay telemetry and multi-pool labels on NodeCard")
+	}
+	clickHitByLabel(t, driver, "折叠或展开 Google Antigravity · Ultra")
+	if !screenContainsText(driver, "Claude 与 GPT 75%") || !screenContainsText(driver, "可借用") {
+		t.Fatal("expected multi-pool collapsed summary with ellipsis keeping availability badge visible")
+	}
+
+	// 2. Verify AccountsView OAuth Device Flow (GitHub Copilot user_code), Detected Accounts, and Managed Credentials
+	ctrl.state.Drawer = DrawerAccounts
+	ctrl.state.AccountsDetected = []cpa.DetectedLocalAuth{
+		{Provider: "gemini", ClientName: "Google Antigravity", AccountHint: "hy***@gmail.com", Source: "系统凭据库", AlreadyImported: true},
+	}
+	ctrl.state.AccountsOAuth = &cpa.OAuthStartResult{
+		Provider: "copilot",
+		Flow:     "device",
+		URL:      "https://github.com/login/device",
+		UserCode: "WDJB-4291",
+		State:    "st-device-1",
+	}
+	ctrl.state.AccountsOAuthStatus = "请在浏览器中输入设备验证码完成授权"
+	ctrl.state.AccountsCreds = []cpa.CredentialSummary{
+		{ID: "cred-1", Provider: "codex", PlanType: "pro", Email: "dev@embermesh.io"},
+	}
+	ctrl.wake.Invalidate()
+
+	if !screenContainsText(driver, "WDJB-4291") || !screenContainsText(driver, "已同步") || !screenContainsText(driver, "dev@embermesh.io") {
+		t.Fatal("expected GitHub device code, detected account badge, and managed credential email in AccountsView")
+	}
+
+	// 3. Verify dedicated 292x72 Mini HUD viewport rendering cleanly
+	miniCtrl, _, miniDriver := openHeadlessController(t, MiniWindowWidth, MiniWindowHeight)
+	miniSnap := *ctrl.state.Snapshot
+	miniSnap.MiniMode = true
+	miniCtrl.applySnapshotOnUI(&miniSnap)
+	if !screenContainsText(miniDriver, "搭子 · Alex-Studio") || !screenContainsText(miniDriver, "75%") || !screenContainsText(miniDriver, "4/9") {
+		t.Fatal("expected 292x72 Mini HUD to display attribution title, 75% remaining, and 4/9 session ratio")
+	}
+}

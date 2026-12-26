@@ -23,7 +23,6 @@ import (
 	"embermesh/internal/mcpserver"
 	"embermesh/internal/mesh"
 	"embermesh/internal/quota"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 const AppVersion = "0.1.0"
@@ -31,15 +30,19 @@ const AppVersion = "0.1.0"
 const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
-// to Wails v3 without exposing non-serializable Wails types as JS-bound methods.
+// to the native desktop UI host without leaking UI framework types into core services.
 type RuntimeHooks struct {
-	InitRuntime func() (*mesh.Node, *cpa.EmbeddedEngine, error)
-	Emit        func(name string, data any)
-	UpdateTray  func(label, tooltip string, icon []byte)
-	OpenURL     func(rawURL string) error
-	SetMiniMode func(mini bool)
-	SetPinned   func(pinned bool)
-	HideWindow  func()
+	InitRuntime    func() (*mesh.Node, *cpa.EmbeddedEngine, error)
+	Emit           func(name string, data any)
+	OnSnapshot     func(snap *MeshSnapshot)
+	OnFailover     func(ev quota.FailoverEvent)
+	OnLoginURL     func(url string)
+	OnThemeChanged func(mode config.ThemeMode)
+	UpdateTray     func(label, tooltip string, icon []byte)
+	OpenURL        func(rawURL string) error
+	SetMiniMode    func(mini bool)
+	SetPinned      func(pinned bool)
+	HideWindow     func()
 }
 
 type AppInfo struct {
@@ -56,6 +59,7 @@ type MeshSnapshot struct {
 	GatewayRunning bool                          `json:"gateway_running"`
 	MeshState      string                        `json:"mesh_state"`
 	MeshAuthURL    string                        `json:"mesh_auth_url,omitempty"`
+	ThemeMode      string                        `json:"theme_mode"`
 	RoutingMode    string                        `json:"routing_mode"`
 	TargetNodeID   string                        `json:"target_node_id"`
 	KeepAwake      bool                          `json:"keep_awake"`
@@ -90,7 +94,8 @@ type NetworkConfigInput struct {
 	AllowCrossProtocolFallback bool   `json:"allow_cross_protocol_fallback"`
 }
 
-// AppService exposes Go methods bound directly into the Wails v3 frontend.
+// AppService orchestrates EmberMesh's mesh node, embedded CPA engine, local gateway,
+// quota collector, and native desktop UI state transitions.
 type AppService struct {
 	mu           sync.RWMutex
 	cfg          config.Config
@@ -259,6 +264,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 		node.SetCallbacks(
 			func(authURL string) {
 				s.emit("mesh:login_required", authURL)
+				if s.hooks != nil && s.hooks.OnLoginURL != nil && authURL != "" {
+					s.hooks.OnLoginURL(authURL)
+				}
 				s.emitMeshSnapshot()
 			},
 			func() {
@@ -268,8 +276,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	}
 }
 
-// ServiceStartup implements Wails v3 application.ServiceStartup.
-func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+// Start initializes and launches the embedded CPA engine, keep-awake manager, quota collector,
+// tsnet mesh node, and local universal streaming gateway.
+func (s *AppService) Start(ctx context.Context) error {
 	if s.node == nil && s.engine == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
 		node, engine, err := s.hooks.InitRuntime()
 		if err != nil {
@@ -332,8 +341,8 @@ func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	return nil
 }
 
-// ServiceShutdown implements Wails v3 application.ServiceShutdown.
-func (s *AppService) ServiceShutdown() error {
+// Shutdown cleanly stops the local gateway, keep-awake state, tsnet node, and embedded CPA engine.
+func (s *AppService) Shutdown() error {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.mu.Unlock()
@@ -922,6 +931,48 @@ func (s *AppService) HideToTray() {
 	}
 }
 
+// SetThemeMode validates and persists the UI appearance preference ("system" | "light" | "dark").
+func (s *AppService) SetThemeMode(mode string) error {
+	tm := config.ThemeMode(strings.ToLower(strings.TrimSpace(mode)))
+	switch tm {
+	case config.ThemeModeSystem, config.ThemeModeLight, config.ThemeModeDark:
+	default:
+		return fmt.Errorf("invalid theme mode: %s", mode)
+	}
+
+	s.mu.Lock()
+	s.cfg.ThemeMode = tm
+	cfgCopy := s.cfg
+	s.mu.Unlock()
+
+	if err := config.Save(s.configPath, cfgCopy); err != nil {
+		return err
+	}
+	if s.hooks != nil && s.hooks.OnThemeChanged != nil {
+		s.hooks.OnThemeChanged(tm)
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// CycleThemeMode advances the appearance mode in order: system -> light -> dark -> system.
+func (s *AppService) CycleThemeMode() (config.ThemeMode, error) {
+	cur := s.GetConfig().ThemeMode
+	var next config.ThemeMode
+	switch cur {
+	case config.ThemeModeSystem:
+		next = config.ThemeModeLight
+	case config.ThemeModeLight:
+		next = config.ThemeModeDark
+	default:
+		next = config.ThemeModeSystem
+	}
+	if err := s.SetThemeMode(string(next)); err != nil {
+		return cur, err
+	}
+	return next, nil
+}
+
 // MCPSnapshot implements mcpserver.Controller for built-in :17890/mcp.
 func (s *AppService) MCPSnapshot(forceRefresh bool) (string, any, error) {
 	needRefresh := false
@@ -1281,6 +1332,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		GatewayRunning: gwReady,
 		MeshState:      meshState,
 		MeshAuthURL:    authURL,
+		ThemeMode:      string(cfg.ThemeMode),
 		RoutingMode:    string(cfg.RoutingMode),
 		TargetNodeID:   target,
 		KeepAwake:      cfg.KeepAwake,
@@ -1343,6 +1395,9 @@ func (s *AppService) emit(name string, data any) {
 func (s *AppService) emitMeshSnapshot() {
 	snap := s.buildSnapshot()
 	s.emit("mesh:peers_updated", snap)
+	if s.hooks != nil && s.hooks.OnSnapshot != nil {
+		s.hooks.OnSnapshot(snap)
+	}
 	s.updateTrayUIWithSnapshot(snap)
 }
 
@@ -1461,5 +1516,8 @@ func (s *AppService) recordFailover(ev quota.FailoverEvent) {
 	cfgCopy := s.cfg
 	s.mu.Unlock()
 	_ = config.Save(s.configPath, cfgCopy)
+	if s.hooks != nil && s.hooks.OnFailover != nil {
+		s.hooks.OnFailover(ev)
+	}
 	s.emitMeshSnapshot()
 }

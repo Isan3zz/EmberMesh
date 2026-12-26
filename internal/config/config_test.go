@@ -11,6 +11,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 
 	want := Default()
+	want.ThemeMode = ThemeModeLight
 	want.OwnerLabel = "我的主力机"
 	want.RoutingMode = RoutingModeSmartBurn
 	want.LendingMode = LendingModeExpiringOnly
@@ -27,7 +28,8 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if got.RoutingMode != want.RoutingMode ||
+	if got.ThemeMode != want.ThemeMode ||
+		got.RoutingMode != want.RoutingMode ||
 		got.LendingMode != want.LendingMode ||
 		got.UpstreamAIProxyURL != want.UpstreamAIProxyURL ||
 		got.OwnerLabel != want.OwnerLabel ||
@@ -42,6 +44,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 func TestNormalizeClampsAndDefaults(t *testing.T) {
 	cfg := Config{
 		LocalGatewayPort:     99999,
+		ThemeMode:            ThemeMode("neon"),
 		RoutingMode:          RoutingMode("invalid"),
 		LendingMode:          LendingMode("unknown"),
 		ReservePrimaryPct:    120,
@@ -54,6 +57,9 @@ func TestNormalizeClampsAndDefaults(t *testing.T) {
 
 	if cfg.LocalGatewayPort != DefaultLocalGatewayPort {
 		t.Fatalf("expected default port %d, got %d", DefaultLocalGatewayPort, cfg.LocalGatewayPort)
+	}
+	if cfg.ThemeMode != ThemeModeSystem {
+		t.Fatalf("expected default system theme mode, got %q", cfg.ThemeMode)
 	}
 	if cfg.RoutingMode != RoutingModeManual {
 		t.Fatalf("expected manual routing mode, got %q", cfg.RoutingMode)
