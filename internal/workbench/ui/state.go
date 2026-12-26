@@ -20,9 +20,13 @@ import (
 type AgentDescriptor struct {
 	Kind         string // "claude" | "codex" | "antigravity" | "acp:<id>"
 	Name         string
+	ShortName    string
 	ShortGlyph   string
+	Protocol     string
+	Icon         gfx.Icon
 	ProviderKey  string // "claude" | "codex" | "gemini"
 	AccentColor  func(emui.EmberPalette) gfx.Color
+	StudioAccent func(StudioPalette) gfx.Color
 	IsCustom     bool
 	CustomConfig *store.CustomAgentConfig
 }
@@ -32,25 +36,37 @@ type AgentDescriptor struct {
 func BuiltinAgents() []AgentDescriptor {
 	return []AgentDescriptor{
 		{
-			Kind:        "claude",
-			Name:        "Claude Code",
-			ShortGlyph:  "C",
-			ProviderKey: "claude",
-			AccentColor: func(p emui.EmberPalette) gfx.Color { return p.AmberBar },
+			Kind:         "claude",
+			Name:         "Claude Code",
+			ShortName:    "Claude",
+			ShortGlyph:   "C",
+			Protocol:     "stream-json",
+			Icon:         IconBrandClaude,
+			ProviderKey:  "claude",
+			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.AmberBar },
+			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentClaude },
 		},
 		{
-			Kind:        "codex",
-			Name:        "OpenAI Codex",
-			ShortGlyph:  "X",
-			ProviderKey: "codex",
-			AccentColor: func(p emui.EmberPalette) gfx.Color { return p.EmeraldBar },
+			Kind:         "codex",
+			Name:         "Codex",
+			ShortName:    "Codex",
+			ShortGlyph:   "X",
+			Protocol:     "app-server",
+			Icon:         IconBrandOpenai,
+			ProviderKey:  "codex",
+			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.EmeraldBar },
+			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCodex },
 		},
 		{
-			Kind:        "antigravity",
-			Name:        "Antigravity",
-			ShortGlyph:  "A",
-			ProviderKey: "gemini",
-			AccentColor: func(p emui.EmberPalette) gfx.Color { return p.SkyDot },
+			Kind:         "antigravity",
+			Name:         "Antigravity",
+			ShortName:    "Antigravity",
+			ShortGlyph:   "A",
+			Protocol:     "agy acp",
+			Icon:         IconBrandAntigravity,
+			ProviderKey:  "gemini",
+			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.SkyDot },
+			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentAntigravity },
 		},
 	}
 }
@@ -196,7 +212,9 @@ type StudioState struct {
 	MessagesByThread  map[string][]*ChatMessage
 
 	ComposerText string
+	BranchSearch string
 
+	SidebarOpen  bool
 	DiffOpen     bool
 	TerminalOpen bool
 
@@ -255,9 +273,13 @@ func (s *StudioState) allAgents() []AgentDescriptor {
 		agents = append(agents, AgentDescriptor{
 			Kind:         "acp:" + ag.ID,
 			Name:         ag.Name,
+			ShortName:    ag.Name,
 			ShortGlyph:   glyph,
+			Protocol:     "acp",
+			Icon:         IconBrandAcp,
 			ProviderKey:  prov,
 			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.VioletDot },
+			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCustom },
 			IsCustom:     true,
 			CustomConfig: &agCopy,
 		})
@@ -356,21 +378,6 @@ func nodeDisplayName(node quota.PeerNode, aliases map[string]string) string {
 		return node.Hostname
 	}
 	return node.NodeID
-}
-
-// nodeDotColor enforces the 4-color visual system unified with minimalist tray UI:
-// Local = Emerald, Own Remote = SkyDot, Partner = VioletDot, Smart Burn = AmberBar.
-func nodeDotColor(pal emui.EmberPalette, scope string, node *quota.PeerNode) gfx.Color {
-	if scope == "smart_burn" {
-		return pal.AmberBar
-	}
-	if node == nil || node.IsSelf {
-		return pal.EmeraldBar
-	}
-	if node.IsPartner {
-		return pal.VioletDot
-	}
-	return pal.SkyDot
 }
 
 // modelsAndQuotaForNode resolves available models and 5h window percentage on node for providerKey.

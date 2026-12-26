@@ -17,7 +17,6 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/command"
 	"github.com/vivaui/viva/ui/desktop"
-	"github.com/vivaui/viva/ui/messagescroller"
 
 	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
@@ -37,9 +36,9 @@ const (
 	StudioMinH        = 640
 	StudioTitlebarH   = 42
 	StudioAgentRailW  = 52
-	DefaultSidebarPos = 264
-	DefaultDiffWidth  = 380
-	DefaultTermHeight = 210
+	DefaultSidebarPos = 244
+	DefaultDiffWidth  = 396
+	DefaultTermHeight = 172
 )
 
 type commandItemAction struct {
@@ -65,15 +64,15 @@ type StudioController struct {
 
 	theme        gfx.Theme
 	palette      emui.EmberPalette
+	studio       StudioPalette
 	settingsHost *emui.SettingsHost
 
 	sidebarSplit ui.SplitterState
 	diffSplit    ui.SplitterState
 	termSplit    ui.SplitterState
 
-	msgScroller messagescroller.State
-	cmdState    command.State
-	cmdActions  []commandItemAction
+	cmdState   command.State
+	cmdActions []commandItemAction
 
 	state StudioState
 
@@ -123,10 +122,10 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			Pos: maxFloat32(prefs.SidebarWidth, 210),
 		},
 		diffSplit: ui.SplitterState{
-			Pos: 620,
+			Pos: 634,
 		},
 		termSplit: ui.SplitterState{
-			Pos: 480,
+			Pos: 575,
 		},
 		state: StudioState{
 			Snapshot:             snap,
@@ -140,6 +139,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			CollapsedProjects:    make(map[string]bool),
 			RunningThreads:       make(map[string]bool),
 			MessagesByThread:     make(map[string][]*ChatMessage),
+			SidebarOpen:          true,
 			DiffOpen:             prefs.DiffOpen,
 			TerminalOpen:         prefs.TerminalOpen,
 			NewProjBranch:        "main",
@@ -199,14 +199,6 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 				})
 			},
 		})
-	}
-
-	c.msgScroller = messagescroller.State{
-		EarlierLabel: "回到顶部",
-		LaterLabel:   "跳至最新",
-		OnScroll: func(offset float32) {
-			c.msgScroller.Offset = offset
-		},
 	}
 
 	c.cmdState = command.State{
@@ -347,6 +339,8 @@ func (c *StudioController) recomputeTheme() {
 	vapp.SetNativeAppearance(emui.NativeAppearanceFor(mode))
 	isDark := emui.ResolveIsDark(mode, vapp.SystemAppearance())
 	c.theme, c.palette = emui.BuildTheme(isDark)
+	c.studio = BuildStudioPalette(c.palette)
+	tuneVivaThemeForStudio(&c.theme, c.studio)
 }
 
 // ApplySnapshotOnUI applies a new MeshSnapshot on the Viva UI thread.
@@ -513,6 +507,11 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if cmdOrCtrl && (ev.Key == gfx.Key('b') || ev.Key == gfx.Key('B')) {
+		c.state.SidebarOpen = !c.state.SidebarOpen
+		c.wake.Invalidate()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if cmdOrCtrl && ev.Key == gfx.Key('`') {
 		c.state.TerminalOpen = !c.state.TerminalOpen
 		c.persistLayoutPrefs()
@@ -520,13 +519,11 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowCommandPalette {
+		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
 			c.state.ShowCommandPalette = false
-			c.wake.Invalidate()
-			return gfx.EventResult{Handled: true, Repaint: true}
-		}
-		if c.state.ShowComputePopover {
 			c.state.ShowComputePopover = false
+			c.state.ShowProjectMenu = false
+			c.state.ShowBranchMenu = false
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -534,10 +531,7 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
-func (c *StudioController) handleGlobalScroll(ev gfx.ScrollEvent) gfx.EventResult {
-	if c.msgScroller.Contains(ev.X, ev.Y) {
-		return c.msgScroller.Wheel(ev)
-	}
+func (c *StudioController) handleGlobalScroll(_ gfx.ScrollEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
@@ -1146,35 +1140,37 @@ func (c *StudioController) takeoverEmbeddedAsync() {
 // renderRoot paints the full Studio layout: 42px custom titlebar + (52px Agent rail | Sidebar | Workspace | Diff) + drawers/modals.
 func (c *StudioController) renderRoot() {
 	pal := c.palette
-	ui.Stack().Fill().Background(pal.BgCanvas).Children(func() {
+	sp := c.studioPalette()
+	ui.Stack().Fill().Background(sp.BgApp).Children(func() {
 		ui.Column().Fill().Children(func() {
 			c.renderTopBar(pal)
-			ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
-			// Main body: 52px Agent Rail + Resizable Sidebar + Center/Right Workspace
+			// Main body: 52px Agent Rail + Optional Resizable Sidebar + Center/Right Workspace
 			ui.Row().Grow(1).FillWidth().Children(func() {
 				c.renderAgentRail(pal)
-				ui.Column().Width(1).FillHeight().Background(pal.BorderSubtle)
+				ui.Column().Width(1).FillHeight().Background(sp.LineSubtle)
 
 				ui.Row().Grow(1).FillHeight().Children(func() {
-					// Left project-grouped thread sidebar
-					ui.Column().Width(c.sidebarSplit.Pos).FillHeight().Background(pal.BgCanvas).Children(func() {
-						c.renderThreadSidebar(pal)
-					})
-					ui.Splitter(&c.sidebarSplit).Mins(200, 420)
+					if c.state.SidebarOpen {
+						ui.Column().Width(c.sidebarSplit.Pos).FillHeight().Background(sp.BgSidebar).Children(func() {
+							c.renderThreadSidebar(pal)
+						})
+						ui.Splitter(&c.sidebarSplit).Mins(200, 420)
+					}
 
 					// Center (+ optional bottom terminal) + optional right Diff pane
 					ui.Row().Grow(1).FillHeight().Children(func() {
 						if c.state.DiffOpen {
-							ui.Column().Width(c.diffSplit.Pos).FillHeight().Children(func() {
+							ui.Column().Width(c.diffSplit.Pos).FillHeight().Background(sp.BgCanvas).Children(func() {
 								c.renderCenterColumn(pal)
 							})
-							ui.Splitter(&c.diffSplit).Mins(340, 260)
-							ui.Column().Grow(1).FillHeight().Background(pal.BgCanvas).Children(func() {
+							ui.Splitter(&c.diffSplit).Mins(360, 280)
+							ui.Column().Grow(1).FillHeight().Background(sp.BgSidebar).Children(func() {
 								c.renderDiffPane(pal)
 							})
 						} else {
-							ui.Column().Grow(1).FillHeight().Children(func() {
+							ui.Column().Grow(1).FillHeight().Background(sp.BgCanvas).Children(func() {
 								c.renderCenterColumn(pal)
 							})
 						}

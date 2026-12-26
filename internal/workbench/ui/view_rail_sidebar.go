@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -11,53 +12,28 @@ import (
 	"embermesh/internal/workbench/store"
 )
 
-// renderAgentRail renders the leftmost 52px Agent switcher rail (Claude / Codex / Antigravity / Custom ACP + Add).
+// renderAgentRail renders the prototype leftmost 52px Agent switcher rail with official
+// vector brand marks, active left accent pill, and bottom Theme + Settings gear icons.
 func (c *StudioController) renderAgentRail(pal emui.EmberPalette) {
-	ui.Column().Width(StudioAgentRailW).FillHeight().PadY(10).Items(ui.Center).Justify(ui.Between).
-		Background(pal.BgHeader).
+	sp := c.studioPalette()
+
+	ui.Column().Width(StudioAgentRailW).FillHeight().PadY(12).Items(ui.Center).Justify(ui.Between).
+		Background(sp.BgRail).
 		Children(func() {
-			// Top: Agent icons + Add Custom ACP button
-			ui.Column().Items(ui.Center).Gap(8).Children(func() {
+			// Top: Official brand Agent icons + divider + Add Custom ACP button
+			ui.Column().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 				for _, ag := range c.state.allAgents() {
-					desc := ag
-					isActive := c.state.ActiveAgentKind == desc.Kind
-					isRunning := c.state.agentHasRunningThread(desc.Kind)
-
-					bg := pal.SurfaceSubtle
-					border := pal.BorderSubtle
-					fg := pal.TextSecondary
-					if isActive {
-						bg = pal.SurfaceActive
-						border = pal.BorderActive
-						fg = pal.TextPrimary
-					}
-
-					btn := ui.Row().Size(34, 34).Center().Radius(9).
-						Background(bg).Border(1, border).
-						Hit(ui.ID(), "Agent "+desc.Name).
-						Tooltip(desc.Name).
-						Hover(ui.Look{}.Background(pal.SurfaceHover))
-					btn.Children(func() {
-						ui.Column().Items(ui.Center).Gap(2).Children(func() {
-							ui.Text(desc.ShortGlyph).FontSize(13).Weight(gfx.WeightSemibold).Color(fg)
-							dotCol := desc.AccentColor(pal)
-							if isActive || isRunning {
-								emui.StatusDot(4.5, dotCol)
-							}
-						})
-					})
-					if btn.Clicked() {
-						c.switchAgent(desc.Kind)
-					}
+					c.renderRailAgentButton(sp, ag)
 				}
 
-				addBtn := ui.Row().Size(34, 34).Center().Radius(9).
-					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
+				ui.Row().Width(20).Height(1).Background(sp.LineDefault)
+
+				addBtn := ui.Row().Size(36, 36).Center().Radius(10).
 					Hit(ui.ID(), "添加自定义 ACP Agent").
-					Tooltip("接入自定义 ACP Agent").
-					Hover(ui.Look{}.Background(pal.SurfaceHover))
+					Tooltip("接入自定义 ACP Agent（OpenCode / Goose / Gemini CLI 等）").
+					Hover(ui.Look{}.Background(sp.BgHover))
 				addBtn.Children(func() {
-					ui.Text("+").FontSize(16).Weight(gfx.WeightMedium).Color(pal.TextMuted)
+					ui.Icon(IconPlus).Size(16, 16).Color(sp.Ink3)
 				})
 				if addBtn.Clicked() {
 					c.state.NewAgentError = ""
@@ -65,184 +41,349 @@ func (c *StudioController) renderAgentRail(pal emui.EmberPalette) {
 				}
 			})
 
-			// Bottom: Theme + Accounts/Network Settings shortcuts
+			// Bottom: Theme toggle + Settings gear (matching prototype & modern IDE rail)
 			ui.Column().Items(ui.Center).Gap(6).Children(func() {
-				if emui.ToolbarIconBtn(pal, emui.IconKey, 14, "订阅账号管理", c.state.ShowSettingsModal && c.state.SettingsTab == SettingsTabAccounts, false).Clicked() {
-					c.openSettingsModal(SettingsTabAccounts)
+				themeBtn := ui.Row().Size(36, 36).Center().Radius(10).
+					Hit(ui.ID(), "切换深浅外观").
+					Tooltip(emui.ThemeTooltip(c.state.Config.ThemeMode)).
+					Hover(ui.Look{}.Background(sp.BgHover))
+				themeBtn.Children(func() {
+					ui.Icon(emui.ThemeIcon(c.state.Config.ThemeMode)).Size(16, 16).Color(sp.Ink3)
+				})
+				if themeBtn.Clicked() {
+					c.cycleThemeAsync()
 				}
-				if emui.ToolbarIconBtn(pal, emui.IconNetwork, 14, "网络与配对设置", c.state.ShowSettingsModal && c.state.SettingsTab == SettingsTabNetwork, false).Clicked() {
-					c.openSettingsModal(SettingsTabNetwork)
+
+				gearActive := c.state.ShowSettingsModal
+				gearFg := sp.Ink3
+				if gearActive {
+					gearFg = sp.Ink1
+				}
+				gearBtn := ui.Row().Size(36, 36).Center().Radius(10).
+					Hit(ui.ID(), "账号与网络设置").
+					Tooltip("设置（订阅账号、网络与配对配置）").
+					Hover(ui.Look{}.Background(sp.BgHover))
+				if gearActive {
+					gearBtn.Background(sp.BgActive)
+				}
+				gearBtn.Children(func() {
+					ui.Icon(IconSettings).Size(16, 16).Color(gearFg)
+				})
+				if gearBtn.Clicked() {
+					c.openSettingsModal(SettingsTabAccounts)
 				}
 			})
 		})
 }
 
-// renderThreadSidebar renders the project-grouped conversation list with top "+ 新建对话" and "+ 新建项目" buttons.
-func (c *StudioController) renderThreadSidebar(pal emui.EmberPalette) {
-	ag := c.state.activeAgent()
+func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDescriptor) {
+	isActive := c.state.ActiveAgentKind == desc.Kind
+	isRunning := c.state.agentHasRunningThread(desc.Kind)
+	bestPct := c.bestPoolQuotaForProvider(desc.ProviderKey)
 
-	ui.Column().Fill().Children(func() {
-		// Top pinned action header: "+ 新建对话" (direct draft) & "+ 新建项目"
-		ui.Column().FillWidth().Pad(10).Gap(6).Children(func() {
+	tip := desc.Name
+	if bestPct >= 0 {
+		tip = fmt.Sprintf("%s（%s · 网格最高余量 %.0f%%）", desc.Name, desc.Protocol, bestPct)
+	}
+
+	fg := sp.Ink3
+	if isActive && desc.StudioAccent != nil {
+		fg = desc.StudioAccent(sp)
+	}
+
+	ui.Row().FillWidth().Height(36).Items(ui.Center).Children(func() {
+		// Left 2.5px active vertical bar (exact prototype rail-item.active::before)
+		barCol := gfx.Color{}
+		if isActive {
+			barCol = sp.Ink1
+		}
+		ui.Row().Width(3).Height(18).Radius(2).Background(barCol)
+		ui.Row().Width(5)
+
+		btn := ui.Row().Size(36, 36).Center().Radius(10).
+			Hit(ui.ID(), "Agent "+desc.Name).
+			Tooltip(tip).
+			Hover(ui.Look{}.Background(sp.BgHover))
+		if isActive {
+			btn.Background(sp.BgActive)
+		}
+		btn.Children(func() {
+			ui.Stack().Fill().Children(func() {
+				ui.Row().Fill().Center().Children(func() {
+					ui.Icon(desc.Icon).Size(18, 18).Color(fg)
+				})
+				if isRunning {
+					ui.Row().Fill().Justify(ui.End).Pad(5).Children(func() {
+						emui.StatusDot(6, sp.AccAmber)
+					})
+				}
+			})
+		})
+		if btn.Clicked() {
+			c.switchAgent(desc.Kind)
+		}
+	})
+}
+
+// renderThreadSidebar renders the prototype 244px project-grouped conversation sidebar.
+func (c *StudioController) renderThreadSidebar(pal emui.EmberPalette) {
+	sp := c.studioPalette()
+	ag := c.state.activeAgent()
+	bestPct := c.bestPoolQuotaForProvider(ag.ProviderKey)
+	subText := ag.Protocol
+	if bestPct >= 0 {
+		subText = fmt.Sprintf("%s · 池最高 %.0f%%", ag.Protocol, bestPct)
+	}
+
+	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
+		// Agent Identity + 2-column primary action buttons
+		ui.Column().FillWidth().PadX(12).PadTop(12).PadBottom(10).Gap(10).Children(func() {
+			ui.Column().FillWidth().Gap(2).Children(func() {
+				ui.Text(ag.Name).FontSize(13).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
+				ui.Text(subText).FontSize(11).Mono().Color(sp.Ink3).Ellipsis()
+			})
+
 			ui.Row().FillWidth().Gap(6).Children(func() {
-				newChatBtn := ui.Row().Grow(1).Height(28).PadX(8).Center().Radius(7).
-					Background(pal.PrimaryBtnBg).
+				newChatBtn := ui.Row().Grow(1).Height(32).PadX(8).Center().Radius(8).Gap(5).
+					Background(sp.BtnPrimaryBg).
 					Hit(ui.ID(), "新建对话").
+					Tooltip("直接打开新对话页面").
 					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
 				newChatBtn.Children(func() {
-					ui.Text("+ 新建对话").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.PrimaryBtnFg)
+					ui.Icon(IconPlus).Size(13, 13).Color(sp.BtnPrimaryFg)
+					ui.Text("新建对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
 				})
 				if newChatBtn.Clicked() {
 					c.openNewDraftChat("")
 				}
 
-				newProjBtn := ui.Row().Height(28).PadX(8).Center().Radius(7).
-					Background(pal.SurfaceSubtle).Border(1, pal.BorderCard).
+				newProjBtn := ui.Row().Grow(1).Height(32).PadX(8).Center().Radius(8).Gap(5).
+					Background(sp.BgPill).Border(1, sp.LineSubtle).
 					Hit(ui.ID(), "新建项目").
-					Tooltip("新建或导入本地项目").
-					Hover(ui.Look{}.Background(pal.SurfaceHover))
+					Tooltip("导入本地仓库或新建项目目录").
+					Hover(ui.Look{}.Background(sp.BgActive))
 				newProjBtn.Children(func() {
-					ui.Text("+ 项目").FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextSecondary)
+					ui.Icon(IconFolderPlus).Size(13, 13).Color(sp.Ink2)
+					ui.Text("新建项目").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink2)
 				})
 				if newProjBtn.Clicked() {
 					c.state.NewProjError = ""
 					c.state.ShowNewProjectDlg = true
 				}
 			})
-
-			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-				ui.Text(ag.Name + " 会话").FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextMuted)
-				ui.Text(fmt.Sprintf("%d 个项目", len(c.state.Projects))).FontSize(10).Color(pal.TextMuted)
-			})
 		})
 
-		ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+		ui.Row().FillWidth().PadX(12).Children(func() {
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+		})
 
-		// Project-grouped thread list (empty projects stay visible with quick [+] button)
+		// Scrollable project-grouped sessions list
 		ui.Scroll().Grow(1).FillWidth().Children(func() {
-			ui.Column().FillWidth().Pad(8).Gap(6).Children(func() {
-				if len(c.state.Projects) == 0 {
-					ui.Column().FillWidth().Pad(12).Gap(6).Radius(8).
-						Background(pal.SurfaceCard).Border(1, pal.BorderSubtle).
-						Children(func() {
-							ui.Text("尚未添加本地项目").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextSecondary)
-							ui.Wrap("点击上方「+ 项目」导入已有 Git 仓库或创建新项目目录，即可按项目分组管理对话与 Worktree。").
-								FontSize(10.5).LineHeight(15).Color(pal.TextMuted)
-						})
-					return
-				}
-
-				for _, p := range c.state.Projects {
-					proj := p
-					collapsed := c.state.CollapsedProjects[proj.ID]
-					threads := c.state.threadsForProjectAndAgent(proj.ID, c.state.ActiveAgentKind)
-
-					ui.Column().FillWidth().Gap(3).Children(func() {
-						// Project group header
-						ui.Row().FillWidth().Height(26).PadX(6).Items(ui.Center).Justify(ui.Between).Gap(4).Radius(6).
-							Hover(ui.Look{}.Background(pal.SurfaceHover)).
-							Children(func() {
-								hdrHit := ui.Row().Grow(1).Items(ui.Center).Gap(5).
-									Hit(ui.ID(), "项目分组 "+proj.Name)
-								hdrHit.Children(func() {
-									chev := emui.IconChevronDown
-									if collapsed {
-										chev = emui.IconChevronRight
-									}
-									ui.Icon(chev).Size(11, 11).Color(pal.TextMuted)
-									ui.Text(proj.Name).FontSize(11.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary).Ellipsis()
-									ui.Text(fmt.Sprintf("%d", len(threads))).FontSize(10).Mono().Color(pal.TextMuted)
-								})
-								if hdrHit.Clicked() {
-									c.state.CollapsedProjects[proj.ID] = !collapsed
-								}
-
-								quickNew := ui.Row().Size(20, 20).Center().Radius(5).
-									Hit(ui.ID(), "在项目 "+proj.Name+" 新建对话").
-									Tooltip("在 " + proj.Name + " 中新建对话").
-									Hover(ui.Look{}.Background(pal.SurfaceActive))
-								quickNew.Children(func() {
-									ui.Text("+").FontSize(13).Color(pal.TextSecondary)
-								})
-								if quickNew.Clicked() {
-									c.openNewDraftChat(proj.ID)
-								}
-							})
-
-						if collapsed {
-							return
-						}
-						if len(threads) == 0 {
-							ui.Row().FillWidth().PadLeft(22).PadY(3).Children(func() {
-								ui.Text("暂无 " + ag.Name + " 会话").FontSize(10.5).Color(pal.TextMuted)
-							})
-							return
-						}
-
-						for _, t := range threads {
-							c.renderThreadRow(pal, t)
-						}
-					})
-				}
-			})
+			c.renderSidebarProjectList(sp, ag)
 		})
+
+		c.renderSidebarFooter(sp)
 	})
 }
 
-func (c *StudioController) renderThreadRow(pal emui.EmberPalette, th store.ThreadMeta) {
-	isSelected := c.state.ActiveThreadID == th.ID
-	bg := gfx.Color{}
-	border := gfx.Color{}
-	if isSelected {
-		bg = pal.SurfaceActive
-		border = pal.BorderActive
+func (c *StudioController) renderSidebarProjectList(sp StudioPalette, ag AgentDescriptor) {
+	ui.Column().FillWidth().PadX(8).PadY(8).Gap(10).Children(func() {
+		if len(c.state.Projects) == 0 {
+			ui.Column().FillWidth().Pad(12).Gap(6).Radius(10).
+				Background(sp.BgPill).Border(1, sp.LineSubtle).
+				Children(func() {
+					ui.Text("尚未添加本地项目").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink2)
+					ui.Wrap("点击上方「新建项目」导入已有仓库或初始化新目录，即可按项目分组管理对话与 Worktree。").
+						FontSize(11).LineHeight(16).Color(sp.Ink3)
+				})
+			return
+		}
+
+		for _, p := range c.state.Projects {
+			proj := p
+			collapsed := c.state.CollapsedProjects[proj.ID]
+			threads := c.state.threadsForProjectAndAgent(proj.ID, c.state.ActiveAgentKind)
+			hasDraftHere := c.state.ActiveThreadID == "" && c.state.Draft.ProjectID == proj.ID
+
+			ui.Column().FillWidth().Gap(3).Children(func() {
+				ui.Row().FillWidth().Height(26).PadX(6).Items(ui.Center).Justify(ui.Between).Gap(4).Radius(7).
+					Hover(ui.Look{}.Background(sp.BgHover)).
+					Children(func() {
+						hdrHit := ui.Row().Grow(1).Items(ui.Center).Gap(5).Hit(ui.ID(), "项目分组 "+proj.Name)
+						hdrHit.Children(func() {
+							chev := emui.IconChevronDown
+							if collapsed {
+								chev = emui.IconChevronRight
+							}
+							ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+							ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink3)
+							ui.Text(proj.Name).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2).Ellipsis()
+							ui.Text(fmt.Sprintf("%d", len(threads))).FontSize(10).Mono().Color(sp.Ink3)
+						})
+						if hdrHit.Clicked() {
+							c.state.CollapsedProjects[proj.ID] = !collapsed
+						}
+
+						quickNew := ui.Row().Size(20, 20).Center().Radius(5).
+							Hit(ui.ID(), "在项目 "+proj.Name+" 新建对话").
+							Tooltip("在 " + proj.Name + " 中新建对话").
+							Hover(ui.Look{}.Background(sp.BgActive))
+						quickNew.Children(func() {
+							ui.Icon(IconPlus).Size(11, 11).Color(sp.Ink3)
+						})
+						if quickNew.Clicked() {
+							c.state.CollapsedProjects[proj.ID] = false
+							c.openNewDraftChat(proj.ID)
+						}
+					})
+
+				if collapsed {
+					return
+				}
+				ui.Column().FillWidth().PadLeft(4).Gap(2).Children(func() {
+					if hasDraftHere {
+						c.renderSidebarDraftRow(sp, proj)
+					}
+					for _, t := range threads {
+						c.renderThreadRow(sp, t)
+					}
+					if len(threads) == 0 && !hasDraftHere {
+						emptyBtn := ui.Row().FillWidth().PadX(10).PadY(6).Radius(7).
+							Hit(ui.ID(), "空项目新建对话 "+proj.Name).
+							Hover(ui.Look{}.Background(sp.BgHover))
+						emptyBtn.Children(func() {
+							ui.Text("暂无会话 · 点击新建对话").FontSize(11.5).Color(sp.Ink3)
+						})
+						if emptyBtn.Clicked() {
+							c.openNewDraftChat(proj.ID)
+						}
+					}
+				})
+			})
+		}
+	})
+}
+
+func (c *StudioController) renderSidebarDraftRow(sp StudioPalette, proj store.Project) {
+	brText := "非 Git 目录"
+	if proj.IsGitRepo {
+		brText = c.state.Draft.BaseBranch
+		if brText == "" {
+			brText = proj.DefaultBranch
+		}
+	}
+	wmText := string(c.state.Draft.WorkspaceMode)
+	if wmText == "" {
+		wmText = "worktree"
 	}
 
-	node, pct := c.resolveThreadNodeTelemetry(th)
-	dotCol := nodeDotColor(pal, th.RouteScope, node)
+	ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(4).
+		Background(sp.BgActive).Border(1, sp.LineStrong).
+		Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+					emui.StatusDot(6, sp.AccSky)
+					ui.Text("新对话").FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
+				})
+				ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintSky).Children(func() {
+					ui.Text("草稿").FontSize(10).Color(sp.AccSky)
+				})
+			})
+			ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Text(brText).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+				ui.Text(wmText).FontSize(10).Mono().Color(sp.Ink3)
+			})
+		})
+}
 
-	row := ui.Row().FillWidth().PadX(8).PadY(6).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
+func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta) {
+	isSelected := c.state.ActiveThreadID == th.ID
+	node, pct := c.resolveThreadNodeTelemetry(th)
+	dotCol := studioNodeDotColor(sp, th.RouteScope, node)
+
+	titleCol := sp.Ink2
+	pctCol := sp.Ink3
+	titleWeight := gfx.WeightRegular
+	if isSelected {
+		titleCol = sp.Ink1
+		pctCol = sp.Ink2
+		titleWeight = gfx.WeightMedium
+	}
+
+	nodeName := "本机"
+	if c.state.Snapshot != nil && node != nil {
+		nodeName = nodeDisplayName(*node, c.state.Snapshot.NodeAliases)
+	}
+	if th.RouteScope == "smart_burn" {
+		nodeName = "临期 · " + nodeName
+	}
+
+	branchSub := th.WorkBranch
+	if branchSub == "" {
+		branchSub = th.BaseBranch
+	}
+
+	row := ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(4).
 		Hit(ui.ID(), "会话 "+th.Title).
-		Hover(ui.Look{}.Background(pal.SurfaceHover))
-	if bg.Alpha > 0 {
-		row.Background(bg).Border(1, border)
+		Hover(ui.Look{}.Background(sp.BgHover))
+	if isSelected {
+		row.Background(sp.BgActive)
 	}
 	row.Children(func() {
-		ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
-			emui.StatusDot(6.5, dotCol)
-			ui.Column().Grow(1).Gap(2).Children(func() {
-				ui.Text(th.Title).FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary).Ellipsis()
-				branchSub := th.WorkBranch
-				if th.WorkspaceMode == store.WorkspaceModeWorktree && th.BaseBranch != "" && th.WorkBranch != "" {
-					branchSub = th.WorkBranch + " ← " + th.BaseBranch
-				} else if th.BaseBranch != "" {
-					branchSub = "Direct · " + th.BaseBranch
+		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+			ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+				emui.StatusDot(6, dotCol)
+				ui.Text(th.Title).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
+			})
+			ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
+				if pct >= 0 {
+					ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pctCol)
 				}
-				if branchSub != "" {
-					ui.Text(branchSub).FontSize(10).Mono().Color(pal.TextMuted).Ellipsis()
+				delBtn := ui.Row().Size(16, 16).Center().Radius(4).
+					Hit(ui.ID(), "删除会话 "+th.Title).
+					Tooltip("删除会话").
+					Hover(ui.Look{}.Background(sp.TintRose))
+				delBtn.Children(func() {
+					ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink4)
+				})
+				if delBtn.Clicked() {
+					c.deleteThread(th.ID)
 				}
 			})
 		})
 
-		ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
-			if pct >= 0 {
-				ui.Text(formatCompactPct(pct)).FontSize(10).Mono().Color(pal.TextMuted)
-			}
-			delBtn := ui.Row().Size(18, 18).Center().Radius(4).
-				Hit(ui.ID(), "删除会话 "+th.Title).
-				Tooltip("删除会话").
-				Hover(ui.Look{}.Background(pal.RoseSoftBg))
-			delBtn.Children(func() {
-				ui.Icon(emui.IconClose).Size(10, 10).Color(pal.TextMuted)
-			})
-			if delBtn.Clicked() {
-				c.deleteThread(th.ID)
-			}
+		ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+			ui.Text(branchSub).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+			ui.Text(nodeName).FontSize(10.5).Color(sp.Ink3)
 		})
 	})
 	if row.Clicked() {
 		c.selectThread(th.ID)
 	}
+}
+
+func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
+	portText := ":17890"
+	if c.state.Snapshot != nil && c.state.Snapshot.GatewayAddr != "" {
+		if idx := strings.LastIndex(c.state.Snapshot.GatewayAddr, ":"); idx >= 0 {
+			portText = c.state.Snapshot.GatewayAddr[idx:]
+		}
+	}
+	agentThreads := 0
+	for _, th := range c.state.Threads {
+		if th.AgentKind == c.state.ActiveAgentKind && !th.Archived {
+			agentThreads++
+		}
+	}
+
+	ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+	ui.Row().FillWidth().Height(34).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
+		ui.Row().Items(ui.Center).Gap(6).Children(func() {
+			emui.StatusDot(6, sp.AccEmerald)
+			ui.Text(portText).FontSize(11).Mono().Color(sp.Ink3)
+		})
+		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), agentThreads)).FontSize(11).Color(sp.Ink3)
+	})
 }
 
 func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quota.PeerNode, float64) {
@@ -253,17 +394,21 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 	provKey := c.state.activeAgent().ProviderKey
 	if th.RouteScope == "smart_burn" {
 		best := -1.0
+		var bestNode *quota.PeerNode
 		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
-		for _, n := range nodes {
+		for i := range nodes {
+			n := nodes[i]
 			if !n.IsSelf && (!n.Online || !n.IsApproved) {
 				continue
 			}
 			_, pct, _, ok := modelsAndQuotaForNode(n, provKey)
 			if ok && pct > best {
 				best = pct
+				cp := n
+				bestNode = &cp
 			}
 		}
-		return nil, best
+		return bestNode, best
 	}
 
 	target := th.TargetNodeID
@@ -282,4 +427,23 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 	n := snap.Self
 	_, pct, _, _ := modelsAndQuotaForNode(n, provKey)
 	return &n, pct
+}
+
+func (c *StudioController) bestPoolQuotaForProvider(providerKey string) float64 {
+	snap := c.state.Snapshot
+	if snap == nil {
+		return -1
+	}
+	best := -1.0
+	nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
+	for _, n := range nodes {
+		if !n.IsSelf && (!n.Online || !n.IsApproved) {
+			continue
+		}
+		_, pct, _, ok := modelsAndQuotaForNode(n, providerKey)
+		if ok && pct > best {
+			best = pct
+		}
+	}
+	return best
 }

@@ -53,6 +53,7 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 }
 
 func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
+	sp := c.studioPalette()
 	cfg := c.state.Config
 	if c.br != nil {
 		cfg = c.br.GetConfig()
@@ -60,59 +61,111 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 	}
 	snap := c.state.Snapshot
 
-	ui.Column().FillWidth().Gap(12).Children(func() {
-		ui.Column().FillWidth().Gap(5).Children(func() {
-			ui.Text("出借模式").FontSize(11).Color(pal.TextSecondary)
+	patchPolicy := func(patch emapp.HostPolicyPatch) {
+		if c.br == nil {
+			return
+		}
+		go func() {
+			_ = c.br.PatchHostPolicy(patch)
+			if s, err := c.br.GetMeshSnapshot(); err == nil && s != nil {
+				c.postLatestSnapshot(func() { c.ApplySnapshotOnUI(s) })
+			}
+		}()
+	}
+
+	ui.Column().FillWidth().Gap(16).Children(func() {
+		ui.Column().FillWidth().Gap(6).Children(func() {
+			ui.Text("出借模式").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
 			if next, ok := emui.SegmentedBar(pal, cfg.LendingMode, []emui.SegmentOption[config.LendingMode]{
-				{ID: config.LendingModeLocked, Label: "锁定不借", HasDot: true, DotColor: pal.ZincBar},
-				{ID: config.LendingModeSharedWithReserve, Label: "留底共享", HasDot: true, DotColor: pal.EmeraldBar},
-				{ID: config.LendingModeExpiringOnly, Label: "临期共享", HasDot: true, DotColor: pal.AmberBar},
-			}); ok && c.br != nil {
+				{ID: config.LendingModeLocked, Label: "锁定", HasDot: true, DotColor: sp.Ink3},
+				{ID: config.LendingModeSharedWithReserve, Label: "常规留底", HasDot: true, DotColor: sp.AccEmerald},
+				{ID: config.LendingModeExpiringOnly, Label: "仅借临期", HasDot: true, DotColor: sp.AccAmber},
+			}); ok {
 				modeStr := string(next)
-				go func() {
-					_ = c.br.PatchHostPolicy(emapp.HostPolicyPatch{LendingMode: &modeStr})
-					if s, err := c.br.GetMeshSnapshot(); err == nil && s != nil {
-						c.postLatestSnapshot(func() { c.ApplySnapshotOnUI(s) })
-					}
-				}()
+				patchPolicy(emapp.HostPolicyPatch{LendingMode: &modeStr})
 			}
 		})
 
-		ui.Row().FillWidth().Pad(10).Radius(8).Items(ui.Center).Justify(ui.Between).
-			Background(pal.SurfaceCard).Border(1, pal.BorderSubtle).
+		ui.Column().FillWidth().Pad(14).Gap(8).Radius(12).
+			Background(sp.BgPill).Border(1, sp.LineSubtle).
 			Children(func() {
-				ui.Column().Gap(2).Children(func() {
-					ui.Text("主窗口保底水位").FontSize(11).Color(pal.TextPrimary)
-					ui.Text("低于此余量自动拒绝外部借用").FontSize(10).Color(pal.TextMuted)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Text("本机保留余量").FontSize(12).Color(sp.Ink2)
+					ui.Row().Items(ui.Center).Gap(6).Children(func() {
+						decBtn := ui.Row().Size(22, 22).Center().Radius(6).
+							Background(sp.BgCanvas).Border(1, sp.LineDefault).
+							Hit(ui.ID(), "降低保留余量").
+							Hover(ui.Look{}.Background(sp.BgActive))
+						decBtn.Children(func() { ui.Text("-").FontSize(13).Color(sp.Ink1) })
+						if decBtn.Clicked() && cfg.ReservePrimaryPct > 5 {
+							next := cfg.ReservePrimaryPct - 5
+							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
+						}
+
+						ui.Text(fmt.Sprintf("%.0f%%", cfg.ReservePrimaryPct)).FontSize(12.5).Mono().Weight(gfx.WeightSemibold).Color(sp.Ink1)
+
+						incBtn := ui.Row().Size(22, 22).Center().Radius(6).
+							Background(sp.BgCanvas).Border(1, sp.LineDefault).
+							Hit(ui.ID(), "提高保留余量").
+							Hover(ui.Look{}.Background(sp.BgActive))
+						incBtn.Children(func() { ui.Text("+").FontSize(13).Color(sp.Ink1) })
+						if incBtn.Clicked() && cfg.ReservePrimaryPct < 60 {
+							next := cfg.ReservePrimaryPct + 5
+							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
+						}
+					})
 				})
-				ui.Text(fmt.Sprintf("%.0f%%", cfg.ReservePrimaryPct)).FontSize(13).Mono().Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
+				ui.Text("5h 窗口余量低于此阈值时自动暂停对外出借").FontSize(11).Color(sp.Ink3)
 			})
 
 		activeCount := 0
 		if snap != nil {
 			activeCount = len(snap.ActiveStreams)
 		}
-		ui.Column().FillWidth().Pad(10).Gap(6).Radius(8).
-			Background(pal.SurfaceCard).Border(1, pal.BorderSubtle).
-			Children(func() {
-				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Text("当前外部代跑流").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
-					ui.Text(fmt.Sprintf("%d / %d", activeCount, cfg.MaxConcurrentStreams)).FontSize(11).Mono().Color(pal.TextSecondary)
-				})
-				if snap != nil {
-					for _, st := range snap.ActiveStreams {
-						ui.Text(fmt.Sprintf("• %s (%s)", st.CallerName, st.Provider)).FontSize(10.5).Color(pal.TextMuted)
-					}
-				}
-				if emui.SmallActionBtn(pal, "一键掐断外部借用并锁定", false, true, false).Clicked() && c.br != nil {
-					go func() {
-						_, _ = c.br.KillBorrowedStreams()
-						if s, err := c.br.GetMeshSnapshot(); err == nil && s != nil {
-							c.postLatestSnapshot(func() { c.ApplySnapshotOnUI(s) })
-						}
-					}()
-				}
+		ui.Column().FillWidth().Gap(8).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+				ui.Text("当前外部借用流").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d / %d", activeCount, cfg.MaxConcurrentStreams)).FontSize(11).Mono().Color(sp.Ink3)
 			})
+			if activeCount == 0 {
+				ui.Row().FillWidth().Pad(12).Radius(10).Background(sp.BgPill).Border(1, sp.LineSubtle).Children(func() {
+					ui.Text("当前无外部设备借用本机算力").FontSize(11.5).Color(sp.Ink3)
+				})
+			} else if snap != nil {
+				for _, st := range snap.ActiveStreams {
+					ui.Row().FillWidth().PadX(12).PadY(10).Radius(10).Items(ui.Center).Justify(ui.Between).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Children(func() {
+							ui.Column().Gap(2).Children(func() {
+								ui.Row().Items(ui.Center).Gap(6).Children(func() {
+									emui.StatusDot(6, sp.AccViolet)
+									ui.Text(st.CallerName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+								})
+								ui.Text(st.Provider).FontSize(11).Mono().Color(sp.Ink3)
+							})
+							ui.Row().PadX(6).PadY(2).Radius(5).Background(sp.BgCanvas).Children(func() {
+								ui.Text("P2P").FontSize(10.5).Mono().Color(sp.Ink2)
+							})
+						})
+				}
+			}
+		})
+
+		killBtn := ui.Row().FillWidth().Height(36).Center().Radius(10).
+			Background(sp.TintRose).Border(1, sp.AccRose).
+			Hit(ui.ID(), "断开全部外部借用流").
+			Hover(ui.Look{}.Background(sp.BgActive))
+		killBtn.Children(func() {
+			ui.Text("断开全部外部借用流").FontSize(12).Weight(gfx.WeightMedium).Color(sp.AccRose)
+		})
+		if killBtn.Clicked() && c.br != nil {
+			go func() {
+				_, _ = c.br.KillBorrowedStreams()
+				if s, err := c.br.GetMeshSnapshot(); err == nil && s != nil {
+					c.postLatestSnapshot(func() { c.ApplySnapshotOnUI(s) })
+				}
+			}()
+		}
 	})
 }
 
@@ -281,29 +334,37 @@ func (c *StudioController) renderComplianceModal(pal emui.EmberPalette) {
 			len(req.NodeIDs), req.NodeIDs)
 	}
 
+	sp := c.studioPalette()
 	backdrop := ui.Column().Fill().Pad(24).Center().Background(pal.ModalBackdrop).
 		Hit(ui.ID(), "合规确认遮罩")
 	backdrop.Children(func() {
-		ui.Column().Width(420).Pad(16).Gap(10).Radius(12).
-			Background(pal.BgModal).Border(1, pal.BorderActive).Shadow(gfx.ShadowLG).
+		ui.Column().Width(420).Pad(20).Gap(14).Radius(16).
+			Background(sp.BgPopover).Border(1, sp.LineDefault).Shadow(gfx.ShadowLG).
 			Hit(ui.ID(), title).
 			Children(func() {
-				ui.Text(title).FontSize(13.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-				ui.Wrap(desc).FontSize(11.5).LineHeight(17).Color(pal.TextSecondary)
-				ui.Column().FillWidth().Gap(4).PadLeft(4).Children(func() {
+				ui.Row().FillWidth().Items(ui.Start).Gap(12).Children(func() {
+					ui.Row().Size(34, 34).Center().Radius(10).Background(sp.TintAmber).Shrink(0).Children(func() {
+						ui.Icon(IconShieldAlert).Size(16, 16).Color(sp.AccAmber)
+					})
+					ui.Column().Grow(1).Gap(4).Children(func() {
+						ui.Text(title).FontSize(13.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+						ui.Wrap(desc).FontSize(12).LineHeight(18).Color(sp.Ink2)
+					})
+				})
+				ui.Column().FillWidth().PadX(14).PadY(10).Radius(10).Gap(4).Background(sp.BgPill).Children(func() {
 					for _, bullet := range []string{
-						"• 代码文件读写与终端执行严格保留在本机；",
-						"• 推理流量走内存流透传，对端零正文落盘；",
-						"• 请确认当前工作区符合所在组织的数据合规策略。",
+						"• 请勿向外部节点发送包含敏感密钥或涉密商业代码的上下文",
+						"• 推理流量走端到端加密内存透传，对端零正文落盘",
+						"• 授权记录仅保存在本机 approved_external_node_ids",
 					} {
-						ui.Wrap(bullet).FontSize(10.5).LineHeight(16).Color(pal.TextMuted)
+						ui.Wrap(bullet).FontSize(11).LineHeight(16).Color(sp.Ink3)
 					}
 				})
-				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
+				ui.Row().FillWidth().Justify(ui.End).Gap(8).Children(func() {
 					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
 						c.state.PendingCompliance = nil
 					}
-					confirmLbl := "确认切换"
+					confirmLbl := "确认并切换"
 					if req.IsBatch {
 						confirmLbl = "全部确认"
 					}

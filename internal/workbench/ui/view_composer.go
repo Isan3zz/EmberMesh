@@ -10,44 +10,104 @@ import (
 
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
+	"embermesh/internal/workbench/store"
 )
 
 func (c *StudioController) renderComposer(pal emui.EmberPalette) {
+	sp := c.studioPalette()
 	th := c.state.activeThread()
 	isRunning := th != nil && c.state.RunningThreads[th.ID]
+	scope, _, _ := c.state.currentRoute()
+	failoverOn := scope != "manual"
 
-	ui.Column().FillWidth().Pad(12).Gap(8).Background(pal.BgCanvas).Children(func() {
-		// Multiline IME TextArea
-		ui.TextArea(&c.state.ComposerText, "对话输入框", "输入任务指令给 "+c.state.activeAgent().Name+"，支持 @引用文件...").
-			FillWidth().Height(76)
+	ui.Column().FillWidth().Items(ui.Center).PadX(24).PadTop(4).PadBottom(16).Background(sp.BgCanvas).Children(func() {
+		// Floating rounded-16 Composer Card (exact prototype .composer-shell)
+		ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Radius(16).
+			Background(sp.BgComposer).Border(1, sp.LineDefault).Shadow(gfx.ShadowMD).
+			Children(func() {
+				// Seamless borderless multiline input area inside rounded-16 Composer Card
+				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
+					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的改动，或输入 @ 引用 Worktree 文件…").
+						FillWidth().Height(58).
+						Background(sp.BgComposer).Border(0, gfx.Color{})
+				})
 
-		// Bottom toolbar: Unified Compute Selector Pill + Permission Mode + Send/Stop
-		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
-			ui.Row().Items(ui.Center).Gap(8).Children(func() {
-				c.renderUnifiedComputeSelector(pal)
-				c.renderPermissionModePill(pal)
-			})
+				// Bottom toolbar row
+				ui.Row().FillWidth().PadX(12).PadTop(4).PadBottom(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+					ui.Row().Items(ui.Center).Gap(5).Children(func() {
+						c.renderUnifiedComputeSelector(pal, sp)
+						c.renderPermissionModePill(sp)
 
-			ui.Row().Items(ui.Center).Gap(6).Children(func() {
-				if isRunning {
-					if emui.SmallActionBtn(pal, "停止", false, true, false).Clicked() {
-						if c.hooks.InterruptThread != nil && th != nil {
-							tid := th.ID
-							go func() { _ = c.hooks.InterruptThread(tid) }()
+						atBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
+							Hit(ui.ID(), "插入文件引用").
+							Tooltip("插入 @ 引用 Worktree 文件").
+							Hover(ui.Look{}.Background(sp.BgHover))
+						atBtn.Children(func() {
+							ui.Text("@").FontSize(12).Mono().Color(sp.Ink2)
+						})
+						if atBtn.Clicked() {
+							c.state.ComposerText += "@"
 						}
-					}
-				} else {
-					disabled := strings.TrimSpace(c.state.ComposerText) == ""
-					if emui.SmallActionBtn(pal, "发送", true, false, disabled).Clicked() {
-						c.sendComposerMessage()
-					}
-				}
+					})
+
+					ui.Row().Items(ui.Center).Gap(6).Shrink(0).Children(func() {
+						if failoverOn {
+							foTip := ui.Row().Size(26, 26).Center().Radius(7).
+								Hit(ui.ID(), "自动转移状态").
+								Tooltip("自动转移已开启：429 / 锁机时无感换机").
+								Hover(ui.Look{}.Background(sp.BgHover))
+							foTip.Children(func() {
+								ui.Icon(IconSwap).Size(13, 13).Color(sp.Ink3)
+							})
+							if foTip.Clicked() {
+								c.state.ShowComputePopover = !c.state.ShowComputePopover
+							}
+						}
+						c.renderSendOrStopButton(pal, sp, th, isRunning)
+					})
+				})
 			})
-		})
 	})
 }
 
-func (c *StudioController) renderPermissionModePill(pal emui.EmberPalette) {
+func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, isRunning bool) {
+	if isRunning {
+		stopBtn := ui.Row().Size(28, 28).Center().Radius(99).
+			Background(sp.TintRose).Border(1, sp.AccRose).
+			Hit(ui.ID(), "停止生成").
+			Tooltip("中断当前回合").
+			Hover(ui.Look{}.Background(sp.BgActive))
+		stopBtn.Children(func() {
+			ui.Icon(IconStop).Size(12, 12).Color(sp.AccRose)
+		})
+		if stopBtn.Clicked() && c.hooks.InterruptThread != nil && th != nil {
+			tid := th.ID
+			go func() { _ = c.hooks.InterruptThread(tid) }()
+		}
+		return
+	}
+
+	disabled := strings.TrimSpace(c.state.ComposerText) == ""
+	bg := sp.BtnPrimaryBg
+	fg := sp.BtnPrimaryFg
+	if disabled {
+		bg = sp.BgActive
+		fg = sp.Ink3
+	}
+	sendBtn := ui.Row().Size(28, 28).Center().Radius(99).
+		Background(bg).
+		Hit(ui.ID(), "发送消息").
+		Tooltip("发送 (Ctrl+Enter)").
+		Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+	sendBtn.Children(func() {
+		ui.Icon(IconArrowUp).Size(14, 14).Color(fg)
+	})
+	if sendBtn.Clicked() && !disabled {
+		c.sendComposerMessage()
+	}
+}
+
+func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 	mode := c.state.Draft.PermissionMode
 	if th := c.state.activeThread(); th != nil && th.PermissionMode != "" {
 		mode = th.PermissionMode
@@ -55,7 +115,7 @@ func (c *StudioController) renderPermissionModePill(pal emui.EmberPalette) {
 	var label, next string
 	switch mode {
 	case "ask":
-		label = "每次询问"
+		label = "询问"
 		next = "accept_edits"
 	case "auto":
 		label = "全自动"
@@ -65,14 +125,13 @@ func (c *StudioController) renderPermissionModePill(pal emui.EmberPalette) {
 		next = "auto"
 	}
 
-	btn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(4).
-		Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
+	btn := ui.Row().Height(26).PadX(7).Radius(7).Items(ui.Center).Gap(4).Shrink(0).
 		Hit(ui.ID(), "切换工具审批模式").
-		Tooltip("点击切换：每次询问 / 自动编辑 / 全自动").
-		Hover(ui.Look{}.Background(pal.SurfaceHover))
+		Tooltip("切换本线程工具审批策略：逐次询问 / 自动允许编辑 / 全自动执行").
+		Hover(ui.Look{}.Background(sp.BgHover))
 	btn.Children(func() {
-		ui.Icon(emui.IconShield).Size(11, 11).Color(pal.TextMuted)
-		ui.Text(label).FontSize(10.5).Color(pal.TextSecondary)
+		ui.Icon(emui.IconShield).Size(12, 12).Color(sp.Ink3)
+		ui.Text(label).FontSize(11).Color(sp.Ink2)
 	})
 	if btn.Clicked() {
 		if th := c.state.activeThread(); th != nil {
@@ -86,9 +145,9 @@ func (c *StudioController) renderPermissionModePill(pal emui.EmberPalette) {
 	}
 }
 
-// renderUnifiedComputeSelector renders the bottom telemetry capsule and its machine-grouped
-// Node x Model x Quota Popover (PRD S-MESH-01, TECH_SPEC_WORKBENCH §2.3 & §7.2).
-func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette) {
+// renderUnifiedComputeSelector renders the prototype full-pill compute capsule
+// and its 420px machine-grouped Node x Model x Quota Popover.
+func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, sp StudioPalette) {
 	scope, targetNodeID, model := c.state.currentRoute()
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
@@ -96,16 +155,35 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette) {
 	var selectedNode *quota.PeerNode
 	nodeLabel := "本机"
 	pct := -1.0
+	resetStr := ""
 	winState := string(quota.WindowStateIdleUnstarted)
 
 	if scope == "smart_burn" {
 		nodeLabel = "临期优先"
+		if snap != nil {
+			nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
+			for i := range nodes {
+				n := nodes[i]
+				if !n.IsSelf && (!n.Online || !n.IsApproved) {
+					continue
+				}
+				p5, _, rStr, _ := nodeQuotaMeta(n, ag.ProviderKey)
+				if p5 > pct {
+					pct = p5
+					resetStr = rStr
+					cp := n
+					selectedNode = &cp
+					_, _, winState, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
+				}
+			}
+		}
 	} else if snap != nil {
 		if targetNodeID == "" || targetNodeID == "self" || targetNodeID == snap.Self.NodeID {
 			n := snap.Self
 			selectedNode = &n
 			nodeLabel = nodeDisplayName(n, snap.NodeAliases)
 			_, pct, winState, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
+			_, _, resetStr, _ = nodeQuotaMeta(n, ag.ProviderKey)
 		} else {
 			for _, p := range snap.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
@@ -113,6 +191,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette) {
 					selectedNode = &cp
 					nodeLabel = nodeDisplayName(cp, snap.NodeAliases)
 					_, pct, winState, _ = modelsAndQuotaForNode(cp, ag.ProviderKey)
+					_, _, resetStr, _ = nodeQuotaMeta(cp, ag.ProviderKey)
 					break
 				}
 			}
@@ -125,25 +204,29 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette) {
 		}
 	}
 
-	dotCol := nodeDotColor(pal, scope, selectedNode)
+	dotCol := studioNodeDotColor(sp, scope, selectedNode)
 
-	anchor := ui.Row().Height(26).PadX(9).Radius(7).Items(ui.Center).Gap(7).
-		Background(pal.SurfaceCard).Border(1, pal.BorderCard).
+	anchor := ui.Row().Height(28).PadLeft(9).PadRight(7).Radius(99).Items(ui.Center).Gap(5).Shrink(0).
+		Background(sp.BgPill).Border(1, sp.LineDefault).
 		Hit(ui.ID(), "选择算力节点与模型").
-		Tooltip("点击一步切换算力节点、模型与转移策略（0 进程重启）").
-		Hover(ui.Look{}.Background(pal.SurfaceHover))
+		Tooltip("一步切换算力节点、模型与转移策略（0 进程重启）").
+		Hover(ui.Look{}.Background(sp.BgActive))
 	anchor.Children(func() {
-		emui.StatusDot(7, dotCol)
-		ui.Text(nodeLabel).FontSize(11).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-		ui.Text("·").FontSize(11).Color(pal.TextMuted)
-		ui.Text(model).FontSize(11).Mono().Color(pal.TextSecondary)
+		emui.StatusDot(6, dotCol)
+		ui.Text(nodeLabel).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink2)
+		ui.Text("/").FontSize(11).Color(sp.Ink4)
+		ui.Text(model).FontSize(11).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
 		if pct >= 0 {
-			ui.Row().Width(38).Children(func() {
+			ui.Row().Width(1).Height(11).Background(sp.LineDefault)
+			ui.Row().Width(26).Children(func() {
 				emui.QuotaProgressBar(pal, pct, winState, 3)
 			})
-			ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pal.TextMuted)
+			ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+			if resetStr != "" {
+				ui.Text(resetStr).FontSize(10).Mono().Color(sp.Ink3)
+			}
 		}
-		ui.Icon(emui.IconChevronDown).Size(11, 11).Color(pal.TextMuted)
+		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
 		c.state.ShowComputePopover = !c.state.ShowComputePopover
@@ -152,61 +235,99 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette) {
 
 	ui.Popover(anchor, &c.state.ShowComputePopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
-		Width:   360,
-		Padding: 10,
+		Width:   420,
+		Padding: 0,
 	}, func() {
-		c.renderComputePopoverBody(pal, scope, targetNodeID, model)
+		c.renderComputePopoverBody(pal, sp, scope, targetNodeID, model)
 	})
 }
 
-func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, scope, targetNodeID, curModel string) {
+func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp StudioPalette, scope, targetNodeID, curModel string) {
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
+	sessTag := "/_s/draft"
+	if th := c.state.activeThread(); th != nil && th.SessionID != "" {
+		sessTag = "/_s/" + th.SessionID
+	}
 
-	ui.Column().FillWidth().Gap(10).Children(func() {
-		// 1. Top Strategy Row: Smart Burn + Failover Toggle
-		ui.Row().FillWidth().Gap(6).Children(func() {
+	ui.Column().FillWidth().Background(sp.BgPopover).Radius(14).Children(func() {
+		// Header: "Claude · 选择节点与模型" + "/_s/sess_xxxx"
+		ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
+			ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+			ui.Row().PadX(8).PadY(2).Radius(6).Background(sp.BgPill).Children(func() {
+				ui.Text(sessTag).FontSize(10.5).Mono().Color(sp.Ink3)
+			})
+		})
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+
+		// 2-column strategy row: Smart Burn + Failover Toggle
+		ui.Row().FillWidth().PadX(12).PadY(10).Gap(8).Children(func() {
 			isSB := scope == "smart_burn"
-			sbBg := pal.SurfaceSubtle
-			sbBorder := pal.BorderSubtle
+			sbBg := sp.BgPill
+			sbBd := sp.LineSubtle
 			if isSB {
-				sbBg = pal.AmberSoftBg
-				sbBorder = pal.AmberBorder
+				sbBg = sp.TintOrange
+				sbBd = sp.AccOrange
 			}
-			sbCard := ui.Row().Grow(1).PadX(9).PadY(7).Radius(8).Items(ui.Center).Gap(6).
-				Background(sbBg).Border(1, sbBorder).
+			sbCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
+				Background(sbBg).Border(1, sbBd).
 				Hit(ui.ID(), "临期优先策略").
-				Hover(ui.Look{}.Background(pal.SurfaceHover))
+				Hover(ui.Look{}.Background(sp.BgActive))
 			sbCard.Children(func() {
-				emui.StatusDot(7, pal.AmberBar)
-				ui.Column().Gap(1).Children(func() {
-					ui.Text("临期优先 (Smart Burn)").FontSize(11).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-					ui.Text("优先消耗最快重置的已授权窗口").FontSize(9.5).Color(pal.TextMuted)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Row().Items(ui.Center).Gap(6).Children(func() {
+						ui.Icon(IconFlame).Size(13, 13).Color(sp.AccOrange)
+						ui.Text("临期优先").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+					})
+					if isSB {
+						emui.StatusDot(6, sp.AccOrange)
+					}
 				})
+				ui.Text("自动烧最快重置的节点").FontSize(10.5).Color(sp.Ink3)
 			})
 			if sbCard.Clicked() {
 				c.selectSmartBurn()
 			}
 
 			failoverOn := scope != "manual"
-			foLabel := "自动转移: 开"
-			if !failoverOn {
-				foLabel = "严格锁定"
+			foBg := sp.BgPill
+			foBd := sp.LineSubtle
+			if failoverOn && !isSB {
+				foBg = sp.TintSky
+				foBd = sp.AccSky
 			}
+			foDesc := "429 / 锁机时无感换机"
 			if isSB {
-				foLabel = "自动转移: 已含"
+				foDesc = "临期策略已自动包含转移"
+			} else if !failoverOn {
+				foDesc = "严格锁定目标节点（离线报 503）"
 			}
-			foBtn := emui.SmallActionBtn(pal, foLabel, failoverOn && !isSB, false, isSB)
-			if foBtn.Clicked() && !isSB {
+			foCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
+				Background(foBg).Border(1, foBd).
+				Hit(ui.ID(), "切换自动转移").
+				Hover(ui.Look{}.Background(sp.BgActive))
+			foCard.Children(func() {
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+					ui.Row().Items(ui.Center).Gap(6).Children(func() {
+						ui.Icon(IconSwap).Size(13, 13).Color(sp.AccSky)
+						ui.Text("自动转移").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+					})
+					if failoverOn {
+						emui.StatusDot(6, sp.AccSky)
+					}
+				})
+				ui.Text(foDesc).FontSize(10.5).Color(sp.Ink3)
+			})
+			if foCard.Clicked() && !isSB {
 				c.toggleFailover(!failoverOn)
 			}
 		})
 
-		ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
-		// 2. Machine-grouped Node x Model list
-		ui.Scroll().FillWidth().MaxHeight(300).Children(func() {
-			ui.Column().FillWidth().Gap(8).Children(func() {
+		// Machine-grouped Node x Model list
+		ui.Scroll().FillWidth().MaxHeight(265).Children(func() {
+			ui.Column().FillWidth().Pad(8).Gap(10).Children(func() {
 				var nodes []quota.PeerNode
 				var aliases map[string]string
 				if snap != nil {
@@ -216,21 +337,28 @@ func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, scope
 				} else {
 					nodes = append(nodes, quota.PeerNode{NodeID: "self", Hostname: "local", IsSelf: true, IsApproved: true, Online: true})
 				}
-
 				for _, n := range nodes {
 					node := n
 					if !node.IsSelf && !node.Online {
 						continue
 					}
-					c.renderComputeNodeGroup(pal, node, aliases, ag.ProviderKey, scope, targetNodeID, curModel)
+					c.renderComputeNodeGroup(pal, sp, node, aliases, ag.ProviderKey, scope, targetNodeID, curModel)
 				}
 			})
+		})
+
+		// Footer hint bar
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+		ui.Row().FillWidth().PadX(14).PadY(8).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
+			ui.Text("点击铅笔可重命名节点 · 热切不重启进程").FontSize(10.5).Color(sp.Ink3)
+			ui.Text("5h / 周余量").FontSize(10.5).Mono().Color(sp.Ink3)
 		})
 	})
 }
 
 func (c *StudioController) renderComputeNodeGroup(
 	pal emui.EmberPalette,
+	sp StudioPalette,
 	node quota.PeerNode,
 	aliases map[string]string,
 	providerKey string,
@@ -238,24 +366,30 @@ func (c *StudioController) renderComputeNodeGroup(
 ) {
 	displayName := nodeDisplayName(node, aliases)
 	models, pct, winState, hasProvider := modelsAndQuotaForNode(node, providerKey)
+	_, pctWeek, resetStr, expiring := nodeQuotaMeta(node, providerKey)
 	if !hasProvider && node.IsSelf {
 		models = DefaultModelsForProvider(providerKey)
 	}
-	dotCol := nodeDotColor(pal, "manual", &node)
+	dotCol := studioNodeDotColor(sp, "manual", &node)
 
 	nodeKey := node.NodeID
 	if node.IsSelf {
 		nodeKey = "self"
 	}
+	roleLabel := "自有远端"
+	if node.IsSelf {
+		roleLabel = "当前设备"
+	} else if node.IsPartner {
+		roleLabel = "搭子机"
+	}
 	isPinnedNode := scope != "smart_burn" && ((node.IsSelf && (targetNodeID == "" || targetNodeID == "self" || targetNodeID == node.NodeID)) || (!node.IsSelf && targetNodeID == node.NodeID))
 
-	ui.Column().FillWidth().Pad(8).Gap(6).Radius(8).
-		Background(pal.SurfaceCard).Border(1, pal.BorderSubtle).
+	ui.Column().FillWidth().Pad(8).Gap(6).Radius(10).
+		Background(sp.BgPill).Border(1, sp.LineSubtle).
 		Children(func() {
-			// Node header with inline rename editor
 			if c.state.EditingAliasNodeID == nodeKey {
-				ui.Row().FillWidth().Items(ui.Center).Gap(5).Children(func() {
-					ui.TextField(&c.state.EditingAliasInput, "节点别名输入", "输入自定义备注名...").Grow(1).FontSize(11)
+				ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
+					ui.TextField(&c.state.EditingAliasInput, "节点别名输入", "输入自定义备注名…").Grow(1).FontSize(11.5)
 					if emui.SmallActionBtn(pal, "保存", true, false, false).Clicked() {
 						c.saveNodeAliasAsync(nodeKey, c.state.EditingAliasInput)
 					}
@@ -266,66 +400,77 @@ func (c *StudioController) renderComputeNodeGroup(
 			} else {
 				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 					ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
-						emui.StatusDot(7, dotCol)
-						ui.Text(displayName).FontSize(11.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary).Ellipsis()
+						emui.StatusDot(6.5, dotCol)
+						ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
+						ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
+						if !node.IsSelf && node.LatencyMs > 0 {
+							ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).Mono().Color(sp.Ink3)
+						}
 						if !node.IsSelf && !node.IsApproved {
-							ui.Row().PadX(5).PadY(1).Radius(4).Background(pal.AmberSoftBg).Children(func() {
-								ui.Text("待确认").FontSize(9.5).Color(pal.AmberText)
+							ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintAmber).Children(func() {
+								ui.Text("待确认").FontSize(9.5).Color(sp.AccAmber)
 							})
 						}
-						if !node.IsSelf && node.LatencyMs > 0 {
-							ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).Mono().Color(pal.TextMuted)
-						}
-					})
-
-					ui.Row().Shrink(0).Items(ui.Center).Gap(5).Children(func() {
-						if pct >= 0 {
-							ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pal.TextSecondary)
-						}
-						renameBtn := ui.Row().PadX(5).PadY(1).Radius(4).
+						renameBtn := ui.Row().Size(20, 20).Center().Radius(5).
 							Hit(ui.ID(), "重命名节点 "+nodeKey).
 							Tooltip("修改节点本地显示名称").
-							Hover(ui.Look{}.Background(pal.SurfaceHover))
+							Hover(ui.Look{}.Background(sp.BgActive))
 						renameBtn.Children(func() {
-							ui.Text("改名").FontSize(10).Color(pal.TextMuted)
+							ui.Icon(IconPencil).Size(11, 11).Color(sp.Ink3)
 						})
 						if renameBtn.Clicked() {
 							c.state.EditingAliasNodeID = nodeKey
 							c.state.EditingAliasInput = displayName
 						}
 					})
+
+					ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+						if resetStr != "" {
+							rCol := sp.Ink3
+							if expiring {
+								rCol = sp.AccAmber
+							}
+							ui.Text(resetStr).FontSize(10.5).Mono().Color(rCol)
+						}
+						if pct >= 0 {
+							qText := formatCompactPct(pct)
+							if pctWeek >= 0 {
+								qText = fmt.Sprintf("%.0f%% / %.0f%%", pct, pctWeek)
+							}
+							ui.Text(qText).FontSize(10.5).Mono().Color(sp.Ink2)
+						}
+					})
 				})
 			}
 
-			if pct >= 0 {
-				emui.QuotaProgressBar(pal, pct, winState, 3)
-			}
-
 			if len(models) == 0 {
-				ui.Text("此节点未配置该渠道凭证").FontSize(10.5).Color(pal.TextMuted)
+				ui.Text("此节点未配置该渠道凭证").FontSize(11).Color(sp.Ink3)
 				return
 			}
 
-			// Clickable model rows under this machine
 			ui.Column().FillWidth().Gap(3).Children(func() {
 				for _, m := range models {
 					modelID := m
 					selected := isPinnedNode && curModel == modelID
-					rowBg := gfx.Color{}
-					if selected {
-						rowBg = pal.SurfaceActive
-					}
-					row := ui.Row().FillWidth().PadX(8).PadY(5).Radius(6).Items(ui.Center).Justify(ui.Between).
+					row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
 						Hit(ui.ID(), "选择模型 "+nodeKey+" "+modelID).
-						Hover(ui.Look{}.Background(pal.SurfaceHover))
-					if rowBg.Alpha > 0 {
-						row.Background(rowBg).Border(1, pal.BorderActive)
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if selected {
+						row.Background(sp.BgActive).Border(1, sp.LineStrong)
 					}
 					row.Children(func() {
-						ui.Text(modelID).FontSize(11).Mono().Color(pal.TextPrimary)
-						if selected {
-							ui.Icon(emui.IconCheck).Size(12, 12).Color(pal.EmeraldText)
-						}
+						ui.Text(modelID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+						ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
+							if pct >= 0 {
+								ui.Row().Width(42).Children(func() {
+									emui.QuotaProgressBar(pal, pct, winState, 3)
+								})
+								ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(sp.Ink2)
+							}
+							if selected {
+								ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+							}
+						})
 					})
 					if row.Clicked() {
 						c.selectNodeAndModel(node, modelID)

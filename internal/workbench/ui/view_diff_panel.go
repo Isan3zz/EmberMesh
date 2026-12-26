@@ -170,55 +170,86 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 	baseBranch := d.baseBranch
 	d.mu.Unlock()
 
-	ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
-		// Header: Mode switch (Working / Branch) + Layout switch (Unified / SideBySide) + Refresh
-		ui.Row().FillWidth().Height(36).PadX(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Row().Items(ui.Center).Gap(4).Children(func() {
-				if emui.SmallActionBtn(pal, "工作区", mode == worktree.DiffModeWorking, false, false).Clicked() {
-					d.mu.Lock()
-					d.mode = worktree.DiffModeWorking
-					d.mu.Unlock()
-					d.RefreshAsync(onUpdated)
-				}
-				if emui.SmallActionBtn(pal, "相对基线", mode == worktree.DiffModeBranch, false, false).Clicked() {
-					d.mu.Lock()
-					d.mode = worktree.DiffModeBranch
-					d.mu.Unlock()
-					d.RefreshAsync(onUpdated)
+	sp := BuildStudioPalette(pal)
+	totalAdd, totalDel := 0, 0
+	for _, f := range files {
+		totalAdd += f.Added
+		totalDel += f.Deleted
+	}
+
+	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
+		// Prototype 40px Diff header: "变更 N +add -del" | Base toggle + Unified|Split segmented pill
+		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+			ui.Row().Items(ui.Center).Gap(6).Children(func() {
+				ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text(fmt.Sprintf("%d", len(files))).FontSize(11).Mono().Color(sp.Ink3)
+				if totalAdd > 0 || totalDel > 0 {
+					ui.Row().Items(ui.Center).Gap(4).PadLeft(4).Children(func() {
+						ui.Text(fmt.Sprintf("+%d", totalAdd)).FontSize(11).Mono().Color(sp.AccEmerald)
+						ui.Text(fmt.Sprintf("-%d", totalDel)).FontSize(11).Mono().Color(sp.AccRose)
+					})
 				}
 			})
 
-			ui.Row().Items(ui.Center).Gap(4).Children(func() {
-				layoutLbl := "分栏"
-				nextLayout := components.CodeDiffSideBySide
-				if layout == components.CodeDiffSideBySide {
-					layoutLbl = "统一"
-					nextLayout = components.CodeDiffUnified
+			ui.Row().Items(ui.Center).Gap(6).Children(func() {
+				baseLbl := "未提交"
+				nextMode := worktree.DiffModeBranch
+				if mode == worktree.DiffModeBranch {
+					baseLbl = "相对基线"
+					nextMode = worktree.DiffModeWorking
 				}
-				if emui.SmallActionBtn(pal, layoutLbl, false, false, false).Clicked() {
+				baseBtn := ui.Row().Height(24).PadX(7).Radius(6).Items(ui.Center).Gap(3).
+					Hit(ui.ID(), "切换 Diff 对比基准").
+					Tooltip("切换：未提交工作区 / 相对基线分支").
+					Hover(ui.Look{}.Background(sp.BgHover))
+				baseBtn.Children(func() {
+					ui.Text(baseLbl).FontSize(11).Color(sp.Ink2)
+					ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
+				})
+				if baseBtn.Clicked() {
 					d.mu.Lock()
-					d.layout = nextLayout
+					d.mode = nextMode
 					d.mu.Unlock()
+					d.RefreshAsync(onUpdated)
 				}
-				if len(hunks) > 0 {
-					if emui.SmallActionBtn(pal, "下一处", false, false, false).Clicked() {
-						d.mu.Lock()
-						if next, ok := d.result.NextHunk(d.activeRow, true); ok {
-							d.activeRow = next.Start
-							d.diffCtrl.Code.RevealRow(next.Start)
-						} else if len(d.hunks) > 0 {
-							d.activeRow = d.hunks[0].Start
-							d.diffCtrl.Code.RevealRow(d.hunks[0].Start)
+
+				// Unified / Split segmented pill
+				ui.Row().Pad(2).Radius(7).Background(sp.BgPill).Border(1, sp.LineSubtle).Items(ui.Center).Gap(2).Children(func() {
+					for _, opt := range []struct {
+						lbl string
+						val components.CodeDiffLayout
+					}{
+						{"Unified", components.CodeDiffUnified},
+						{"Split", components.CodeDiffSideBySide},
+					} {
+						act := layout == opt.val
+						fg := sp.Ink3
+						if act {
+							fg = sp.Ink1
 						}
-						d.mu.Unlock()
+						seg := ui.Row().Height(20).PadX(7).Center().Radius(5).
+							Hit(ui.ID(), "Diff 视图 "+opt.lbl).
+							Hover(ui.Look{}.Background(sp.BgHover))
+						if act {
+							seg.Background(sp.BgActive)
+						}
+						seg.Children(func() {
+							ui.Text(opt.lbl).FontSize(10.5).Weight(gfx.WeightMedium).Color(fg)
+						})
+						if seg.Clicked() {
+							d.mu.Lock()
+							d.layout = opt.val
+							d.mu.Unlock()
+						}
 					}
-				}
-				if emui.ToolbarIconBtn(pal, emui.IconRefresh, 12, "刷新 Diff", false, false).Clicked() {
+				})
+
+				if studioGhostIconBtn(sp, emui.IconRefresh, 12, "刷新 Diff", false).Clicked() {
 					d.RefreshAsync(onUpdated)
 				}
 			})
 		})
-		ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
 		if errText != "" {
 			ui.Column().FillWidth().Pad(8).Children(func() {
@@ -244,37 +275,37 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 			return
 		}
 
-		// Changed file list strip
-		ui.Scroll().FillWidth().MaxHeight(130).Children(func() {
-			ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+		// Changed file list strip (max 146px matching prototype)
+		ui.Scroll().FillWidth().MaxHeight(146).Children(func() {
+			ui.Column().FillWidth().PadX(8).PadY(6).Gap(2).Children(func() {
 				for _, f := range files {
 					item := f
 					isSel := item.Path == selectedPath
-					row := ui.Row().FillWidth().PadX(7).PadY(4).Radius(5).Items(ui.Center).Justify(ui.Between).Gap(6).
+					row := ui.Row().FillWidth().PadX(8).PadY(5).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
 						Hit(ui.ID(), "变更文件 "+item.Path).
-						Hover(ui.Look{}.Background(pal.SurfaceHover))
+						Hover(ui.Look{}.Background(sp.BgHover))
 					if isSel {
-						row.Background(pal.SurfaceActive).Border(1, pal.BorderActive)
+						row.Background(sp.BgActive)
 					}
 					row.Children(func() {
-						ui.Row().Grow(1).Items(ui.Center).Gap(5).Children(func() {
-							stCol := pal.AmberText
+						ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
+							stCol := sp.AccAmber
 							switch item.Status {
 							case "A", "?":
-								stCol = pal.EmeraldText
+								stCol = sp.AccEmerald
 							case "D":
-								stCol = pal.RoseText
+								stCol = sp.AccRose
 							}
-							ui.Text(item.Status).FontSize(10).Mono().Weight(gfx.WeightSemibold).Color(stCol)
-							ui.Text(item.Path).FontSize(11).Mono().Color(pal.TextPrimary).Ellipsis()
+							ui.Text(item.Status).FontSize(10.5).Mono().Weight(gfx.WeightSemibold).Color(stCol)
+							ui.Text(item.Path).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
 						})
 						if !item.Binary && !item.TooLarge {
-							ui.Row().Shrink(0).Gap(4).Children(func() {
+							ui.Row().Shrink(0).Gap(5).Children(func() {
 								if item.Added > 0 {
-									ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(10).Mono().Color(pal.EmeraldText)
+									ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(10.5).Mono().Color(sp.AccEmerald)
 								}
 								if item.Deleted > 0 {
-									ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(10).Mono().Color(pal.RoseText)
+									ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(10.5).Mono().Color(sp.AccRose)
 								}
 							})
 						}
@@ -288,7 +319,7 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 				}
 			})
 		})
-		ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
 		// Main Diff body: full-file readonly Viva codeeditor.DiffView
 		if content.Binary {
@@ -315,15 +346,17 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 				}
 			}
 
-			// Enforce strict read-only non-IME contract (TECH_SPEC_WORKBENCH §7.2).
+			// Enforce strict read-only non-IME contract (TECH_SPEC_WORKBENCH §7.2) while supplying
+			// Value = content.RightText so added & unchanged right-side lines render with full syntax highlighting.
 			d.diffCtrl.Text = nil
 			d.diffCtrl.Snapshot = components.CodeDiffSnapshot{
 				Result:       res,
 				Layout:       layout,
+				Value:        content.RightText,
 				Language:     content.Language,
 				Highlight:    highlight.CodeDiffHighlighter(pal),
-				AddedColor:   pal.EmeraldSoftBg,
-				RemovedColor: pal.RoseSoftBg,
+				AddedColor:   sp.TintEmerald,
+				RemovedColor: sp.TintRose,
 				FontSize:     11.5,
 				MonoFace:     gfx.MonoSystem,
 				ReadOnly:     true,
@@ -351,15 +384,24 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 			} else {
 				d.diffCtrl.Pointer = nil
 			}
-			codeeditor.DiffView("代码差异 "+selectedPath, &d.diffCtrl).Grow(1).FillWidth()
+			ui.Column().Grow(1).FillWidth().Background(sp.BgCode).Children(func() {
+				codeeditor.DiffView("代码差异 "+selectedPath, &d.diffCtrl).Grow(1).FillWidth()
+			})
 		}
 
 		// Optional Phase 4 quick git toolbar (stage / commit / merge back)
 		if d.OnQuickGit != nil {
-			ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
-			ui.Row().FillWidth().Pad(8).Items(ui.Center).Gap(6).Children(func() {
-				ui.TextField(&d.commitMsg, "快捷提交说明", "提交说明...").Grow(1).FontSize(11)
-				if emui.SmallActionBtn(pal, "暂存并提交", true, false, false).Clicked() {
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Row().FillWidth().Pad(10).Items(ui.Center).Gap(6).Background(sp.BgSidebar).Children(func() {
+				ui.TextField(&d.commitMsg, "快捷提交说明", "提交说明 (Commit message)…").Grow(1).FontSize(11.5)
+				commitBtn := ui.Row().Height(30).PadX(12).Center().Radius(8).
+					Background(sp.BtnPrimaryBg).
+					Hit(ui.ID(), "暂存并提交").
+					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+				commitBtn.Children(func() {
+					ui.Text("提交").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+				})
+				if commitBtn.Clicked() {
 					msg := d.commitMsg
 					d.commitMsg = ""
 					go func() {
@@ -372,7 +414,14 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 					}()
 				}
 				if th.WorkspaceMode == store.WorkspaceModeWorktree && baseBranch != "" {
-					if emui.SmallActionBtn(pal, "合并回 "+baseBranch, false, false, false).Clicked() {
+					mergeBtn := ui.Row().Height(30).PadX(10).Center().Radius(8).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Hit(ui.ID(), "合并回基线分支").
+						Hover(ui.Look{}.Background(sp.BgActive))
+					mergeBtn.Children(func() {
+						ui.Text("合并回 " + baseBranch).FontSize(11.5).Color(sp.Ink2)
+					})
+					if mergeBtn.Clicked() {
 						go func() {
 							if err := d.OnQuickGit("merge", workDir, baseBranch, ""); err != nil {
 								d.mu.Lock()

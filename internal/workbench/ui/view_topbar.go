@@ -12,121 +12,159 @@ import (
 	"embermesh/internal/workbench/bridge"
 )
 
+// renderTopBar renders the prototype 42px 3-zone titlebar:
+// Left: Brand Squircle + EmberMesh / Active Agent
+// Center: Quiet Mesh Telemetry Pill (opens Ctrl+K Command Palette)
+// Right: Sovereign Lending Capsule + Sidebar / Terminal / Diff Icon Toggles
 func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
+	sp := c.studioPalette()
 	leading, trailing := ui.TitlebarInsets()
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
 
 	ui.Row().FillWidth().Height(StudioTitlebarH).
-		PadLeft(leading + 10).PadRight(trailing + 10).
+		PadLeft(leading + 12).PadRight(trailing + 10).
 		Items(ui.Center).Justify(ui.Between).Gap(8).
-		Background(pal.BgHeader).MovesWindow().
+		Background(sp.BgRail).MovesWindow().
 		Children(func() {
-			// Left cluster: Brand + Active Agent badge + Bridge / Mesh pill
-			ui.Row().Items(ui.Center).Gap(8).Shrink(0).Children(func() {
-				ui.Icon(pal.BrandIcon).Size(16, 16)
-				ui.Text(StudioWindowTitle).FontSize(12.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-
-				ui.Row().PadX(6).PadY(2).Radius(5).Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
-					Items(ui.Center).Gap(4).
+			// Left: Authentic EmberMesh Squircle + Agent breadcrumb
+			ui.Row().Items(ui.Center).Gap(7).Shrink(0).Children(func() {
+				ui.Row().Size(22, 22).Center().Radius(6).
+					Background(sp.BrandSquircleBg).Border(1, sp.BrandSquircleBd).
 					Children(func() {
-						emui.StatusDot(6, ag.AccentColor(pal))
-						ui.Text(ag.Name).FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextSecondary)
+						ui.Icon(pal.BrandIcon).Size(15, 15)
 					})
+				ui.Text("EmberMesh").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text("/").FontSize(12).Color(sp.Ink4)
+				ui.Text(ag.Name).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 
-				c.renderBridgePill(pal)
-
+				if c.state.BridgeMode == bridge.ModeDegraded {
+					c.renderDegradedTakeoverPill(sp)
+				}
 				if snap != nil && len(snap.PendingComplianceNodeIDs) > 0 {
-					ids := snap.PendingComplianceNodeIDs
-					badge := ui.Row().PadX(7).PadY(2.5).Radius(5).Items(ui.Center).Gap(5).
-						Background(pal.AmberSoftBg).Border(1, pal.AmberBorder).
-						Hit(ui.ID(), "待合规确认节点").
-						Hover(ui.Look{}.Background(pal.SurfaceHover))
-					badge.Children(func() {
-						ui.Text(fmt.Sprintf("%d 台远端待确认", len(ids))).FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.AmberText)
-					})
-					if badge.Clicked() {
-						c.state.PendingCompliance = &ComplianceRequest{
-							IsBatch: true,
-							NodeIDs: append([]string(nil), ids...),
-						}
-					}
+					c.renderPendingCompliancePill(sp, snap.PendingComplianceNodeIDs)
 				}
 			})
 
-			// Right cluster: Command Palette, Diff/Terminal toggles, Sovereign Lending capsule, Theme, Settings
-			ui.Row().Items(ui.Center).Gap(5).Shrink(0).Children(func() {
-				cmdShortcut := "Ctrl+K"
-				if runtime.GOOS == "darwin" {
-					cmdShortcut = "⌘K"
-				}
-				cmdBtn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(5).
-					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
-					Hit(ui.ID(), "打开命令面板").
-					Hover(ui.Look{}.Background(pal.SurfaceHover))
-				cmdBtn.Children(func() {
-					ui.Text("命令").FontSize(10.5).Color(pal.TextSecondary)
-					ui.Text(cmdShortcut).FontSize(10).Mono().Color(pal.TextMuted)
-				})
-				if cmdBtn.Clicked() {
-					c.openCommandPalette()
-				}
+			// Center: Quiet Mesh Telemetry Pill (click -> Command Palette)
+			c.renderCenterMeshPill(sp)
 
-				diffBtn := emui.SmallActionBtn(pal, "Diff", c.state.DiffOpen, false, false)
-				if diffBtn.Clicked() {
-					c.state.DiffOpen = !c.state.DiffOpen
-					c.persistLayoutPrefs()
+			// Right: Lending Sovereignty Capsule + 3 IDE Layout Toggles
+			ui.Row().Items(ui.Center).Gap(4).Shrink(0).Children(func() {
+				c.renderLendingCapsule(sp)
+				ui.Row().Width(4)
+				if studioGhostIconBtn(sp, IconPanelLeft, 15, "切换会话栏 (Ctrl+B)", c.state.SidebarOpen).Clicked() {
+					c.state.SidebarOpen = !c.state.SidebarOpen
 				}
-
-				termBtn := emui.SmallActionBtn(pal, "终端", c.state.TerminalOpen, false, false)
-				if termBtn.Clicked() {
+				if studioGhostIconBtn(sp, IconPanelBottom, 15, "切换终端 (Ctrl+`)", c.state.TerminalOpen).Clicked() {
 					c.state.TerminalOpen = !c.state.TerminalOpen
 					c.persistLayoutPrefs()
 				}
-
-				c.renderLendingCapsule(pal)
-
-				if emui.ToolbarIconBtn(pal, emui.ThemeIcon(c.state.Config.ThemeMode), 13, emui.ThemeTooltip(c.state.Config.ThemeMode), false, false).Clicked() {
-					c.cycleThemeAsync()
-				}
-				if emui.ToolbarIconBtn(pal, emui.IconSliders, 13, "账号与网络设置", c.state.ShowSettingsModal, false).Clicked() {
-					c.openSettingsModal(SettingsTabAccounts)
+				if studioGhostIconBtn(sp, IconPanelRight, 15, "切换变更审查面板", c.state.DiffOpen).Clicked() {
+					c.state.DiffOpen = !c.state.DiffOpen
+					c.persistLayoutPrefs()
 				}
 			})
 		})
 }
 
-func (c *StudioController) renderBridgePill(pal emui.EmberPalette) {
-	dotCol := pal.EmeraldBar
-	label := "已附着节点"
-	switch c.state.BridgeMode {
-	case bridge.ModeEmbedded:
-		dotCol = pal.SkyDot
-		label = "独立内核"
-	case bridge.ModeReconnecting:
-		dotCol = pal.AmberBar
-		label = "重连托盘..."
-	case bridge.ModeDegraded:
-		dotCol = pal.RoseBar
-		label = "后台托盘已退出"
-	}
-
-	ui.Row().PadX(7).PadY(2.5).Radius(5).Items(ui.Center).Gap(5).
-		Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
-		Children(func() {
-			emui.StatusDot(6, dotCol)
-			ui.Text(label).FontSize(10.5).Color(pal.TextSecondary)
-			if c.state.BridgeMode == bridge.ModeDegraded {
-				if emui.SmallActionBtn(pal, "进程内接管内核", true, false, false).Clicked() {
-					c.takeoverEmbeddedAsync()
+func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
+	snap := c.state.Snapshot
+	onlineNodes := 1
+	bestLatency := 0
+	if snap != nil {
+		for _, p := range snap.Peers {
+			if p.Online {
+				onlineNodes++
+				if p.LatencyMs > 0 && (bestLatency == 0 || p.LatencyMs < bestLatency) {
+					bestLatency = p.LatencyMs
 				}
 			}
+		}
+	}
+
+	dotCol := sp.AccEmerald
+	modeText := "Attach"
+	switch c.state.BridgeMode {
+	case bridge.ModeEmbedded:
+		modeText = "Embedded"
+	case bridge.ModeReconnecting:
+		dotCol = sp.AccAmber
+		modeText = "重连中"
+	case bridge.ModeDegraded:
+		dotCol = sp.AccRose
+		modeText = "已断开"
+	}
+
+	meta := modeText
+	if bestLatency > 0 {
+		meta = fmt.Sprintf("P2P %dms · %s", bestLatency, modeText)
+	}
+	kbd := "Ctrl+K"
+	if runtime.GOOS == "darwin" {
+		kbd = "⌘K"
+	}
+
+	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(8).
+		Background(sp.BgPill).Border(1, sp.LineSubtle).
+		Hit(ui.ID(), "打开命令面板").
+		Tooltip("打开命令面板 (" + kbd + ")").
+		Hover(ui.Look{}.Background(sp.BgActive))
+	btn.Children(func() {
+		ui.Row().Items(ui.Center).Gap(6).Children(func() {
+			emui.StatusDot(6, dotCol)
+			ui.Text(fmt.Sprintf("Mesh · %d 节点", onlineNodes)).FontSize(11.5).Color(sp.Ink1)
 		})
+		ui.Row().Width(1).Height(12).Background(sp.LineDefault)
+		ui.Text(meta).FontSize(11.5).Mono().Color(sp.Ink3)
+		ui.Row().PadX(6).PadY(1.5).Radius(4).Background(sp.BgCanvas).Border(1, sp.LineSubtle).Children(func() {
+			ui.Text(kbd).FontSize(10).Mono().Color(sp.Ink3)
+		})
+	})
+	if btn.Clicked() {
+		c.openCommandPalette()
+	}
 }
 
-func (c *StudioController) renderLendingCapsule(pal emui.EmberPalette) {
+func (c *StudioController) renderDegradedTakeoverPill(sp StudioPalette) {
+	btn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(5).
+		Background(sp.TintRose).Border(1, sp.AccRose).
+		Hit(ui.ID(), "进程内接管内核").
+		Hover(ui.Look{}.Background(sp.BgActive))
+	btn.Children(func() {
+		emui.StatusDot(5.5, sp.AccRose)
+		ui.Text("托盘已退出 · 接管内核").FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.AccRose)
+	})
+	if btn.Clicked() {
+		c.takeoverEmbeddedAsync()
+	}
+}
+
+func (c *StudioController) renderPendingCompliancePill(sp StudioPalette, ids []string) {
+	btn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(5).
+		Background(sp.TintAmber).Border(1, sp.AccAmber).
+		Hit(ui.ID(), "待合规确认节点").
+		Hover(ui.Look{}.Background(sp.BgActive))
+	btn.Children(func() {
+		emui.StatusDot(5.5, sp.AccAmber)
+		ui.Text(fmt.Sprintf("%d 台远端待确认", len(ids))).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.AccAmber)
+	})
+	if btn.Clicked() {
+		c.state.PendingCompliance = &ComplianceRequest{
+			IsBatch: true,
+			NodeIDs: append([]string(nil), ids...),
+		}
+	}
+}
+
+func (c *StudioController) renderLendingCapsule(sp StudioPalette) {
 	snap := c.state.Snapshot
 	mode := c.state.Config.LendingMode
+	reserve := c.state.Config.ReservePrimaryPct
+	maxStreams := c.state.Config.MaxConcurrentStreams
+	if maxStreams <= 0 {
+		maxStreams = 2
+	}
 	activeStreams := 0
 	if snap != nil {
 		activeStreams = len(snap.ActiveStreams)
@@ -135,35 +173,51 @@ func (c *StudioController) renderLendingCapsule(pal emui.EmberPalette) {
 		}
 	}
 
-	dotCol := pal.ZincBar
+	dotCol := sp.Ink3
 	label := "已锁出借"
-	bg := pal.SurfaceSubtle
-	border := pal.BorderSubtle
 	switch mode {
 	case config.LendingModeSharedWithReserve:
-		dotCol = pal.EmeraldBar
-		label = "留底共享"
+		dotCol = sp.AccSky
+		label = fmt.Sprintf("出借 · 留%.0f%%", reserve)
 	case config.LendingModeExpiringOnly:
-		dotCol = pal.AmberBar
-		label = "临期共享"
+		dotCol = sp.AccAmber
+		label = "仅借临期"
 	}
 	if activeStreams > 0 {
-		dotCol = pal.AmberBar
-		label = fmt.Sprintf("代跑×%d", activeStreams)
-		bg = pal.AmberSoftBg
-		border = pal.AmberBorder
+		dotCol = sp.AccSky
 	}
 
-	btn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(5).
-		Background(bg).Border(1, border).
+	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).
+		Background(sp.BgPill).Border(1, sp.LineSubtle).
 		Hit(ui.ID(), "本机出借主权").
 		Tooltip("调整本机算力出借策略或一键掐断外部借用").
-		Hover(ui.Look{}.Background(pal.SurfaceHover))
+		Hover(ui.Look{}.Background(sp.BgActive))
 	btn.Children(func() {
 		emui.StatusDot(6, dotCol)
-		ui.Text(label).FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextSecondary)
+		ui.Text(label).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Row().PadX(6).PadY(1).Radius(99).Background(sp.TintSky).Children(func() {
+			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(10.5).Mono().Color(sp.AccSky)
+		})
 	})
 	if btn.Clicked() {
 		c.state.ShowLendingDrawer = !c.state.ShowLendingDrawer
 	}
+}
+
+func studioGhostIconBtn(sp StudioPalette, icon gfx.Icon, size float32, tip string, active bool) ui.Box {
+	fg := sp.Ink2
+	if active {
+		fg = sp.Ink1
+	}
+	btn := ui.Row().Size(28, 28).Center().Radius(7).
+		Hit(ui.ID(), tip).
+		Tooltip(tip).
+		Hover(ui.Look{}.Background(sp.BgHover))
+	if active {
+		btn.Background(sp.BgActive)
+	}
+	btn.Children(func() {
+		ui.Icon(icon).Size(size, size).Color(fg)
+	})
+	return btn
 }

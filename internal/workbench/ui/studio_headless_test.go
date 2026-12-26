@@ -351,8 +351,8 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 		t.Fatal("did not expect Codex thread visible while Claude agent is active")
 	}
 
-	// Switch Agent rail to OpenAI Codex -> filters sidebar to Codex threads.
-	studioClickHit(t, driver, "Agent OpenAI Codex")
+	// Switch Agent rail to Codex -> filters sidebar to Codex threads.
+	studioClickHit(t, driver, "Agent Codex")
 	if !studioHasText(driver, "Codex性能优化") {
 		t.Fatal("expected Codex thread visible after switching Agent rail")
 	}
@@ -360,9 +360,9 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 		t.Fatal("did not expect Claude thread visible while Codex agent is active")
 	}
 
-	// Click "+ 新建对话" opens direct Draft New Chat page and lets us switch base branch.
+	// Click "新建对话" opens direct Draft New Chat page and lets us switch base branch.
 	studioClickHit(t, driver, "新建对话")
-	if !studioHasText(driver, "新建 OpenAI Codex 对话") {
+	if !studioHasText(driver, "开始新的 Codex 对话") {
 		t.Fatal("expected direct Draft New Chat welcome view")
 	}
 	studioClickHit(t, driver, "选择基线分支")
@@ -382,7 +382,7 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 	}
 
 	// Theme toggle persists to bridge.
-	studioClickHit(t, driver, "外观：")
+	studioClickHit(t, driver, "切换深浅外观")
 	waitStudio(t, driver, func() bool {
 		return br.GetConfig().ThemeMode != config.ThemeModeDark
 	}, "theme switch persisted to bridge")
@@ -399,7 +399,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 
 	// 1. Open Unified Compute Selector popover.
 	studioClickHit(t, driver, "选择算力节点与模型")
-	if !studioHasText(driver, "Home-PC") || !studioHasText(driver, "临期优先 (Smart Burn)") {
+	if !studioHasText(driver, "Home-PC") || !studioHasText(driver, "临期优先") {
 		t.Fatal("expected Home-PC and Smart Burn in compute selector popover")
 	}
 
@@ -413,7 +413,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 	}, "node alias updated via bridge")
 
 	// 3. Toggle strict manual vs failover and Smart Burn.
-	studioClickHit(t, driver, "自动转移: 开")
+	studioClickHit(t, driver, "切换自动转移")
 	if ctrl.State().Draft.RouteScope != "manual" {
 		t.Fatalf("expected Draft.RouteScope=manual after toggling failover off, got %q", ctrl.State().Draft.RouteScope)
 	}
@@ -428,7 +428,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 	if ctrl.State().PendingCompliance == nil || ctrl.State().PendingCompliance.SingleNode.NodeID != "peer-partner" {
 		t.Fatalf("expected compliance modal for peer-partner, got %+v", ctrl.State().PendingCompliance)
 	}
-	studioClickHit(t, driver, "确认切换")
+	studioClickHit(t, driver, "确认并切换")
 	waitStudio(t, driver, func() bool {
 		return ctrl.State().Draft.TargetNodeID == "peer-partner" && ctrl.State().Draft.Model == "claude-opus-4-7"
 	}, "compliance approval and route binding")

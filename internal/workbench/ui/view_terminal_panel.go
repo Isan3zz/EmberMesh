@@ -154,57 +154,73 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 		active = 0
 	}
 
-	ui.Column().Fill().Background(pal.BgHeader).Children(func() {
-		// Tab strip header + ~term session env toggle + close button
-		ui.Row().FillWidth().Height(30).PadX(8).Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
-			tabSpecs := make([]editabletabs.Tab, 0, len(tabs))
-			for _, tb := range tabs {
-				tabSpecs = append(tabSpecs, editabletabs.Tab{Title: tb.title})
-			}
-			ui.Row().Grow(1).FillHeight().Children(func() {
-				t.strip.View("终端标签", &active, editabletabs.Spec{
-					Tabs:    tabSpecs,
-					Addable: true,
-				}).FillWidth()
-			})
-			if closedIdx, ok := t.strip.Closed(); ok && closedIdx >= 0 && closedIdx < len(tabs) {
-				closing := tabs[closedIdx]
-				t.mu.Lock()
-				list := t.tabsByThread[key]
-				if closedIdx < len(list) {
-					t.tabsByThread[key] = append(list[:closedIdx], list[closedIdx+1:]...)
-				}
-				t.activeByThread[key] = maxInt(0, active-1)
-				t.mu.Unlock()
-				if closing.view != nil {
-					_ = closing.view.Close()
-				}
-			}
-			if t.strip.Added() {
-				t.openTab(th)
-			}
+	sp := BuildStudioPalette(pal)
 
-			ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-				envLbl := "注入算力 (~term): 开"
-				if !inject {
-					envLbl = "注入算力 (~term): 关"
+	ui.Column().Fill().Background(sp.BgTerminal).Children(func() {
+		// Prototype 32px tab strip header (BgSidebar) + ~term session env pill + collapse chevron
+		ui.Row().FillWidth().Height(32).PadX(10).Items(ui.Center).Justify(ui.Between).Gap(8).
+			Background(sp.BgSidebar).
+			Children(func() {
+				tabSpecs := make([]editabletabs.Tab, 0, len(tabs))
+				for _, tb := range tabs {
+					tabSpecs = append(tabSpecs, editabletabs.Tab{Title: tb.title})
 				}
-				if emui.SmallActionBtn(pal, envLbl, inject, false, false).Clicked() {
+				ui.Row().Grow(1).FillHeight().Items(ui.Center).Gap(6).Children(func() {
+					ui.Icon(emui.IconTerminal).Size(12, 12).Color(sp.AccEmerald)
+					t.strip.View("终端标签", &active, editabletabs.Spec{
+						Tabs:    tabSpecs,
+						Addable: true,
+					}).FillWidth()
+				})
+				if closedIdx, ok := t.strip.Closed(); ok && closedIdx >= 0 && closedIdx < len(tabs) {
+					closing := tabs[closedIdx]
 					t.mu.Lock()
-					t.injectSessionEnv = !t.injectSessionEnv
+					list := t.tabsByThread[key]
+					if closedIdx < len(list) {
+						t.tabsByThread[key] = append(list[:closedIdx], list[closedIdx+1:]...)
+					}
+					t.activeByThread[key] = maxInt(0, active-1)
 					t.mu.Unlock()
+					if closing.view != nil {
+						_ = closing.view.Close()
+					}
 				}
-				if emui.ToolbarIconBtn(pal, emui.IconClose, 11, "折叠终端", false, false).Clicked() && onClosePanel != nil {
-					onClosePanel()
+				if t.strip.Added() {
+					t.openTab(th)
 				}
+
+				ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+					envDot := sp.Ink3
+					envLbl := "~term 路由未注入"
+					if inject {
+						envDot = sp.AccAmber
+						envLbl = "~term 路由已注入"
+					}
+					envBtn := ui.Row().Height(22).PadX(8).Radius(6).Items(ui.Center).Gap(5).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Hit(ui.ID(), "切换终端路由注入").
+						Tooltip("将该线程的 /_s/<sid>~term 算力路由注入终端环境变量，与对话归属隔离").
+						Hover(ui.Look{}.Background(sp.BgActive))
+					envBtn.Children(func() {
+						emui.StatusDot(5.5, envDot)
+						ui.Text(envLbl).FontSize(10.5).Mono().Color(sp.Ink2)
+					})
+					if envBtn.Clicked() {
+						t.mu.Lock()
+						t.injectSessionEnv = !t.injectSessionEnv
+						t.mu.Unlock()
+					}
+					if studioGhostIconBtn(sp, emui.IconChevronDown, 13, "收起终端", false).Clicked() && onClosePanel != nil {
+						onClosePanel()
+					}
+				})
 			})
-		})
 
 		t.mu.Lock()
 		t.activeByThread[key] = active
 		t.mu.Unlock()
 
-		ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
 		if errText != "" {
 			ui.Column().Grow(1).FillWidth().Center().Pad(12).Gap(6).Children(func() {
