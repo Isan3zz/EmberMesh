@@ -108,3 +108,9 @@ func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, _ string) (
 	}
 	return int(ox), int(oy)
 }
+
+// isLightTraySurface returns false on macOS because AppKit template status icons
+// automatically adapt to light and dark menu bars.
+func isLightTraySurface() bool {
+	return false
+}

@@ -28,9 +28,10 @@ const (
 
 // Controller bridges AppService and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc          *emapp.AppService
-	baseTrayIcon []byte
-	startSilent  bool
+	svc           *emapp.AppService
+	baseTrayIcon  []byte
+	lightTrayIcon []byte
+	startSilent   bool
 
 	vivaApp  *vapp.Application
 	window   *vapp.Window
@@ -65,10 +66,11 @@ func NewController(svc *emapp.AppService, baseTrayIcon []byte, startSilent bool)
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
 	c := &Controller{
-		svc:          svc,
-		baseTrayIcon: baseTrayIcon,
-		startSilent:  startSilent,
-		state:        newUIState(cfg, snap),
+		svc:           svc,
+		baseTrayIcon:  baseTrayIcon,
+		lightTrayIcon: emapp.AdaptTrayIconForLightSurface(baseTrayIcon),
+		startSilent:   startSilent,
+		state:         newUIState(cfg, snap),
 	}
 	c.snapSlot = c.delivery.NewLatest()
 	c.traySlot = c.delivery.NewLatest()
@@ -142,6 +144,7 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 			c.applyTrayUpdateOnUI(label, tooltip, iconBytes)
 		})
 	}
+	hooks.IsLightTraySurface = isLightTraySurface
 }
 
 // WakeFromSecondInstance safely brings the existing panel forward when a duplicate launch occurs.
@@ -265,6 +268,7 @@ func (c *Controller) Run(ctx context.Context) error {
 
 		c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 			c.recomputeTheme()
+			go c.svc.RefreshTrayUI()
 			c.wake.Invalidate()
 		})
 
@@ -298,8 +302,15 @@ func (c *Controller) Run(ctx context.Context) error {
 	})
 }
 
+func (c *Controller) currentBaseTrayIcon() []byte {
+	if runtime.GOOS != "darwin" && isLightTraySurface() && len(c.lightTrayIcon) > 0 {
+		return c.lightTrayIcon
+	}
+	return c.baseTrayIcon
+}
+
 func (c *Controller) setupSystemTray(application *vapp.Application) {
-	statusIcon := decodeTrayStatusIcon(c.baseTrayIcon, runtime.GOOS == "darwin")
+	statusIcon := decodeTrayStatusIcon(c.currentBaseTrayIcon(), runtime.GOOS == "darwin")
 	item, err := application.AddStatusItem(vapp.StatusItemConfig{
 		Tooltip: "EmberMesh - P2P AI Quota Mesh",
 		Icon:    statusIcon,

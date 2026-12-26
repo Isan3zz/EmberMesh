@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -229,5 +230,120 @@ func TestUpdateNetworkConfigAtomicOwnerLabelPreservesHostPolicy(t *testing.T) {
 	}
 	if got := svc.GetConfig().OwnerLabel; got != "工作室主力机" {
 		t.Fatalf("expected nil OwnerLabel to preserve %q, got %q", "工作室主力机", got)
+	}
+}
+
+func TestAdaptTrayIconForLightSurface(t *testing.T) {
+	// Empty or invalid inputs pass through untouched.
+	if got := AdaptTrayIconForLightSurface(nil); len(got) != 0 {
+		t.Fatalf("expected empty output for nil input, got %d bytes", len(got))
+	}
+	bad := []byte("not-a-png")
+	if got := AdaptTrayIconForLightSurface(bad); !bytes.Equal(got, bad) {
+		t.Fatalf("expected invalid PNG to pass through untouched")
+	}
+
+	// Synthetic icon: silver left half, orange right half, transparent border.
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := 2; y <= 13; y++ {
+		for x := 2; x <= 6; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 210, G: 213, B: 220, A: 255})
+		}
+		for x := 9; x <= 13; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 250, G: 120, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	adaptedBytes := AdaptTrayIconForLightSurface(buf.Bytes())
+	adapted, err := png.Decode(bytes.NewReader(adaptedBytes))
+	if err != nil {
+		t.Fatalf("decode adapted png: %v", err)
+	}
+
+	topLeft := color.NRGBAModel.Convert(adapted.At(4, 2)).(color.NRGBA)
+	botLeft := color.NRGBAModel.Convert(adapted.At(4, 13)).(color.NRGBA)
+	if topLeft != (color.NRGBA{R: 82, G: 82, B: 91, A: 255}) {
+		t.Fatalf("expected top silver pixel to become #52525B, got %+v", topLeft)
+	}
+	if botLeft != (color.NRGBA{R: 63, G: 63, B: 70, A: 255}) {
+		t.Fatalf("expected bottom silver pixel to become #3F3F46, got %+v", botLeft)
+	}
+	orangePx := color.NRGBAModel.Convert(adapted.At(11, 8)).(color.NRGBA)
+	if orangePx != (color.NRGBA{R: 250, G: 120, B: 30, A: 255}) {
+		t.Fatalf("expected orange flame pixel untouched, got %+v", orangePx)
+	}
+	transparentPx := color.NRGBAModel.Convert(adapted.At(0, 0)).(color.NRGBA)
+	if transparentPx.A != 0 {
+		t.Fatalf("expected transparent pixel untouched, got %+v", transparentPx)
+	}
+
+	// Verify real build/trayicon.png asset adapts cleanly without touching the orange flame.
+	realAsset, err := os.ReadFile(filepath.Join("..", "..", "build", "trayicon.png"))
+	if err != nil {
+		t.Fatalf("read build/trayicon.png: %v", err)
+	}
+	realAdaptedBytes := AdaptTrayIconForLightSurface(realAsset)
+	realAdapted, err := png.Decode(bytes.NewReader(realAdaptedBytes))
+	if err != nil {
+		t.Fatalf("decode adapted real trayicon: %v", err)
+	}
+	leftFlame := color.NRGBAModel.Convert(realAdapted.At(76, 138)).(color.NRGBA)
+	if leftFlame.A != 255 || leftFlame.R > 85 || leftFlame.G > 85 || leftFlame.B > 95 {
+		t.Fatalf("expected real trayicon left flame to be dark charcoal, got %+v", leftFlame)
+	}
+	rightFlame := color.NRGBAModel.Convert(realAdapted.At(102, 166)).(color.NRGBA)
+	if rightFlame.A != 255 || rightFlame.R < 240 || rightFlame.B > 50 {
+		t.Fatalf("expected real trayicon right flame to remain orange, got %+v", rightFlame)
+	}
+}
+
+func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 4; y < 28; y++ {
+		for x := 4; x < 14; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 210, G: 213, B: 220, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	lightSurface := false
+	var lastIcon []byte
+	svc := NewAppService(cfg, dir, nil, nil, buf.Bytes(), &RuntimeHooks{
+		IsLightTraySurface: func() bool { return lightSurface },
+		UpdateTray: func(_, _ string, icon []byte) {
+			lastIcon = icon
+		},
+	})
+	defer func() { _ = svc.Shutdown() }()
+
+	svc.RefreshTrayUI()
+	darkImg, err := png.Decode(bytes.NewReader(lastIcon))
+	if err != nil {
+		t.Fatalf("decode dark-surface tray icon: %v", err)
+	}
+	darkPx := color.NRGBAModel.Convert(darkImg.At(8, 12)).(color.NRGBA)
+	if darkPx.R < 180 {
+		t.Fatalf("expected silver flame on dark taskbar, got %+v", darkPx)
+	}
+
+	lightSurface = true
+	svc.RefreshTrayUI()
+	lightImg, err := png.Decode(bytes.NewReader(lastIcon))
+	if err != nil {
+		t.Fatalf("decode light-surface tray icon: %v", err)
+	}
+	lightPx := color.NRGBAModel.Convert(lightImg.At(8, 12)).(color.NRGBA)
+	if lightPx.R > 90 || lightPx.G > 90 || lightPx.B > 100 {
+		t.Fatalf("expected dark charcoal flame on light taskbar, got %+v", lightPx)
 	}
 }

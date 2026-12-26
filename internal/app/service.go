@@ -33,17 +33,18 @@ const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
 // to the native desktop UI host without leaking UI framework types into core services.
 type RuntimeHooks struct {
-	InitRuntime    func() (*mesh.Node, *cpa.EmbeddedEngine, error)
-	Emit           func(name string, data any)
-	OnSnapshot     func(snap *MeshSnapshot)
-	OnFailover     func(ev quota.FailoverEvent)
-	OnLoginURL     func(url string)
-	OnThemeChanged func(mode config.ThemeMode)
-	UpdateTray     func(label, tooltip string, icon []byte)
-	OpenURL        func(rawURL string) error
-	SetMiniMode    func(mini bool)
-	SetPinned      func(pinned bool)
-	HideWindow     func()
+	InitRuntime        func() (*mesh.Node, *cpa.EmbeddedEngine, error)
+	Emit               func(name string, data any)
+	OnSnapshot         func(snap *MeshSnapshot)
+	OnFailover         func(ev quota.FailoverEvent)
+	OnLoginURL         func(url string)
+	OnThemeChanged     func(mode config.ThemeMode)
+	UpdateTray         func(label, tooltip string, icon []byte)
+	IsLightTraySurface func() bool
+	OpenURL            func(rawURL string) error
+	SetMiniMode        func(mini bool)
+	SetPinned          func(pinned bool)
+	HideWindow         func()
 }
 
 type AppInfo struct {
@@ -109,19 +110,20 @@ type NetworkConfigInput struct {
 // AppService orchestrates EmberMesh's mesh node, embedded CPA engine, local gateway,
 // quota collector, and native desktop UI state transitions.
 type AppService struct {
-	mu           sync.RWMutex
-	saveMu       sync.Mutex
-	cfg          config.Config
-	configDir    string
-	configPath   string
-	node         *mesh.Node
-	engine       *cpa.EmbeddedEngine
-	collector    *quota.Collector
-	inbound      *gateway.InboundHandler
-	localGW      *gateway.LocalServer
-	keepAwakeMgr *keepawake.Manager
-	hooks        *RuntimeHooks
+	mu                 sync.RWMutex
+	saveMu             sync.Mutex
+	cfg                config.Config
+	configDir          string
+	configPath         string
+	node               *mesh.Node
+	engine             *cpa.EmbeddedEngine
+	collector          *quota.Collector
+	inbound            *gateway.InboundHandler
+	localGW            *gateway.LocalServer
+	keepAwakeMgr       *keepawake.Manager
+	hooks              *RuntimeHooks
 	baseTrayIcon       []byte
+	lightTrayIcon      []byte
 	lastFailover       *quota.FailoverEvent
 	gatewayReady       bool
 	windowPinned       bool
@@ -154,13 +156,14 @@ func NewAppService(
 ) *AppService {
 	cfg.Normalize()
 	svc := &AppService{
-		cfg:          cfg,
-		configDir:    configDir,
-		configPath:   filepath.Join(configDir, "config.json"),
-		node:         node,
-		engine:       engine,
+		cfg:              cfg,
+		configDir:        configDir,
+		configPath:       filepath.Join(configDir, "config.json"),
+		node:             node,
+		engine:           engine,
 		keepAwakeMgr:     keepawake.NewManager(),
 		baseTrayIcon:     baseTrayIcon,
+		lightTrayIcon:    AdaptTrayIconForLightSurface(baseTrayIcon),
 		hooks:            hooks,
 		windowPinned:     true,
 		outboundInFlight: make(map[uint64]outboundInFlightEntry),
@@ -1500,6 +1503,12 @@ func (s *AppService) updateTrayUI() {
 	s.updateTrayUIWithSnapshot(s.buildSnapshot())
 }
 
+// RefreshTrayUI re-renders and pushes the system tray icon/tooltip for the latest
+// snapshot (for example after the OS taskbar switches between light and dark themes).
+func (s *AppService) RefreshTrayUI() {
+	s.updateTrayUI()
+}
+
 func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 	if s.hooks == nil || s.hooks.UpdateTray == nil || snap == nil {
 		return
@@ -1590,7 +1599,11 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 		tooltip += fmt.Sprintf(" · 代跑中×%d", len(snap.ActiveStreams))
 	}
 
-	iconBytes := RenderTrayIconWithBadge(s.baseTrayIcon, badgeState)
+	baseIcon := s.baseTrayIcon
+	if s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0 {
+		baseIcon = s.lightTrayIcon
+	}
+	iconBytes := RenderTrayIconWithBadge(baseIcon, badgeState)
 	s.hooks.UpdateTray(label, tooltip, iconBytes)
 }
 
