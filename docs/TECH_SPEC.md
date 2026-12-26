@@ -19,7 +19,6 @@ embermesh/
 ├── build/                      # 三端打包资源（Windows icon.ico + patchres + NSIS / macOS plist / Linux）
 └── internal/
     ├── ui/                     # Viva GPU 原生桌面 UI 层（深浅双主题、28 个编译期矢量图标、主看板、Mini HUD、三大二级视图）
-    ├── mcpserver/              # 内置 :17890/mcp 服务与独立 SEP-1865 侧边栏单文件面板（panel.html）
     ├── app/                    # 纯 Go 业务协调层（AppService：状态聚合、强类型事件回调、配置读写）
     ├── config/                 # EmberMesh 本地配置持久化（外观主题、路由模式、出借守卫、双代理、黑名单）
     ├── mesh/                   # tsnet 生命周期、tshttpproxy 隔离、节点发现、Ping 探测、WhoIs/HMAC 鉴权

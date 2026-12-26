@@ -74,11 +74,6 @@ linters:
         text: 'G103:'
         linters:
           - gosec
-      # Antigravity plugin bundle assets (manifest, SVG, docs, executable bridge) are non-secret.
-      - path: '^internal/agentcfg/agentcfg\.go$'
-        text: 'G301:|G306:'
-        linters:
-          - gosec
       # patchres writes a Windows PE executable (.exe).
       - path: '^build/windows/patchres/main\.go$'
         text: 'G306:'

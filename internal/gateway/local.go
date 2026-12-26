@@ -36,7 +36,6 @@ type LocalGatewayDeps struct {
 	OnPiggybackTelemetry func(nodeID, provider string, remainingPct float64, resetUnix int64)
 	OnFailover           func(ev quota.FailoverEvent)
 	OnOutboundStart      func(cand RouteCandidate, meta RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64)
-	MCPHandler           http.Handler
 	StatusHandler        http.HandlerFunc
 }
 
@@ -110,11 +109,7 @@ func (s *LocalServer) Shutdown(ctx context.Context) error {
 }
 
 func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 0. Built-in local loopback MCP server (/mcp) & read-only telemetry status (/_embermesh/status).
-	if s.deps.MCPHandler != nil && (r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/")) {
-		s.deps.MCPHandler.ServeHTTP(w, r)
-		return
-	}
+	// 0. Built-in local loopback read-only telemetry status (/_embermesh/status).
 	if s.deps.StatusHandler != nil && r.Method == http.MethodGet && r.URL.Path == "/_embermesh/status" {
 		s.deps.StatusHandler(w, r)
 		return

@@ -14,7 +14,3 @@
   ```
 
 EmberMesh 会透明透传 `/v1beta/*` 路径及流式 SSE 响应。
-
-## 2. 接入内置 MCP 看板与切号工具（可选）
-
-将 [settings.json.example](./settings.json.example) 中的 `mcpServers.embermesh` 合并到 `~/.gemini/settings.json`。

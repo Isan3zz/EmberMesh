@@ -82,12 +82,10 @@ tasks:
       - go test -v -tags "{{.TS_PRUNE_TAGS}}" ./internal/... ./build/windows/patchres/...
 
   lint:
-    summary: Runs all Go, cross-OS vet, MCP UI/bridge Biome+tsc, and artifact-sync checks
+    summary: Runs Go linting and cross-OS go vet checks
     cmds:
       - task: lint:go
       - task: lint:go:cross-vet
-      - task: lint:mcp
-      - task: lint:guard
 
   lint:go:
     summary: Runs golangci-lint v2 with mandatory Tailscale pruning tags
@@ -100,34 +98,14 @@ tasks:
   lint:go:cross-vet:
     summary: Runs cross-OS go vet (CGO_ENABLED=0) covering Windows, Linux, and macOS pure-Go packages
     vars:
-      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mcpserver ./internal/mesh ./internal/quota ./build/windows/patchres"
+      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./build/windows/patchres"
     cmds:
       - CGO_ENABLED=0 GOOS=windows go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
       - CGO_ENABLED=0 GOOS=linux go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
       - CGO_ENABLED=0 GOOS=darwin go vet -tags "{{.TS_PRUNE_TAGS}}" {{.DARWIN_PURE_PKGS}}
 
-  lint:mcp:
-    summary: Runs TypeScript typecheck and Biome check on MCP App UI, bridge scripts, and plugin JSONs
-    dir: internal/mcpserver/ui
-    cmds:
-      - pnpm run typecheck
-      - pnpm run lint
-
-  lint:guard:
-    summary: Verifies MCP bridge and panel.html artifacts stay synchronized
-    cmds:
-      - go test -tags "{{.TS_PRUNE_TAGS}}" -run TestAntigravityArtifactsInSync ./internal/mcpserver
-
   lint:fix:
-    summary: Auto-formats Go sources and MCP UI/bridge files
+    summary: Auto-formats and fixes Go sources
     cmds:
       - golangci-lint fmt ./...
       - golangci-lint run --fix ./...
-      - pnpm --dir internal/mcpserver/ui run lint:fix
-
-  build:mcp:
-    summary: Rebuilds the standalone Antigravity SEP-1865 MCP App single-file HTML bundle (optional)
-    dir: internal/mcpserver/ui
-    cmds:
-      - pnpm install
-      - pnpm run build

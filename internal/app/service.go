@@ -21,7 +21,6 @@ import (
 	"embermesh/internal/cpa"
 	"embermesh/internal/gateway"
 	"embermesh/internal/keepawake"
-	"embermesh/internal/mcpserver"
 	"embermesh/internal/mesh"
 	"embermesh/internal/quota"
 )
@@ -133,7 +132,6 @@ type AppService struct {
 	outboundRecords    []quota.OutboundRecord
 	sessionSelfCount   int64
 	sessionRemoteCount int64
-	lastMCPRefresh     time.Time
 	cancel             context.CancelFunc
 }
 
@@ -252,7 +250,6 @@ func NewAppService(
 		OnOutboundStart: func(cand gateway.RouteCandidate, meta gateway.RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64) {
 			return svc.trackOutboundRequest(cand, meta, wasFailover)
 		},
-		MCPHandler: mcpserver.New(svc),
 		StatusHandler: func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
@@ -956,49 +953,25 @@ func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, 
 	if err != nil {
 		return nil, err
 	}
-	if res != nil && res.Applied && s.engine != nil {
-		normType := strings.ToLower(strings.TrimSpace(agentType))
-		switch normType {
-		case "codex":
-			hasCodex := false
-			for _, cred := range s.engine.ListCredentials() {
-				if quota.CanonicalProvider(cred.Provider) == "codex" {
-					hasCodex = true
-					break
-				}
+	if res != nil && res.Applied && s.engine != nil && strings.EqualFold(strings.TrimSpace(agentType), "codex") {
+		hasCodex := false
+		for _, cred := range s.engine.ListCredentials() {
+			if quota.CanonicalProvider(cred.Provider) == "codex" {
+				hasCodex = true
+				break
 			}
-			if !hasCodex {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				if errImport := s.engine.ImportLocalCodexAuth(ctx, ""); errImport == nil {
-					s.setAutoImportSkipped("codex", false)
-					if s.collector != nil {
-						s.collector.RefreshActiveNow(ctx)
-					}
-					s.emitMeshSnapshot()
-					res.Message += "（已自动同步导入本机 ~/.codex/auth.json 凭证）"
+		}
+		if !hasCodex {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			if errImport := s.engine.ImportLocalCodexAuth(ctx, ""); errImport == nil {
+				s.setAutoImportSkipped("codex", false)
+				if s.collector != nil {
+					s.collector.RefreshActiveNow(ctx)
 				}
-				cancel()
+				s.emitMeshSnapshot()
+				res.Message += "（已自动同步导入本机 ~/.codex/auth.json 凭证）"
 			}
-		case "agy":
-			hasGemini := false
-			for _, cred := range s.engine.ListCredentials() {
-				if quota.CanonicalProvider(cred.Provider) == "gemini" {
-					hasGemini = true
-					break
-				}
-			}
-			if !hasGemini {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				if errImport := s.engine.ImportLocalAntigravityAuth(ctx); errImport == nil {
-					s.setAutoImportSkipped("gemini", false)
-					if s.collector != nil {
-						s.collector.RefreshActiveNow(ctx)
-					}
-					s.emitMeshSnapshot()
-					res.Message += "（已自动同步本机 Antigravity 登录凭证）"
-				}
-				cancel()
-			}
+			cancel()
 		}
 	}
 	return res, nil
@@ -1069,181 +1042,6 @@ func (s *AppService) CycleThemeMode() (config.ThemeMode, error) {
 		return cur, err
 	}
 	return next, nil
-}
-
-// MCPSnapshot implements mcpserver.Controller for built-in :17890/mcp.
-func (s *AppService) MCPSnapshot(forceRefresh bool) (string, any, error) {
-	needRefresh := false
-	if s.collector != nil {
-		if forceRefresh {
-			s.mu.Lock()
-			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
-				s.lastMCPRefresh = time.Now()
-				needRefresh = true
-			}
-			s.mu.Unlock()
-		} else if s.collector.HasUnpolledCredentials() {
-			s.mu.Lock()
-			if time.Since(s.lastMCPRefresh) >= 5*time.Second {
-				s.lastMCPRefresh = time.Now()
-				needRefresh = true
-			}
-			s.mu.Unlock()
-		}
-	}
-	if needRefresh {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		s.collector.RefreshActiveNow(ctx)
-		if forceRefresh && s.node != nil {
-			s.node.RefreshPeers(ctx)
-		}
-		cancel()
-	}
-	snap := s.buildSnapshot()
-	return formatMCPSummary(snap), snap, nil
-}
-
-// MCPSwitchRoute implements mcpserver.Controller.
-func (s *AppService) MCPSwitchRoute(mode, targetNode string) (string, any, error) {
-	cfg := s.GetConfig()
-	nextMode := strings.TrimSpace(mode)
-	if nextMode == "" {
-		nextMode = string(cfg.RoutingMode)
-	}
-	nextTarget := strings.TrimSpace(targetNode)
-	if nextTarget == "" {
-		nextTarget = cfg.TargetNodeID
-	}
-	if err := s.SetRoutingPolicy(nextMode, nextTarget, true); err != nil {
-		return "", nil, err
-	}
-	snap := s.buildSnapshot()
-	return "已更新 EmberMesh 路由策略。\n\n" + formatMCPSummary(snap), snap, nil
-}
-
-// MCPSetLending implements mcpserver.Controller.
-func (s *AppService) MCPSetLending(lendingMode string, killBorrowed bool) (string, any, error) {
-	if killBorrowed {
-		killed, err := s.KillBorrowedStreams()
-		if err != nil {
-			return "", nil, err
-		}
-		snap := s.buildSnapshot()
-		return fmt.Sprintf("已掐断 %d 条在途外部借用流并锁定出借。\n\n%s", killed, formatMCPSummary(snap)), snap, nil
-	}
-	cfg := s.GetConfig()
-	mode := strings.TrimSpace(lendingMode)
-	if mode == "" {
-		mode = string(cfg.LendingMode)
-	}
-	if err := s.UpdateHostPolicy(HostPolicyInput{
-		LendingMode:          mode,
-		ReservePrimaryPct:    cfg.ReservePrimaryPct,
-		ReserveSecondaryPct:  cfg.ReserveSecondaryPct,
-		ExpiringOnlyMinutes:  cfg.ExpiringOnlyMinutes,
-		MaxConcurrentStreams: cfg.MaxConcurrentStreams,
-		KeepAwake:            cfg.KeepAwake,
-		OwnerLabel:           cfg.OwnerLabel,
-	}); err != nil {
-		return "", nil, err
-	}
-	snap := s.buildSnapshot()
-	return "已更新本机出借主权策略。\n\n" + formatMCPSummary(snap), snap, nil
-}
-
-func formatMCPSummary(snap *MeshSnapshot) string {
-	if snap == nil {
-		return "EmberMesh snapshot unavailable"
-	}
-	var b strings.Builder
-	ob := snap.Outbound
-	effIsSelf := ob.NextRoute.IsSelf
-	effIsPartner := ob.NextRoute.IsPartner
-	effName := ob.NextRoute.Hostname
-	if ob.NextRoute.OwnerLabel != "" {
-		effName = ob.NextRoute.OwnerLabel
-	}
-	if ob.InFlightCount > 0 && ob.ActiveNodeName != "" {
-		effIsSelf = ob.ActiveIsSelf
-		effIsPartner = ob.ActiveIsPartner
-		effName = ob.ActiveNodeName
-	}
-
-	sourceDesc := "本机自有额度"
-	if !effIsSelf {
-		if effIsPartner {
-			sourceDesc = fmt.Sprintf("搭子设备 (%s)", effName)
-		} else {
-			sourceDesc = fmt.Sprintf("另一台机 (%s)", effName)
-		}
-	} else if !ob.NextRoute.HasCredentials && ob.InFlightCount == 0 {
-		sourceDesc = "本机（未登录凭证）"
-	}
-
-	fmt.Fprintf(&b, "当前额度归属：%s\n", sourceDesc)
-	fmt.Fprintf(&b, "路由模式：%s | 组网状态：%s | 本次会话：本机 %d 次 / 远端 %d 次\n",
-		snap.RoutingMode, snap.MeshState, ob.SessionSelfCount, ob.SessionRemoteCount)
-
-	allNodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
-	for _, n := range allNodes {
-		tag := "本机"
-		if !n.IsSelf {
-			if n.IsPartner {
-				tag = "搭子"
-			} else {
-				tag = "远端"
-			}
-		}
-		if n.Status == nil || len(n.Status.Providers) == 0 {
-			fmt.Fprintf(&b, "- [%s] %s (%s): 无本地凭证\n", tag, n.Hostname, n.ConnectionMode)
-			continue
-		}
-		var parts []string
-		for _, p := range n.Status.Providers {
-			title := formatProviderTitle(p)
-			if len(p.Pools) > 0 {
-				var sub []string
-				for _, pool := range p.Pools {
-					poolView := quota.ProviderStatus{Provider: p.Provider, Windows: pool.Windows}
-					if rem, _, ok := quota.PrimaryWindowSummary(&poolView); ok {
-						sub = append(sub, fmt.Sprintf("%s %.0f%%", pool.Label, rem))
-					}
-				}
-				if len(sub) > 0 {
-					parts = append(parts, fmt.Sprintf("%s (%s)", title, strings.Join(sub, " / ")))
-					continue
-				}
-			}
-			if rem, _, ok := quota.PrimaryWindowSummary(&p); ok {
-				parts = append(parts, fmt.Sprintf("%s %.0f%%", title, rem))
-			}
-		}
-		fmt.Fprintf(&b, "- [%s] %s (%s, %dms): %s\n", tag, n.Hostname, n.ConnectionMode, n.LatencyMs, strings.Join(parts, ", "))
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func formatProviderTitle(p quota.ProviderStatus) string {
-	base := p.DisplayName
-	if base == "" {
-		switch p.Provider {
-		case "codex":
-			base = "Codex"
-		case "claude":
-			base = "Claude"
-		case "gemini":
-			base = "Gemini"
-		case "copilot":
-			base = "Copilot"
-		default:
-			base = p.Provider
-		}
-	}
-	plan := strings.TrimSpace(strings.ToLower(p.PlanType))
-	if plan == "" || plan == "standard" {
-		return base
-	}
-	return base + " " + strings.ToUpper(plan[:1]) + plan[1:]
 }
 
 const maxRecentOutboundRecords = 15
