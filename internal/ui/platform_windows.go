@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	vapp "github.com/vivaui/viva/app"
 )
 
 var (
@@ -290,4 +292,41 @@ func clampBox(x, y, w, h, workX, workY, workW, workH, margin int) (int, int) {
 		y = workY + margin
 	}
 	return x, y
+}
+
+// isLightTraySurface reports whether the Windows taskbar/system tray uses a light background.
+// Windows controls taskbar appearance independently via SystemUsesLightTheme (unlike app windows
+// which read AppsUseLightTheme).
+func isLightTraySurface() bool {
+	if light, ok := readWindowsPersonalizeDWORD("SystemUsesLightTheme"); ok {
+		return light
+	}
+	return vapp.SystemAppearance() == vapp.AppearanceLight
+}
+
+func readWindowsPersonalizeDWORD(valueName string) (bool, bool) {
+	subkey, err := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
+	if err != nil {
+		return false, false
+	}
+	var key syscall.Handle
+	if err := syscall.RegOpenKeyEx(syscall.HKEY_CURRENT_USER, subkey, 0, syscall.KEY_READ, &key); err != nil {
+		return false, false
+	}
+	defer func() { _ = syscall.RegCloseKey(key) }()
+
+	name, err := syscall.UTF16PtrFromString(valueName)
+	if err != nil {
+		return false, false
+	}
+	var typ uint32
+	var val uint32
+	size := uint32(unsafe.Sizeof(val))
+	if err := syscall.RegQueryValueEx(key, name, nil, &typ, (*byte)(unsafe.Pointer(&val)), &size); err != nil {
+		return false, false
+	}
+	if typ != syscall.REG_DWORD || size < 4 {
+		return false, false
+	}
+	return val != 0, true
 }
