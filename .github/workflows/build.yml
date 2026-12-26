@@ -8,8 +8,84 @@ on:
 
 env:
   TS_PRUNE_TAGS: "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"
+  GOLANGCI_LINT_VERSION: "v2.16.0"
 
 jobs:
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: internal/mcpserver/ui/pnpm-lock.yaml
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${{ env.GOLANGCI_LINT_VERSION }}
+
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l main.go internal build)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run golangci-lint (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: golangci-lint run ./...
+
+      - name: Run cross-OS go vet (CGO_ENABLED=0)
+        run: |
+          echo ">>> go vet GOOS=windows"
+          CGO_ENABLED=0 GOOS=windows go vet -tags "${{ env.TS_PRUNE_TAGS }}" ./...
+          echo ">>> go vet GOOS=linux"
+          CGO_ENABLED=0 GOOS=linux go vet -tags "${{ env.TS_PRUNE_TAGS }}" ./...
+          echo ">>> go vet GOOS=darwin (pure-Go packages)"
+          CGO_ENABLED=0 GOOS=darwin go vet -tags "${{ env.TS_PRUNE_TAGS }}" \
+            ./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway \
+            ./internal/keepawake ./internal/mcpserver ./internal/mesh ./internal/quota ./build/windows/patchres
+
+      - name: Run MCP App TypeScript check, Biome lint, and panel drift check
+        working-directory: internal/mcpserver/ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run build
+          git diff --exit-code ../panel.html ../../../integrations/antigravity/panel.html
+
+      - name: Verify MCP bridge sync, shell scripts, and example JSONs
+        run: |
+          cmp -s internal/mcpserver/mcp-bridge.mjs integrations/antigravity/mcp-bridge.mjs
+          shellcheck integrations/claude-code/statusline.sh
+          node -e '
+            const fs = require("node:fs");
+            const files = [
+              "integrations/claude-code/mcp.json.example",
+              "integrations/claude-code/settings.json.example",
+              "integrations/gemini-cli/settings.json.example",
+              "integrations/opencode-cursor-cline/opencode.json.example",
+            ];
+            for (const f of files) JSON.parse(fs.readFileSync(f, "utf8"));
+            console.log("Verified", files.length, "example JSON files");
+          '
+
   test:
     name: Go Unit & Integration Tests
     runs-on: ubuntu-latest
@@ -29,7 +105,7 @@ jobs:
 
   build:
     name: Build (${{ matrix.os }})
-    needs: test
+    needs: [lint, test]
     strategy:
       fail-fast: false
       matrix:
