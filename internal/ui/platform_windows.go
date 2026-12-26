@@ -4,6 +4,8 @@ package ui
 
 import (
 	"math"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -15,6 +17,7 @@ var (
 	modDwmapi = syscall.NewLazyDLL("dwmapi.dll")
 
 	procEnumWindows              = modUser32.NewProc("EnumWindows")
+	procIsWindow                 = modUser32.NewProc("IsWindow")
 	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
 	procGetWindowLongPtrW        = modUser32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW        = modUser32.NewProc("SetWindowLongPtrW")
@@ -64,33 +67,77 @@ type winMonitorInfo struct {
 	Flags   uint32
 }
 
-func findAppWindow(expectedTitle string) uintptr {
-	selfPID, _, _ := procGetCurrentProcessId.Call()
-	var matched uintptr
-	var fallback uintptr
+type enumWindowQuery struct {
+	selfPID       uintptr
+	expectedTitle string
+	matched       uintptr
+	fallback      uintptr
+}
 
-	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
-		var pid uint32
-		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if uintptr(pid) != selfPID {
-			return 1
-		}
-		var buf [128]uint16
-		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if n > 0 {
-			title := syscall.UTF16ToString(buf[:n])
-			if title == expectedTitle {
-				matched = hwnd
-				return 0
-			}
-			if fallback == 0 {
-				fallback = hwnd
-			}
-		}
+var (
+	// enumWindowsCB is allocated once for the process lifetime so repeated EnumWindows calls
+	// never exhaust Go's fixed 2000-slot Windows callback table.
+	enumWindowsCB   = syscall.NewCallback(enumWindowsProc)
+	enumMu          sync.Mutex
+	activeEnumQuery enumWindowQuery
+	cachedAppHWND   atomic.Uintptr
+)
+
+func enumWindowsProc(hwnd, _ uintptr) uintptr {
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if uintptr(pid) != activeEnumQuery.selfPID {
 		return 1
-	})
-	procEnumWindows.Call(cb, 0)
+	}
+	var buf [128]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n > 0 {
+		title := syscall.UTF16ToString(buf[:n])
+		if title == activeEnumQuery.expectedTitle {
+			activeEnumQuery.matched = hwnd
+			return 0
+		}
+		if activeEnumQuery.fallback == 0 {
+			activeEnumQuery.fallback = hwnd
+		}
+	}
+	return 1
+}
+
+func windowTitleEquals(hwnd uintptr, expectedTitle string) bool {
+	var buf [128]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	return syscall.UTF16ToString(buf[:n]) == expectedTitle
+}
+
+func findAppWindow(expectedTitle string) uintptr {
+	if cached := cachedAppHWND.Load(); cached != 0 {
+		if valid, _, _ := procIsWindow.Call(cached); valid != 0 {
+			if expectedTitle == "" || windowTitleEquals(cached, expectedTitle) {
+				return cached
+			}
+		}
+		cachedAppHWND.CompareAndSwap(cached, 0)
+	}
+
+	selfPID, _, _ := procGetCurrentProcessId.Call()
+
+	enumMu.Lock()
+	activeEnumQuery = enumWindowQuery{
+		selfPID:       selfPID,
+		expectedTitle: expectedTitle,
+	}
+	procEnumWindows.Call(enumWindowsCB, 0)
+	matched := activeEnumQuery.matched
+	fallback := activeEnumQuery.fallback
+	activeEnumQuery = enumWindowQuery{}
+	enumMu.Unlock()
+
 	if matched != 0 {
+		cachedAppHWND.Store(matched)
 		return matched
 	}
 	return fallback
@@ -219,8 +266,8 @@ func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, windowTitle
 		estScale = 1.0
 	}
 	probe := winPoint{
-		X: int32(math.Round(float64(curLogicalX+winW/2) * estScale)),
-		Y: int32(math.Round(float64(curLogicalY+winH/2) * estScale)),
+		X: int32(math.Round(float64(curLogicalX+16) * estScale)),
+		Y: int32(math.Round(float64(curLogicalY+16) * estScale)),
 	}
 	workX, workY, workW, workH, _, _, _, _, ok := monitorLogicalWorkArea(probe, windowTitle)
 	if !ok || workW <= 0 || workH <= 0 {

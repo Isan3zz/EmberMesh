@@ -40,7 +40,9 @@ func (c *Controller) saveNetworkConfigAsync() {
 	c.state.NetSaving = true
 	c.state.NetMsg = ""
 
+	ownerLabel := strings.TrimSpace(c.state.NetOwnerLabel)
 	netIn := emapp.NetworkConfigInput{
+		OwnerLabel:                 &ownerLabel,
 		UpstreamAIProxyURL:         strings.TrimSpace(c.state.NetUpstreamProxy),
 		EnterpriseMeshProxyURL:     strings.TrimSpace(c.state.NetMeshProxy),
 		PairingSecret:              strings.TrimSpace(c.state.NetPairingSecret),
@@ -49,22 +51,9 @@ func (c *Controller) saveNetworkConfigAsync() {
 		LocalGatewayAPIKey:         strings.TrimSpace(c.state.NetLocalAPIKey),
 		AllowCrossProtocolFallback: c.state.NetCrossProto,
 	}
-	cfg := c.svc.GetConfig()
-	hostIn := emapp.HostPolicyInput{
-		LendingMode:          string(cfg.LendingMode),
-		ReservePrimaryPct:    cfg.ReservePrimaryPct,
-		ReserveSecondaryPct:  cfg.ReserveSecondaryPct,
-		ExpiringOnlyMinutes:  cfg.ExpiringOnlyMinutes,
-		MaxConcurrentStreams: cfg.MaxConcurrentStreams,
-		KeepAwake:            cfg.KeepAwake,
-		OwnerLabel:           strings.TrimSpace(c.state.NetOwnerLabel),
-	}
 
 	go func() {
 		err := c.svc.UpdateNetworkConfig(netIn)
-		if err == nil {
-			err = c.svc.UpdateHostPolicy(hostIn)
-		}
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			c.state.NetSaving = false
@@ -182,11 +171,11 @@ func (c *Controller) renderNetworkView(pal EmberPalette) {
 						FillWidth().Mono().FontSize(11).Secure()
 				})
 
-				// 7. Local Gateway API Key
+				// 7. Local Gateway API Key (Masked Password Field)
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("本地网关鉴权密钥（可选）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetLocalAPIKey, "本地网关鉴权密钥", "留空则本机 127.0.0.1 免密接入").
-						FillWidth().Mono().FontSize(11)
+						FillWidth().Mono().FontSize(11).Secure()
 				})
 
 				// 8. Cross-Protocol Fallback Switch

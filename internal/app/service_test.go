@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"embermesh/internal/config"
@@ -115,5 +116,118 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	nextTheme, err = svc.CycleThemeMode()
 	if err != nil || nextTheme != config.ThemeModeSystem {
 		t.Fatalf("expected cycle dark -> system, got %q err=%v", nextTheme, err)
+	}
+}
+
+func TestPatchHostPolicyFieldAtomicityAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{})
+	defer func() { _ = svc.Shutdown() }()
+
+	// Out-of-range values must return errors rather than silently failing or mutating config.
+	badRes := 99.0
+	if err := svc.PatchHostPolicy(HostPolicyPatch{ReservePrimaryPct: &badRes}); err == nil {
+		t.Fatal("expected reserve_primary_pct=99 to fail")
+	}
+	badExp := 2
+	if err := svc.PatchHostPolicy(HostPolicyPatch{ExpiringOnlyMinutes: &badExp}); err == nil {
+		t.Fatal("expected expiring_only_minutes=2 to fail")
+	}
+	badMax := 5
+	if err := svc.PatchHostPolicy(HostPolicyPatch{MaxConcurrentStreams: &badMax}); err == nil {
+		t.Fatal("expected max_concurrent_streams=5 to fail")
+	}
+
+	// Disjoint concurrent patches must all be preserved on disk without losing fields.
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		v := 25.0
+		if err := svc.PatchHostPolicy(HostPolicyPatch{ReservePrimaryPct: &v}); err != nil {
+			t.Errorf("patch reserve failed: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		v := 120
+		if err := svc.PatchHostPolicy(HostPolicyPatch{ExpiringOnlyMinutes: &v}); err != nil {
+			t.Errorf("patch expiring failed: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		v := 3
+		if err := svc.PatchHostPolicy(HostPolicyPatch{MaxConcurrentStreams: &v}); err != nil {
+			t.Errorf("patch max streams failed: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		awake := true
+		mode := string(config.LendingModeSharedWithReserve)
+		if err := svc.PatchHostPolicy(HostPolicyPatch{KeepAwake: &awake, LendingMode: &mode}); err != nil {
+			t.Errorf("patch awake/mode failed: %v", err)
+		}
+	}()
+	wg.Wait()
+
+	loaded, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ReservePrimaryPct != 25 || loaded.ExpiringOnlyMinutes != 120 ||
+		loaded.MaxConcurrentStreams != 3 || !loaded.KeepAwake ||
+		loaded.LendingMode != config.LendingModeSharedWithReserve {
+		t.Fatalf("disjoint concurrent patches lost fields: %+v", loaded)
+	}
+}
+
+func TestUpdateNetworkConfigAtomicOwnerLabelPreservesHostPolicy(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{})
+	defer func() { _ = svc.Shutdown() }()
+
+	awake := true
+	mode := string(config.LendingModeSharedWithReserve)
+	res := 25.0
+	if err := svc.PatchHostPolicy(HostPolicyPatch{
+		LendingMode:       &mode,
+		KeepAwake:         &awake,
+		ReservePrimaryPct: &res,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	label := "工作室主力机"
+	if err := svc.UpdateNetworkConfig(NetworkConfigInput{
+		OwnerLabel:                 &label,
+		LocalGatewayAPIKey:         "em_local_secret_42",
+		AllowCrossProtocolFallback: true,
+	}); err != nil {
+		t.Fatalf("UpdateNetworkConfig failed: %v", err)
+	}
+
+	loaded, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.OwnerLabel != "工作室主力机" || loaded.LocalGatewayAPIKey != "em_local_secret_42" || !loaded.AllowCrossProtocolFallback {
+		t.Fatalf("expected network fields + owner label saved, got %+v", loaded)
+	}
+	if loaded.LendingMode != config.LendingModeSharedWithReserve || !loaded.KeepAwake || loaded.ReservePrimaryPct != 25 {
+		t.Fatalf("UpdateNetworkConfig unexpectedly altered host policy: %+v", loaded)
+	}
+
+	// Nil OwnerLabel preserves existing OwnerLabel for callers that omit it.
+	if err := svc.UpdateNetworkConfig(NetworkConfigInput{
+		LocalGatewayAPIKey: "em_local_secret_99",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.GetConfig().OwnerLabel; got != "工作室主力机" {
+		t.Fatalf("expected nil OwnerLabel to preserve %q, got %q", "工作室主力机", got)
 	}
 }

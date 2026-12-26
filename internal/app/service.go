@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -84,20 +85,32 @@ type HostPolicyInput struct {
 	OwnerLabel           string  `json:"owner_label"`
 }
 
+type HostPolicyPatch struct {
+	LendingMode          *string  `json:"lending_mode,omitempty"`
+	ReservePrimaryPct    *float64 `json:"reserve_primary_pct,omitempty"`
+	ReserveSecondaryPct  *float64 `json:"reserve_secondary_pct,omitempty"`
+	ExpiringOnlyMinutes  *int     `json:"expiring_only_minutes,omitempty"`
+	MaxConcurrentStreams *int     `json:"max_concurrent_streams,omitempty"`
+	KeepAwake            *bool    `json:"keep_awake,omitempty"`
+	OwnerLabel           *string  `json:"owner_label,omitempty"`
+}
+
 type NetworkConfigInput struct {
-	UpstreamAIProxyURL         string `json:"upstream_ai_proxy_url"`
-	EnterpriseMeshProxyURL     string `json:"enterprise_mesh_proxy_url"`
-	PairingSecret              string `json:"pairing_secret"`
-	TailscaleAuthKey           string `json:"tailscale_auth_key"`
-	TailscaleControlURL        string `json:"tailscale_control_url"`
-	LocalGatewayAPIKey         string `json:"local_gateway_api_key"`
-	AllowCrossProtocolFallback bool   `json:"allow_cross_protocol_fallback"`
+	OwnerLabel                 *string `json:"owner_label,omitempty"`
+	UpstreamAIProxyURL         string  `json:"upstream_ai_proxy_url"`
+	EnterpriseMeshProxyURL     string  `json:"enterprise_mesh_proxy_url"`
+	PairingSecret              string  `json:"pairing_secret"`
+	TailscaleAuthKey           string  `json:"tailscale_auth_key"`
+	TailscaleControlURL        string  `json:"tailscale_control_url"`
+	LocalGatewayAPIKey         string  `json:"local_gateway_api_key"`
+	AllowCrossProtocolFallback bool    `json:"allow_cross_protocol_fallback"`
 }
 
 // AppService orchestrates EmberMesh's mesh node, embedded CPA engine, local gateway,
 // quota collector, and native desktop UI state transitions.
 type AppService struct {
 	mu           sync.RWMutex
+	saveMu       sync.Mutex
 	cfg          config.Config
 	configDir    string
 	configPath   string
@@ -439,10 +452,92 @@ func (s *AppService) SetRoutingPolicy(mode string, targetNodeID string, confirmE
 	}
 	s.cfg.RoutingMode = rm
 	s.cfg.TargetNodeID = target
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// saveCurrentConfig serializes config.json persistence and always flushes the latest in-memory config,
+// preventing concurrent updates from overwriting newer state with stale snapshots.
+func (s *AppService) saveCurrentConfig() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.RLock()
+	cfgCopy := s.cfg
+	s.mu.RUnlock()
+	return config.Save(s.configPath, cfgCopy)
+}
+
+// PatchHostPolicy validates and applies a field-level host policy patch atomically against the latest config.
+func (s *AppService) PatchHostPolicy(patch HostPolicyPatch) error {
+	var parsedMode config.LendingMode
+	if patch.LendingMode != nil {
+		parsedMode = config.LendingMode(strings.TrimSpace(*patch.LendingMode))
+		switch parsedMode {
+		case config.LendingModeLocked, config.LendingModeSharedWithReserve, config.LendingModeExpiringOnly:
+		default:
+			return fmt.Errorf("invalid lending mode: %s", *patch.LendingMode)
+		}
+	}
+	if patch.ReservePrimaryPct != nil {
+		v := *patch.ReservePrimaryPct
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+			return fmt.Errorf("reserve_primary_pct must be between 0 and 95")
+		}
+	}
+	if patch.ReserveSecondaryPct != nil {
+		v := *patch.ReserveSecondaryPct
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+			return fmt.Errorf("reserve_secondary_pct must be between 0 and 95")
+		}
+	}
+	if patch.ExpiringOnlyMinutes != nil {
+		v := *patch.ExpiringOnlyMinutes
+		if v < 5 || v > 240 {
+			return fmt.Errorf("expiring_only_minutes must be between 5 and 240")
+		}
+	}
+	if patch.MaxConcurrentStreams != nil {
+		v := *patch.MaxConcurrentStreams
+		if v < config.MinConcurrentStreams || v > config.MaxConcurrentStreamsLimit {
+			return fmt.Errorf("max_concurrent_streams must be between %d and %d", config.MinConcurrentStreams, config.MaxConcurrentStreamsLimit)
+		}
+	}
+
+	s.mu.Lock()
+	if patch.LendingMode != nil {
+		s.cfg.LendingMode = parsedMode
+	}
+	if patch.ReservePrimaryPct != nil {
+		s.cfg.ReservePrimaryPct = *patch.ReservePrimaryPct
+	}
+	if patch.ReserveSecondaryPct != nil {
+		s.cfg.ReserveSecondaryPct = *patch.ReserveSecondaryPct
+	}
+	if patch.ExpiringOnlyMinutes != nil {
+		s.cfg.ExpiringOnlyMinutes = *patch.ExpiringOnlyMinutes
+	}
+	if patch.MaxConcurrentStreams != nil {
+		s.cfg.MaxConcurrentStreams = *patch.MaxConcurrentStreams
+	}
+	if patch.KeepAwake != nil {
+		s.cfg.KeepAwake = *patch.KeepAwake
+	}
+	if patch.OwnerLabel != nil {
+		s.cfg.OwnerLabel = strings.TrimSpace(*patch.OwnerLabel)
+	}
+	s.cfg.Normalize()
+	keepAwake := s.cfg.KeepAwake
+	s.mu.Unlock()
+
+	if patch.KeepAwake != nil && s.keepAwakeMgr != nil {
+		_ = s.keepAwakeMgr.SetEnabled(keepAwake)
+	}
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -475,13 +570,13 @@ func (s *AppService) UpdateHostPolicy(input HostPolicyInput) error {
 	s.cfg.KeepAwake = input.KeepAwake
 	s.cfg.OwnerLabel = strings.TrimSpace(input.OwnerLabel)
 	s.cfg.Normalize()
-	cfgCopy := s.cfg
+	keepAwake := s.cfg.KeepAwake
 	s.mu.Unlock()
 
 	if s.keepAwakeMgr != nil {
-		_ = s.keepAwakeMgr.SetEnabled(cfgCopy.KeepAwake)
+		_ = s.keepAwakeMgr.SetEnabled(keepAwake)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -497,10 +592,9 @@ func (s *AppService) KillBorrowedStreams() (int, error) {
 
 	s.mu.Lock()
 	s.cfg.LendingMode = config.LendingModeLocked
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return killed, err
 	}
 	s.emitMeshSnapshot()
@@ -524,7 +618,7 @@ func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
 	if blocked && s.inbound != nil {
 		s.inbound.KillStreamsByNode(id)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -546,14 +640,14 @@ func (s *AppService) GeneratePairingSecret() (string, error) {
 	if s.node != nil {
 		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return "", err
 	}
 	s.emitMeshSnapshot()
 	return secret, nil
 }
 
-// UpdateNetworkConfig hot-updates split-proxy URLs, pairing secret, Tailscale settings, and fallback flags.
+// UpdateNetworkConfig hot-updates split-proxy URLs, pairing secret, Tailscale settings, owner label, and fallback flags atomically.
 func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	upstreamProxy := strings.TrimSpace(input.UpstreamAIProxyURL)
 	meshProxy := strings.TrimSpace(input.EnterpriseMeshProxyURL)
@@ -574,6 +668,9 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	}
 
 	s.mu.Lock()
+	if input.OwnerLabel != nil {
+		s.cfg.OwnerLabel = strings.TrimSpace(*input.OwnerLabel)
+	}
 	s.cfg.UpstreamAIProxyURL = upstreamProxy
 	s.cfg.EnterpriseMeshProxyURL = meshProxy
 	s.cfg.PairingSecret = strings.TrimSpace(input.PairingSecret)
@@ -588,7 +685,7 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	if s.node != nil {
 		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -794,10 +891,9 @@ func (s *AppService) setAutoImportSkipped(canonicalProvider string, skipped bool
 	if changed {
 		s.cfg.SetAutoImportSkipped(p, skipped)
 	}
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 	if changed {
-		_ = config.Save(s.configPath, cfgCopy)
+		_ = s.saveCurrentConfig()
 	}
 }
 
@@ -942,10 +1038,9 @@ func (s *AppService) SetThemeMode(mode string) error {
 
 	s.mu.Lock()
 	s.cfg.ThemeMode = tm
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	if s.hooks != nil && s.hooks.OnThemeChanged != nil {
@@ -1502,9 +1597,8 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 func (s *AppService) recordServed(durationMs int64) {
 	s.mu.Lock()
 	s.cfg.RecordServedRequest(durationMs, time.Now())
-	cfgCopy := s.cfg
 	s.mu.Unlock()
-	_ = config.Save(s.configPath, cfgCopy)
+	_ = s.saveCurrentConfig()
 	s.emitMeshSnapshot()
 }
 
@@ -1513,9 +1607,8 @@ func (s *AppService) recordFailover(ev quota.FailoverEvent) {
 	cp := ev
 	s.lastFailover = &cp
 	s.cfg.RecordFailoverSaved(time.Now())
-	cfgCopy := s.cfg
 	s.mu.Unlock()
-	_ = config.Save(s.configPath, cfgCopy)
+	_ = s.saveCurrentConfig()
 	if s.hooks != nil && s.hooks.OnFailover != nil {
 		s.hooks.OnFailover(ev)
 	}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -115,20 +116,9 @@ func (c *Controller) togglePeerBlockAsync(node quota.PeerNode) {
 	}()
 }
 
-func (c *Controller) updateHostPolicyAsync(patch func(*emapp.HostPolicyInput)) {
-	cfg := c.state.Config
-	in := emapp.HostPolicyInput{
-		LendingMode:          string(cfg.LendingMode),
-		ReservePrimaryPct:    cfg.ReservePrimaryPct,
-		ReserveSecondaryPct:  cfg.ReserveSecondaryPct,
-		ExpiringOnlyMinutes:  cfg.ExpiringOnlyMinutes,
-		MaxConcurrentStreams: cfg.MaxConcurrentStreams,
-		KeepAwake:            cfg.KeepAwake,
-		OwnerLabel:           cfg.OwnerLabel,
-	}
-	patch(&in)
+func (c *Controller) patchHostPolicyAsync(patch emapp.HostPolicyPatch) {
 	go func() {
-		err := c.svc.UpdateHostPolicy(in)
+		err := c.svc.PatchHostPolicy(patch)
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			if err != nil {
@@ -139,6 +129,13 @@ func (c *Controller) updateHostPolicyAsync(patch func(*emapp.HostPolicyInput)) {
 			c.wake.Invalidate()
 		})
 	}()
+}
+
+func (c *Controller) stopPolicyTunerTimer() {
+	if c.policyTimerStop != nil {
+		c.policyTimerStop()
+		c.policyTimerStop = nil
+	}
 }
 
 func (c *Controller) killBorrowedAsync() {
@@ -264,9 +261,7 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 				}
 				if ToolbarIconBtn(pal, IconCoffee, 13, awakeTip, false, cfg.KeepAwake).Clicked() {
 					next := !cfg.KeepAwake
-					c.updateHostPolicyAsync(func(in *emapp.HostPolicyInput) {
-						in.KeepAwake = next
-					})
+					c.patchHostPolicyAsync(emapp.HostPolicyPatch{KeepAwake: &next})
 				}
 
 				if ToolbarIconBtn(pal, ThemeIcon(cfg.ThemeMode), 13, ThemeTooltip(cfg.ThemeMode), false, false).Clicked() {
@@ -337,9 +332,9 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 					Hit(ui.ID(), "展开请求流水").Hover(ui.Look{}.Background(pal.SurfaceHover))
 				logToggle.Children(func() {
 					ui.Text(fmt.Sprintf("流水 %d", len(records))).FontSize(11).Color(pal.TextSecondary)
-					chev := IconChevronDown
+					chev := IconChevronRight
 					if c.state.ShowRecentLog {
-						chev = IconChevronRight
+						chev = IconChevronDown
 					}
 					ui.Icon(chev).Size(11, 11).Color(pal.TextMuted)
 				})
@@ -600,9 +595,9 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 				ui.Text(fmt.Sprintf("留底 %d%% · 并发 %d", reservePct, maxStreams)).
 					FontSize(11).Mono().Color(pal.TextMuted).
 					StateFrom(tunerBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
-				chev := IconChevronDown
+				chev := IconChevronRight
 				if c.state.ShowPolicyTuner {
-					chev = IconChevronRight
+					chev = IconChevronDown
 				}
 				ui.Icon(chev).Size(11.5, 11.5).Color(pal.TextMuted)
 			})
@@ -610,6 +605,8 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 				c.state.ShowPolicyTuner = !c.state.ShowPolicyTuner
 				if c.state.ShowPolicyTuner {
 					c.state.syncPolicyInputsFromConfig(cfg)
+				} else {
+					c.flushPolicyTunerOnCollapse()
 				}
 			}
 		})
@@ -620,12 +617,11 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 			{ID: "shared_with_reserve", Label: fmt.Sprintf("常规 · 留%d%%", reservePct), HasDot: true, DotColor: pal.EmeraldBar},
 			{ID: "expiring_only", Label: "仅临期", HasDot: true, DotColor: pal.AmberBar},
 		}); ok {
-			c.updateHostPolicyAsync(func(in *emapp.HostPolicyInput) {
-				in.LendingMode = nextLend
-			})
+			mode := nextLend
+			c.patchHostPolicyAsync(emapp.HostPolicyPatch{LendingMode: &mode})
 		}
 
-		// Optional inline Policy Tuner (3 numeric fields + Apply on change)
+		// Optional inline Policy Tuner (3 numeric fields + debounced validation & commit)
 		if c.state.ShowPolicyTuner {
 			prevRes := c.state.ReservePrimaryInput
 			prevExp := c.state.ExpiringMinInput
@@ -648,8 +644,26 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 					})
 				})
 
-			if c.state.ReservePrimaryInput != prevRes || c.state.ExpiringMinInput != prevExp || c.state.MaxStreamsInput != prevMax {
-				c.applyInlinePolicyTuner()
+			resChanged := c.state.ReservePrimaryInput != prevRes
+			expChanged := c.state.ExpiringMinInput != prevExp
+			maxChanged := c.state.MaxStreamsInput != prevMax
+			if resChanged || expChanged || maxChanged {
+				if resChanged {
+					c.state.PolicyDirtyReserve = true
+				}
+				if expChanged {
+					c.state.PolicyDirtyExpiring = true
+				}
+				if maxChanged {
+					c.state.PolicyDirtyMax = true
+				}
+				c.schedulePolicyTunerCommit()
+			}
+
+			if c.state.PolicyTunerError != "" {
+				ui.Row().FillWidth().PadX(4).Children(func() {
+					ui.Text(c.state.PolicyTunerError).FontSize(10).Color(pal.RoseText)
+				})
 			}
 		}
 
@@ -677,22 +691,71 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 	})
 }
 
-func (c *Controller) applyInlinePolicyTuner() {
+func (c *Controller) validatePolicyTunerInputs() (emapp.HostPolicyPatch, bool, string) {
 	resPct, err1 := strconv.ParseFloat(strings.TrimSpace(c.state.ReservePrimaryInput), 64)
+	if err1 != nil || math.IsNaN(resPct) || math.IsInf(resPct, 0) || resPct < 0 || resPct > 95 {
+		return emapp.HostPolicyPatch{}, false, "5h 保留比例需为 0–95"
+	}
 	expMin, err2 := strconv.Atoi(strings.TrimSpace(c.state.ExpiringMinInput))
+	if err2 != nil || expMin < 5 || expMin > 240 {
+		return emapp.HostPolicyPatch{}, false, "临期阈值需为 5–240 分钟"
+	}
 	maxStr, err3 := strconv.Atoi(strings.TrimSpace(c.state.MaxStreamsInput))
-	if err1 != nil && err2 != nil && err3 != nil {
+	if err3 != nil || maxStr < config.MinConcurrentStreams || maxStr > config.MaxConcurrentStreamsLimit {
+		return emapp.HostPolicyPatch{}, false, fmt.Sprintf("并发上限需为 %d–%d", config.MinConcurrentStreams, config.MaxConcurrentStreamsLimit)
+	}
+
+	var patch emapp.HostPolicyPatch
+	hasDirty := false
+	if c.state.PolicyDirtyReserve {
+		v := resPct
+		patch.ReservePrimaryPct = &v
+		hasDirty = true
+	}
+	if c.state.PolicyDirtyExpiring {
+		v := expMin
+		patch.ExpiringOnlyMinutes = &v
+		hasDirty = true
+	}
+	if c.state.PolicyDirtyMax {
+		v := maxStr
+		patch.MaxConcurrentStreams = &v
+		hasDirty = true
+	}
+	return patch, hasDirty, ""
+}
+
+func (c *Controller) schedulePolicyTunerCommit() {
+	c.stopPolicyTunerTimer()
+	_, hasDirty, errMsg := c.validatePolicyTunerInputs()
+	c.state.PolicyTunerError = errMsg
+	if errMsg != "" || !hasDirty {
 		return
 	}
-	c.updateHostPolicyAsync(func(in *emapp.HostPolicyInput) {
-		if err1 == nil && resPct >= 0 && resPct <= 95 {
-			in.ReservePrimaryPct = resPct
+	c.policyTimerStop = c.postAfter(300*time.Millisecond, func() {
+		c.policyTimerStop = nil
+		patch, dirty, msg := c.validatePolicyTunerInputs()
+		c.state.PolicyTunerError = msg
+		if msg == "" && dirty {
+			c.state.PolicyDirtyReserve = false
+			c.state.PolicyDirtyExpiring = false
+			c.state.PolicyDirtyMax = false
+			c.patchHostPolicyAsync(patch)
 		}
-		if err2 == nil && expMin >= 5 && expMin <= 240 {
-			in.ExpiringOnlyMinutes = expMin
-		}
-		if err3 == nil && maxStr >= 1 && maxStr <= 3 {
-			in.MaxConcurrentStreams = maxStr
-		}
+		c.wake.Invalidate()
 	})
+}
+
+func (c *Controller) flushPolicyTunerOnCollapse() {
+	c.stopPolicyTunerTimer()
+	patch, dirty, errMsg := c.validatePolicyTunerInputs()
+	c.state.PolicyDirtyReserve = false
+	c.state.PolicyDirtyExpiring = false
+	c.state.PolicyDirtyMax = false
+	c.state.PolicyTunerError = ""
+	if errMsg == "" && dirty {
+		c.patchHostPolicyAsync(patch)
+	} else {
+		c.state.syncPolicyInputsFromConfig(c.state.Config)
+	}
 }

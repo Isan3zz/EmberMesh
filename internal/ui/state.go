@@ -49,6 +49,10 @@ type UIState struct {
 	ReservePrimaryInput string
 	ExpiringMinInput    string
 	MaxStreamsInput     string
+	PolicyDirtyReserve  bool
+	PolicyDirtyExpiring bool
+	PolicyDirtyMax      bool
+	PolicyTunerError    string
 	PolicyInputsSynced  bool
 
 	// Accounts drawer state
@@ -103,6 +107,10 @@ func (st *UIState) syncPolicyInputsFromConfig(cfg config.Config) {
 	st.ReservePrimaryInput = formatFloatTrim(cfg.ReservePrimaryPct)
 	st.ExpiringMinInput = formatInt(cfg.ExpiringOnlyMinutes)
 	st.MaxStreamsInput = formatInt(cfg.MaxConcurrentStreams)
+	st.PolicyDirtyReserve = false
+	st.PolicyDirtyExpiring = false
+	st.PolicyDirtyMax = false
+	st.PolicyTunerError = ""
 	st.PolicyInputsSynced = true
 }
 

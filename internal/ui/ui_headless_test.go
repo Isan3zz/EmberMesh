@@ -332,10 +332,55 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 		t.Fatal("expected inline lending policy numeric fields")
 	}
 
-	// Click emergency disconnect on borrowed stream -> locks lending mode
+	// Entering an out-of-range concurrency value ("5", valid 1..3) must show an inline hint
+	// and must not silently overwrite config.
+	clickHitByLabel(t, driver, "并发上限")
+	if err := driver.Key(gfx.KeyBackspace, 0); err != nil {
+		t.Fatalf("backspace failed: %v", err)
+	}
+	if err := driver.Type("5"); err != nil {
+		t.Fatalf("type '5' failed: %v", err)
+	}
+	_ = driver.Pump()
+	if !screenContainsText(driver, "并发上限需为 1–3") {
+		t.Fatalf("expected inline validation hint for out-of-range concurrency; error=%q", ctrl.state.PolicyTunerError)
+	}
+	if svc.GetConfig().MaxConcurrentStreams != 2 {
+		t.Fatalf("out-of-range input should not mutate config, got %d", svc.GetConfig().MaxConcurrentStreams)
+	}
+
+	// Correct concurrency to "3" while concurrently toggling KeepAwake via AppService;
+	// after debounce completes, both fields must be preserved without rollback.
+	awake := true
+	if err := svc.PatchHostPolicy(emapp.HostPolicyPatch{KeepAwake: &awake}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyBackspace, 0); err != nil {
+		t.Fatalf("backspace failed: %v", err)
+	}
+	if err := driver.Type("3"); err != nil {
+		t.Fatalf("type '3' failed: %v", err)
+	}
+	_ = driver.Pump()
+	if ctrl.state.PolicyTunerError != "" {
+		t.Fatalf("expected validation error to clear, got %q", ctrl.state.PolicyTunerError)
+	}
+	waitCondition(t, driver, func() bool {
+		cfg := svc.GetConfig()
+		return cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake
+	}, "debounced policy tuner commit preserving concurrent KeepAwake")
+
+	// Re-attach synthetic active borrowed stream (since PatchHostPolicy emitted a live snapshot with 0 streams)
+	// and click emergency disconnect -> locks lending mode while preserving tuner changes.
+	snapWithBorrow := *ctrl.state.Snapshot
+	snapWithBorrow.ActiveStreams = []quota.ActiveStreamInfo{
+		{StreamID: "s1", CallerName: "Work-Laptop", Provider: "codex"},
+	}
+	ctrl.applySnapshotOnUI(&snapWithBorrow)
 	clickHitByLabel(t, driver, "断开")
 	waitCondition(t, driver, func() bool {
-		return svc.GetConfig().LendingMode == config.LendingModeLocked
+		cfg := svc.GetConfig()
+		return cfg.LendingMode == config.LendingModeLocked && cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake
 	}, "KillBorrowedStreams locking lending mode")
 }
 
@@ -360,19 +405,45 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 		return strings.HasPrefix(ctrl.state.NetPairingSecret, "em_pair_")
 	}, "generated pairing secret")
 
-	// Scroll down inside NetworkView to reveal the bottom cross-protocol fallback switch
+	// Scroll down inside NetworkView to reveal the masked local gateway API key & cross-protocol switch
 	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 300, DeltaY: 320, Precise: true}); err != nil {
 		t.Fatalf("Scroll NetworkView failed: %v", err)
 	}
+	const localSecret = "em_local_secret_masked_9876"
+	clickHitByLabel(t, driver, "本地网关鉴权密钥")
+	if err := driver.Type(localSecret); err != nil {
+		t.Fatalf("Type LocalGatewayAPIKey failed: %v", err)
+	}
+	_ = driver.Pump()
+	if screenContainsText(driver, localSecret) {
+		t.Fatal("LocalGatewayAPIKey must be masked with .Secure() and never rendered in plaintext")
+	}
+
+	// Simulate a concurrent tray/MCP host policy change right before saving network settings;
+	// atomic UpdateNetworkConfig must NOT clobber LendingMode or KeepAwake.
+	awake := true
+	mode := string(config.LendingModeSharedWithReserve)
+	if err := svc.PatchHostPolicy(emapp.HostPolicyPatch{
+		LendingMode: &mode,
+		KeepAwake:   &awake,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	clickHitByLabel(t, driver, "允许跨协议兜底")
 	clickHitByLabel(t, driver, "保存更改")
 	waitCondition(t, driver, func() bool {
 		return !ctrl.state.NetSaving && ctrl.state.NetMsg != ""
 	}, "saveNetworkConfigAsync completed")
 	saved := svc.GetConfig()
-	if saved.OwnerLabel != "家里主力机" || !strings.HasPrefix(saved.PairingSecret, "em_pair_") || !saved.AllowCrossProtocolFallback {
-		t.Fatalf("unexpected saved config: OwnerLabel=%q (ui=%q) PairingSecret=%q CrossProto=%v (ui=%v) NetMsg=%q",
-			saved.OwnerLabel, ctrl.state.NetOwnerLabel, saved.PairingSecret, saved.AllowCrossProtocolFallback, ctrl.state.NetCrossProto, ctrl.state.NetMsg)
+	if saved.OwnerLabel != "家里主力机" || !strings.HasPrefix(saved.PairingSecret, "em_pair_") ||
+		saved.LocalGatewayAPIKey != localSecret || !saved.AllowCrossProtocolFallback {
+		t.Fatalf("unexpected saved config: OwnerLabel=%q (ui=%q) PairingSecret=%q LocalKey=%q CrossProto=%v (ui=%v) NetMsg=%q",
+			saved.OwnerLabel, ctrl.state.NetOwnerLabel, saved.PairingSecret, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.state.NetCrossProto, ctrl.state.NetMsg)
+	}
+	if saved.LendingMode != config.LendingModeSharedWithReserve || !saved.KeepAwake {
+		t.Fatalf("saving network settings clobbered concurrent host policy: mode=%q keepAwake=%v",
+			saved.LendingMode, saved.KeepAwake)
 	}
 }
 

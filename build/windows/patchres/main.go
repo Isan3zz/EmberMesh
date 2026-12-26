@@ -11,25 +11,17 @@ import (
 	"github.com/vivaui/viva/tools/winres"
 )
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: go run ./build/windows/patchres <path/to/embermesh.exe> [path/to/icon.ico]")
-		os.Exit(2)
-	}
-	exePath := os.Args[1]
-	icoPath := filepath.Join("build", "windows", "icon.ico")
-	if len(os.Args) >= 3 {
-		icoPath = os.Args[2]
-	}
-
+func patchExe(exePath, icoPath string) error {
 	exeBytes, err := os.ReadFile(exePath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "patchres: read exe: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("read exe %q: %w", exePath, err)
 	}
-	var icoBytes []byte
-	if data, err := os.ReadFile(icoPath); err == nil {
-		icoBytes = data
+	icoBytes, err := os.ReadFile(icoPath)
+	if err != nil {
+		return fmt.Errorf("read icon %q: %w", icoPath, err)
+	}
+	if len(icoBytes) == 0 {
+		return fmt.Errorf("icon %q is empty", icoPath)
 	}
 
 	patched, err := winres.Patch(exeBytes, icoBytes, winres.Info{
@@ -42,13 +34,29 @@ func main() {
 	})
 	if err != nil {
 		if errors.Is(err, winres.ErrHasResources) {
-			return
+			return nil
 		}
-		fmt.Fprintf(os.Stderr, "patchres: patch failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("patch failed: %w", err)
 	}
 	if err := os.WriteFile(exePath, patched, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "patchres: write exe: %v\n", err)
+		return fmt.Errorf("write exe %q: %w", exePath, err)
+	}
+	return nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: go run ./build/windows/patchres <path/to/embermesh.exe> [path/to/icon.ico]")
+		os.Exit(2)
+	}
+	exePath := os.Args[1]
+	icoPath := filepath.Join("build", "windows", "icon.ico")
+	if len(os.Args) >= 3 {
+		icoPath = os.Args[2]
+	}
+
+	if err := patchExe(exePath, icoPath); err != nil {
+		fmt.Fprintf(os.Stderr, "patchres: %v\n", err)
 		os.Exit(1)
 	}
 }

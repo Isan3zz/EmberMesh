@@ -50,6 +50,7 @@ type Controller struct {
 	lastAutoHideAt    time.Time
 	stopThemeWatch    func()
 	failoverTimerStop func()
+	policyTimerStop   func()
 
 	// Cross-platform pointer drag state
 	dragPending     bool
@@ -205,6 +206,8 @@ func (c *Controller) Run(ctx context.Context) error {
 			Height:                FullWindowHeight,
 			WindowMode:            vapp.WindowFrameless,
 			D3D11LowMemoryUploads: true,
+			// ClearColor is read once at window creation by Viva v0.7.1 (no dynamic SetClearColor API);
+			// renderRoot and renderMiniHUD always fill 100% of the canvas with pal.BgCanvas on every paint.
 			ClearColor: vapp.Color{
 				Red:   float64(c.palette.BgCanvas.Red),
 				Green: float64(c.palette.BgCanvas.Green),
@@ -236,6 +239,7 @@ func (c *Controller) Run(ctx context.Context) error {
 			},
 			OnClosed: func() {
 				c.stopAccountsOAuthPoll()
+				c.stopPolicyTunerTimer()
 				if c.stopThemeWatch != nil {
 					c.stopThemeWatch()
 					c.stopThemeWatch = nil
@@ -445,6 +449,11 @@ func (c *Controller) hidePanel(fromAutoDeactivate bool) {
 }
 
 func (c *Controller) applyWindowMiniMode(mini bool) {
+	// Sync MiniMode before resizing so the synchronous WM_SIZE/OnResize repaint draws
+	// the full-bleed pal.BgCanvas target layout in the first resized swap-chain frame.
+	if c.state.Snapshot != nil {
+		c.state.Snapshot.MiniMode = mini
+	}
 	if c.window == nil {
 		c.wake.Invalidate()
 		return
@@ -519,6 +528,7 @@ func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
 // Quit gracefully shuts down the embedded gateway/CPA/tsnet services and exits the Viva loop.
 func (c *Controller) Quit() {
 	c.stopAccountsOAuthPoll()
+	c.stopPolicyTunerTimer()
 	if c.tray != nil {
 		c.tray.Remove()
 	}
