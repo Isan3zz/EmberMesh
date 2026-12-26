@@ -20,8 +20,10 @@ const (
 
 // PendingConfirmState holds the target external node awaiting corporate confidentiality approval (PRD U-03).
 type PendingConfirmState struct {
-	Mode string
-	Node quota.PeerNode
+	Provider      string // empty = global route; non-empty = single-provider route override
+	ClearOverride bool   // true = unify all providers onto this remote node
+	Mode          string
+	Node          quota.PeerNode
 }
 
 // UIState holds all window-thread UI state. It is mutated strictly on the Viva event-loop thread.
@@ -29,12 +31,13 @@ type UIState struct {
 	Snapshot *app.MeshSnapshot
 	Config   config.Config
 
-	Drawer          DrawerKind
-	Refreshing      bool
-	CopiedGW        bool
-	CopiedLogin     bool
-	ShowPolicyTuner bool
-	ShowRecentLog   bool
+	Drawer           DrawerKind
+	SelectedProvider string // "" = all providers; otherwise canonical key ("claude" | "codex" | "gemini" | "copilot")
+	Refreshing       bool
+	CopiedGW         bool
+	CopiedLogin      bool
+	ShowPolicyTuner  bool
+	ShowRecentLog    bool
 
 	FailoverToast *quota.FailoverEvent
 	ErrorToast    string

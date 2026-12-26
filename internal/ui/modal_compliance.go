@@ -27,7 +27,11 @@ func (c *Controller) renderComplianceModal(pal EmberPalette) {
 			Children(func() {
 				ui.Text("切换至远端节点确认").FontSize(13).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
 
-				ui.Wrap("即将把本机推理请求经端到端加密隧道转发至 " + pending.Node.Hostname + roleDesc + "。").
+				targetDesc := "本机推理请求"
+				if pending.Provider != "" {
+					targetDesc = "本机 " + providerTabLabel(pending.Provider) + " 推理请求"
+				}
+				ui.Wrap("即将把" + targetDesc + "经端到端加密隧道转发至 " + pending.Node.Hostname + roleDesc + "。").
 					FontSize(11).LineHeight(17).Color(pal.TextSecondary)
 
 				ui.Column().FillWidth().Gap(5).PadLeft(4).Children(func() {
@@ -48,10 +52,17 @@ func (c *Controller) renderComplianceModal(pal EmberPalette) {
 					}
 					confirmBtn := SmallActionBtn(pal, "确认切换", true, false, false)
 					if confirmBtn.Clicked() {
+						prov := pending.Provider
+						unify := pending.ClearOverride
 						mode := pending.Mode
 						targetID := pending.Node.NodeID
+						node := pending.Node
 						c.state.PendingConfirm = nil
-						c.switchNodeAsync(mode, targetID, true, pending.Node)
+						if prov != "" {
+							c.switchProviderNodeAsync(prov, mode, targetID, true, node)
+						} else {
+							c.switchNodeAsync(mode, targetID, true, node, unify)
+						}
 					}
 				})
 			})

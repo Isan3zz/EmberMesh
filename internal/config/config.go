@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,13 @@ const (
 	RoutingModeFailover  RoutingMode = "failover"
 	RoutingModeSmartBurn RoutingMode = "smart_burn"
 )
+
+// ProviderRoutePolicy defines an optional per-provider routing override
+// (e.g. gemini/antigravity -> self, codex -> peer A, claude -> peer B).
+type ProviderRoutePolicy struct {
+	RoutingMode  RoutingMode `json:"routing_mode"`
+	TargetNodeID string      `json:"target_node_id,omitempty"`
+}
 
 type LendingMode string
 
@@ -54,28 +62,29 @@ type LocalContributionStats struct {
 }
 
 type Config struct {
-	LocalGatewayPort           int                    `json:"local_gateway_port"`
-	LocalGatewayAPIKey         string                 `json:"local_gateway_api_key,omitempty"`
-	ThemeMode                  ThemeMode              `json:"theme_mode,omitempty"`
-	OwnerLabel                 string                 `json:"owner_label,omitempty"`
-	RoutingMode                RoutingMode            `json:"routing_mode"`
-	TargetNodeID               string                 `json:"target_node_id,omitempty"`
-	AllowCrossProtocolFallback bool                   `json:"allow_cross_protocol_fallback"`
-	LendingMode                LendingMode            `json:"lending_mode"`
-	ReservePrimaryPct          float64                `json:"reserve_primary_pct"`
-	ReserveSecondaryPct        float64                `json:"reserve_secondary_pct"`
-	ExpiringOnlyMinutes        int                    `json:"expiring_only_minutes"`
-	MaxConcurrentStreams       int                    `json:"max_concurrent_streams"`
-	KeepAwake                  bool                   `json:"keep_awake"`
-	UpstreamAIProxyURL         string                 `json:"upstream_ai_proxy_url,omitempty"`
-	EnterpriseMeshProxyURL     string                 `json:"enterprise_mesh_proxy_url,omitempty"`
-	PairingSecret              string                 `json:"pairing_secret,omitempty"`
-	TailscaleAuthKey           string                 `json:"tailscale_auth_key,omitempty"`
-	TailscaleControlURL        string                 `json:"tailscale_control_url,omitempty"`
-	BlockedNodeIDs             []string               `json:"blocked_node_ids,omitempty"`
-	ApprovedExternalNodeIDs    []string               `json:"approved_external_node_ids,omitempty"`
-	SkippedAutoImportProviders []string               `json:"skipped_auto_import_providers,omitempty"`
-	LocalStats                 LocalContributionStats `json:"local_stats"`
+	LocalGatewayPort           int                            `json:"local_gateway_port"`
+	LocalGatewayAPIKey         string                         `json:"local_gateway_api_key,omitempty"`
+	ThemeMode                  ThemeMode                      `json:"theme_mode,omitempty"`
+	OwnerLabel                 string                         `json:"owner_label,omitempty"`
+	RoutingMode                RoutingMode                    `json:"routing_mode"`
+	TargetNodeID               string                         `json:"target_node_id,omitempty"`
+	ProviderRoutes             map[string]ProviderRoutePolicy `json:"provider_routes,omitempty"`
+	AllowCrossProtocolFallback bool                           `json:"allow_cross_protocol_fallback"`
+	LendingMode                LendingMode                    `json:"lending_mode"`
+	ReservePrimaryPct          float64                        `json:"reserve_primary_pct"`
+	ReserveSecondaryPct        float64                        `json:"reserve_secondary_pct"`
+	ExpiringOnlyMinutes        int                            `json:"expiring_only_minutes"`
+	MaxConcurrentStreams       int                            `json:"max_concurrent_streams"`
+	KeepAwake                  bool                           `json:"keep_awake"`
+	UpstreamAIProxyURL         string                         `json:"upstream_ai_proxy_url,omitempty"`
+	EnterpriseMeshProxyURL     string                         `json:"enterprise_mesh_proxy_url,omitempty"`
+	PairingSecret              string                         `json:"pairing_secret,omitempty"`
+	TailscaleAuthKey           string                         `json:"tailscale_auth_key,omitempty"`
+	TailscaleControlURL        string                         `json:"tailscale_control_url,omitempty"`
+	BlockedNodeIDs             []string                       `json:"blocked_node_ids,omitempty"`
+	ApprovedExternalNodeIDs    []string                       `json:"approved_external_node_ids,omitempty"`
+	SkippedAutoImportProviders []string                       `json:"skipped_auto_import_providers,omitempty"`
+	LocalStats                 LocalContributionStats         `json:"local_stats"`
 }
 
 func Default() Config {
@@ -147,6 +156,129 @@ func (c *Config) Normalize() {
 	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)
 	c.ApprovedExternalNodeIDs = dedupeTrimStrings(c.ApprovedExternalNodeIDs)
 	c.SkippedAutoImportProviders = dedupeLowerStrings(c.SkippedAutoImportProviders)
+	if len(c.ProviderRoutes) > 0 {
+		keys := make([]string, 0, len(c.ProviderRoutes))
+		for k := range c.ProviderRoutes {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		cleaned := make(map[string]ProviderRoutePolicy, len(c.ProviderRoutes))
+		for _, k := range keys {
+			nk := NormalizeProviderKey(k)
+			if nk == "" {
+				continue
+			}
+			pol := c.ProviderRoutes[k]
+			switch pol.RoutingMode {
+			case RoutingModeManual, RoutingModeFailover, RoutingModeSmartBurn:
+			default:
+				pol.RoutingMode = c.RoutingMode
+			}
+			pol.TargetNodeID = strings.TrimSpace(pol.TargetNodeID)
+			cleaned[nk] = pol
+		}
+		if len(cleaned) == 0 {
+			c.ProviderRoutes = nil
+		} else {
+			c.ProviderRoutes = cleaned
+		}
+	} else {
+		c.ProviderRoutes = nil
+	}
+}
+
+// NormalizeProviderKey canonicalizes provider aliases for per-provider routing maps.
+func NormalizeProviderKey(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "codex", "openai":
+		return "codex"
+	case "claude", "anthropic":
+		return "claude"
+	case "antigravity", "gemini", "gemini-cli":
+		return "gemini"
+	case "copilot", "github-copilot":
+		return "copilot"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// Clone returns a deep copy of Config safe for concurrent readers without sharing maps or slices.
+func (c Config) Clone() Config {
+	cp := c
+	if c.ProviderRoutes != nil {
+		cp.ProviderRoutes = maps.Clone(c.ProviderRoutes)
+	}
+	if c.BlockedNodeIDs != nil {
+		cp.BlockedNodeIDs = slices.Clone(c.BlockedNodeIDs)
+	}
+	if c.ApprovedExternalNodeIDs != nil {
+		cp.ApprovedExternalNodeIDs = slices.Clone(c.ApprovedExternalNodeIDs)
+	}
+	if c.SkippedAutoImportProviders != nil {
+		cp.SkippedAutoImportProviders = slices.Clone(c.SkippedAutoImportProviders)
+	}
+	return cp
+}
+
+// EffectiveRoutingForProvider resolves the routing mode and target node for a specific provider,
+// falling back to global RoutingMode and TargetNodeID when no per-provider override exists.
+func (c Config) EffectiveRoutingForProvider(provider string) (mode RoutingMode, targetNodeID string, hasOverride bool) {
+	nk := NormalizeProviderKey(provider)
+	if nk != "" && len(c.ProviderRoutes) > 0 {
+		if pol, ok := c.ProviderRoutes[nk]; ok {
+			mode = pol.RoutingMode
+			switch mode {
+			case RoutingModeManual, RoutingModeFailover, RoutingModeSmartBurn:
+			default:
+				mode = c.RoutingMode
+			}
+			return mode, strings.TrimSpace(pol.TargetNodeID), true
+		}
+	}
+	return c.RoutingMode, strings.TrimSpace(c.TargetNodeID), false
+}
+
+// SetProviderRoute creates or updates a per-provider routing override.
+func (c *Config) SetProviderRoute(provider string, mode RoutingMode, targetNodeID string) {
+	nk := NormalizeProviderKey(provider)
+	if nk == "" {
+		return
+	}
+	switch mode {
+	case RoutingModeManual, RoutingModeFailover, RoutingModeSmartBurn:
+	default:
+		mode = c.RoutingMode
+		if mode == "" {
+			mode = RoutingModeManual
+		}
+	}
+	if c.ProviderRoutes == nil {
+		c.ProviderRoutes = make(map[string]ProviderRoutePolicy)
+	}
+	c.ProviderRoutes[nk] = ProviderRoutePolicy{
+		RoutingMode:  mode,
+		TargetNodeID: strings.TrimSpace(targetNodeID),
+	}
+}
+
+// ClearProviderRoute removes the per-provider routing override for a single provider.
+func (c *Config) ClearProviderRoute(provider string) {
+	nk := NormalizeProviderKey(provider)
+	if nk == "" || len(c.ProviderRoutes) == 0 {
+		return
+	}
+	delete(c.ProviderRoutes, nk)
+	if len(c.ProviderRoutes) == 0 {
+		c.ProviderRoutes = nil
+	}
+}
+
+// ClearAllProviderRoutes resets all per-provider routing overrides back to global routing.
+func (c *Config) ClearAllProviderRoutes() {
+	c.ProviderRoutes = nil
 }
 
 func (c *Config) IsNodeBlocked(nodeID string) bool {

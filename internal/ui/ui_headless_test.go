@@ -569,3 +569,193 @@ func TestHeadlessAccountsOAuthFlowsAndMultiPoolMiniHUD(t *testing.T) {
 		t.Fatal("expected 292x72 Mini HUD to display attribution title, 75% remaining, and 4/9 session ratio")
 	}
 }
+
+func TestHeadlessPerProviderSplitRoutingPlanAAndB(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+	now := time.Now().Unix()
+
+	makeSplitSnap := func(cfg config.Config) *emapp.MeshSnapshot {
+		return &emapp.MeshSnapshot{
+			GatewayAddr:    "127.0.0.1:17890",
+			GatewayRunning: true,
+			MeshState:      "Running",
+			ThemeMode:      string(cfg.ThemeMode),
+			RoutingMode:    string(cfg.RoutingMode),
+			TargetNodeID:   cfg.TargetNodeID,
+			ProviderRoutes: cfg.ProviderRoutes,
+			WindowPinned:   true,
+			Self: quota.PeerNode{
+				NodeID:         "em-local",
+				Hostname:       "Office-PC",
+				IsSelf:         true,
+				Online:         true,
+				ConnectionMode: "local",
+				Status: &quota.NodeStatus{
+					NodeID:   "em-local",
+					Hostname: "Office-PC",
+					Providers: []quota.ProviderStatus{
+						{
+							Provider:           "gemini",
+							DisplayName:        "Google Antigravity",
+							PlanType:           "pro",
+							AvailableForCaller: true,
+							Windows:            []quota.QuotaWindow{{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 92, ResetAtUnix: now + 3600}},
+						},
+					},
+				},
+			},
+			Peers: []quota.PeerNode{
+				{
+					NodeID:         "em-peer-codex",
+					Hostname:       "Codex-Box",
+					Online:         true,
+					ConnectionMode: "p2p",
+					LatencyMs:      11,
+					Status: &quota.NodeStatus{
+						NodeID:   "em-peer-codex",
+						Hostname: "Codex-Box",
+						Providers: []quota.ProviderStatus{
+							{
+								Provider:           "codex",
+								PlanType:           "pro",
+								AvailableForCaller: true,
+								Windows:            []quota.QuotaWindow{{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 88, ResetAtUnix: now + 2400}},
+							},
+						},
+					},
+				},
+				{
+					NodeID:         "em-peer-claude",
+					Hostname:       "Claude-Box",
+					IsPartner:      true,
+					Online:         true,
+					ConnectionMode: "p2p",
+					LatencyMs:      19,
+					Status: &quota.NodeStatus{
+						NodeID:   "em-peer-claude",
+						Hostname: "Claude-Box",
+						Providers: []quota.ProviderStatus{
+							{
+								Provider:           "claude",
+								PlanType:           "max",
+								AvailableForCaller: true,
+								Windows:            []quota.QuotaWindow{{ID: "window_5h", Label: "5h", State: quota.WindowStateActive, RemainingPct: 91, ResetAtUnix: now + 5400}},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
+	_ = driver.Pump()
+
+	// Verify Plan A scope pills render cleanly within window bounds.
+	for _, pillLabel := range []string{"筛选渠道 全部", "筛选渠道 Claude", "筛选渠道 Codex", "筛选渠道 Antigravity"} {
+		found := false
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Label == pillLabel {
+				found = true
+				if hit.Bounds.X < 0 || hit.Bounds.X+hit.Bounds.Width > FullWindowWidth {
+					t.Fatalf("scope pill %q overflows window width: bounds=%+v", pillLabel, hit.Bounds)
+				}
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected scope pill %q on screen", pillLabel)
+		}
+	}
+
+	// Plan B: inline pick Codex on Codex-Box directly from "All" view -> triggers compliance confirm mentioning Codex.
+	clickHitByLabel(t, driver, "选用 Codex-Box 的 Codex")
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil && ctrl.state.PendingConfirm.Provider == "codex"
+	}, "compliance modal for Codex provider switch")
+	if !screenContainsText(driver, "本机 Codex 推理请求") {
+		t.Fatal("expected compliance modal to mention Codex provider")
+	}
+	clickHitByLabel(t, driver, "确认切换")
+	waitCondition(t, driver, func() bool {
+		m, tgt, ok := ctrl.state.Config.EffectiveRoutingForProvider("codex")
+		return ok && m == config.RoutingModeManual && tgt == "em-peer-codex"
+	}, "Codex bound to em-peer-codex on UI")
+
+	// Re-apply full synthetic multi-peer snapshot synced with persisted config (AppService has nil tsnet node in test).
+	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
+	_ = driver.Pump()
+
+	// Scroll node list down so the second peer card (Claude-Box) is squarely within the visible scroll viewport.
+	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 340, DeltaY: 160, Precise: true}); err != nil {
+		t.Fatalf("scroll node list failed: %v", err)
+	}
+	_ = driver.Pump()
+
+	// Plan B: inline pick Claude on Claude-Box -> triggers compliance confirm mentioning Claude.
+	clickHitByLabel(t, driver, "选用 Claude-Box 的 Claude")
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil && ctrl.state.PendingConfirm.Provider == "claude"
+	}, "compliance modal for Claude provider switch")
+	if !screenContainsText(driver, "本机 Claude 推理请求") {
+		t.Fatal("expected compliance modal to mention Claude provider")
+	}
+	clickHitByLabel(t, driver, "确认切换")
+	waitCondition(t, driver, func() bool {
+		m, tgt, ok := ctrl.state.Config.EffectiveRoutingForProvider("claude")
+		return ok && m == config.RoutingModeManual && tgt == "em-peer-claude"
+	}, "Claude bound to em-peer-claude on UI")
+
+	// Sync synthetic snapshot with updated config and verify Hero split summary & Mini HUD split title.
+	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
+	if !screenContainsText(driver, "多渠道独立路由") ||
+		!screenContainsText(driver, "Codex · Codex-Box") ||
+		!screenContainsText(driver, "Claude · Claude-Box") ||
+		!screenContainsText(driver, "Antigravity · 本机") {
+		t.Fatal("expected Hero section to display multi-provider split summary chips")
+	}
+
+	// Verify Mini HUD reflects split mode cleanly.
+	miniCtrl, _, miniDriver := openHeadlessController(t, MiniWindowWidth, MiniWindowHeight)
+	miniSnap := makeSplitSnap(svc.GetConfig())
+	miniSnap.MiniMode = true
+	miniCtrl.applySnapshotOnUI(miniSnap)
+	if !screenContainsText(miniDriver, "分流 ·") {
+		t.Fatal("expected Mini HUD to display split routing summary when per-provider overrides are active")
+	}
+
+	// Plan A: switch scope strip to Codex and change only Codex strategy to Smart Burn.
+	clickHitByLabel(t, driver, "筛选渠道 Codex")
+	if ctrl.state.SelectedProvider != "codex" {
+		t.Fatalf("expected SelectedProvider=codex, got %q", ctrl.state.SelectedProvider)
+	}
+	if !screenContainsText(driver, "Codex 算力节点") {
+		t.Fatal("expected provider-scoped node header 'Codex 算力节点'")
+	}
+	clickHitByLabel(t, driver, "临期优先")
+	waitCondition(t, driver, func() bool {
+		mCodex, _, okCodex := ctrl.state.Config.EffectiveRoutingForProvider("codex")
+		mClaude, tgtClaude, okClaude := ctrl.state.Config.EffectiveRoutingForProvider("claude")
+		return okCodex && mCodex == config.RoutingModeSmartBurn &&
+			okClaude && mClaude == config.RoutingModeManual && tgtClaude == "em-peer-claude"
+	}, "Codex switched to smart_burn without disturbing Claude")
+
+	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
+	_ = driver.Pump()
+
+	// Clear only Codex via "跟随全局" button while in Codex scope.
+	clickHitByLabel(t, driver, "跟随全局")
+	waitCondition(t, driver, func() bool {
+		_, _, hasCodex := ctrl.state.Config.EffectiveRoutingForProvider("codex")
+		_, _, hasClaude := ctrl.state.Config.EffectiveRoutingForProvider("claude")
+		return !hasCodex && hasClaude
+	}, "Codex cleared back to global while Claude remains overridden")
+
+	// Return to "全部" and clear all overrides via "恢复统一".
+	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
+	clickHitByLabel(t, driver, "筛选渠道 全部")
+	clickHitByLabel(t, driver, "恢复统一")
+	waitCondition(t, driver, func() bool {
+		return len(ctrl.state.Config.ProviderRoutes) == 0 && len(svc.GetConfig().ProviderRoutes) == 0
+	}, "all provider overrides cleared via 恢复统一")
+}

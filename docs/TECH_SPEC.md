@@ -434,6 +434,7 @@ flowchart LR
   - Anthropic Claude Code：`/v1/messages`、`/v1/messages/count_tokens`
   - Google Gemini CLI：`/v1beta/*`
   - Codex 原生直连别名：`/backend-api/codex/*`
+- **按渠道独立路由覆写（`config.ProviderRoutes`）**：网关在 `SelectCandidates` 中先依据 `DetectRequestMeta` 识别出的渠道（`codex` / `claude` / `gemini`(Antigravity) / `copilot`）查询 `cfg.EffectiveRoutingForProvider(meta.PreferredProvider)`；若该渠道存在独立策略则使用其专属 `RoutingMode` 与 `TargetNodeID`，否则回退全局默认路由，使不同客户端在共享同一 `127.0.0.1:17890` 入口时可分别路由至不同机器且零重启热切换。
 - **WebSocket 降级守卫**：在 `:17890` 入口若检测到 `Upgrade: websocket`（如新版 Codex CLI 尝试建长连接 `/v1/responses`），直接返回 `HTTP 426 Upgrade Required`（并在一键配置助手生成的 `~/.codex/config.toml` 中显式写入 `supports_websockets = false`），强制客户端走逐轮无状态 HTTP SSE，确保同一会话中途可在任意节点间无缝热切与 Failover。
 
 ### 4.2 入站到内嵌 CPA 前的 Header 净化与置换规则

@@ -102,3 +102,65 @@ func TestStatsRollover(t *testing.T) {
 		t.Fatalf("unexpected day2 rollover stats: %+v", cfg.LocalStats)
 	}
 }
+
+func TestProviderRoutesRoundTripNormalizeAndClone(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	want := Default()
+	want.RoutingMode = RoutingModeManual
+	want.TargetNodeID = "self"
+	want.SetProviderRoute("antigravity", RoutingModeManual, "self")
+	want.SetProviderRoute("openai", RoutingModeFailover, "node-codex-b")
+	want.SetProviderRoute("anthropic", RoutingModeSmartBurn, "node-claude-c")
+
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	// Verify canonicalized keys and effective routing resolution.
+	mGem, tGem, okGem := got.EffectiveRoutingForProvider("gemini")
+	if !okGem || mGem != RoutingModeManual || tGem != "self" {
+		t.Fatalf("unexpected gemini route: mode=%q target=%q ok=%v", mGem, tGem, okGem)
+	}
+	mCodex, tCodex, okCodex := got.EffectiveRoutingForProvider("codex")
+	if !okCodex || mCodex != RoutingModeFailover || tCodex != "node-codex-b" {
+		t.Fatalf("unexpected codex route: mode=%q target=%q ok=%v", mCodex, tCodex, okCodex)
+	}
+	mClaude, tClaude, okClaude := got.EffectiveRoutingForProvider("claude")
+	if !okClaude || mClaude != RoutingModeSmartBurn || tClaude != "node-claude-c" {
+		t.Fatalf("unexpected claude route: mode=%q target=%q ok=%v", mClaude, tClaude, okClaude)
+	}
+	// Unconfigured provider falls back to global default.
+	mCopilot, tCopilot, okCopilot := got.EffectiveRoutingForProvider("copilot")
+	if okCopilot || mCopilot != RoutingModeManual || tCopilot != "self" {
+		t.Fatalf("expected fallback to global default for copilot, got mode=%q target=%q ok=%v", mCopilot, tCopilot, okCopilot)
+	}
+
+	// Verify Clone deep-copies map & slices independently.
+	cloned := got.Clone()
+	cloned.SetProviderRoute("codex", RoutingModeManual, "mutated-node")
+	if _, origTarget, _ := got.EffectiveRoutingForProvider("codex"); origTarget != "node-codex-b" {
+		t.Fatalf("mutating Clone affected original ProviderRoutes: got %q", origTarget)
+	}
+
+	// Verify invalid provider mode normalizes to global RoutingMode, and Clear helpers work.
+	got.ProviderRoutes["copilot"] = ProviderRoutePolicy{RoutingMode: RoutingMode("bogus"), TargetNodeID: " peer-x "}
+	got.Normalize()
+	if pol := got.ProviderRoutes["copilot"]; pol.RoutingMode != got.RoutingMode || pol.TargetNodeID != "peer-x" {
+		t.Fatalf("unexpected normalized copilot route: %+v", pol)
+	}
+
+	got.ClearProviderRoute("codex")
+	if _, _, has := got.EffectiveRoutingForProvider("codex"); has {
+		t.Fatal("expected codex override to be cleared")
+	}
+	got.ClearAllProviderRoutes()
+	if len(got.ProviderRoutes) != 0 {
+		t.Fatalf("expected all provider routes cleared, got %+v", got.ProviderRoutes)
+	}
+}

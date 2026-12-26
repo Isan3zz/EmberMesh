@@ -8,15 +8,16 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"embermesh/internal/config"
 	"embermesh/internal/quota"
 )
 
-func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSelected bool, routingMode string) {
-	var providers []quota.ProviderStatus
+func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, selectedProvider string, effCfg config.Config, hasSplit bool) {
+	var allProviders []quota.ProviderStatus
 	var hostPolicy *quota.HostPolicyStatus
 	badgeText := ""
 	if node.Status != nil {
-		providers = node.Status.Providers
+		allProviders = node.Status.Providers
 		hostPolicy = &node.Status.HostPolicy
 		badgeText = node.Status.OwnerLabel
 	}
@@ -28,7 +29,38 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 		}
 	}
 
+	// Filter displayed providers when focused on a single provider tab.
+	providers := allProviders
+	if selectedProvider != "" {
+		filtered := make([]quota.ProviderStatus, 0, len(allProviders))
+		for _, p := range allProviders {
+			if providerMatchesScope(p, selectedProvider, effCfg.AllowCrossProtocolFallback) {
+				filtered = append(filtered, p)
+			}
+		}
+		providers = filtered
+	}
+
+	activeMode, activeTarget, _ := effCfg.EffectiveRoutingForProvider(selectedProvider)
+	routingMode := string(activeMode)
+	isSingleScope := selectedProvider != ""
+
+	var isSelected bool
+	if isSingleScope {
+		isSelected = nodeMatchesTarget(activeTarget, node)
+	} else if !hasSplit {
+		isSelected = nodeMatchesTarget(effCfg.TargetNodeID, node)
+	}
+
 	canSelect := node.Online && !node.IsBlocked
+	if isSingleScope && !node.IsSelf {
+		canSelect = canSelect && providerAvailableOnNode(node, selectedProvider, effCfg.AllowCrossProtocolFallback)
+	}
+
+	// In "All" view with active per-provider split, avoid whole-card background clicks wiping custom splits;
+	// explicit top-right "全切/全借" button handles unifying all channels onto one node.
+	allowCardClick := canSelect && !isSelected && (isSingleScope || !hasSplit)
+
 	cardBg := pal.SurfaceCard
 	cardBorder := pal.BorderCard
 	if isSelected {
@@ -40,9 +72,9 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 		Background(cardBg).Border(1, cardBorder)
 	if node.IsBlocked {
 		card.Opacity(0.55)
-	} else if !canSelect {
-		card.Opacity(0.72)
-	} else if !isSelected {
+	} else if !node.Online || (isSingleScope && !node.IsSelf && len(providers) == 0) {
+		card.Opacity(0.68)
+	} else if allowCardClick {
 		card.Hit(ui.ID(), "选择节点 "+node.Hostname).
 			Hover(ui.Look{}.Background(pal.SurfaceHover).Border(pal.BorderActive))
 	}
@@ -117,10 +149,12 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 					}
 				}
 
-				if isSelected {
+				if isSelected && (!isSingleScope || activeMode != config.RoutingModeSmartBurn) {
 					curTxt := "当前"
 					if routingMode == "smart_burn" {
 						curTxt = "临期路由"
+					} else if isSingleScope && activeMode == config.RoutingModeFailover {
+						curTxt = "首选"
 					}
 					ui.Row().Height(24).PadX(8).Items(ui.Center).Gap(5).Radius(6).
 						Background(pal.SurfaceHover).Border(1, pal.BorderSubtle).
@@ -133,12 +167,26 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 					if node.IsPartner {
 						actLabel = "借用"
 					}
+					if !isSingleScope && hasSplit {
+						actLabel = "全切"
+						if node.IsPartner {
+							actLabel = "全借"
+						}
+					}
 					if SmallActionBtn(pal, actLabel, false, false, !canSelect).Clicked() {
 						target := node.NodeID
 						if node.IsSelf {
 							target = "self"
 						}
-						c.switchNodeAsync(routingMode, target, false, node)
+						if isSingleScope {
+							nextMode := targetModeForExplicitPick(activeMode)
+							c.switchProviderNodeAsync(selectedProvider, string(nextMode), target, false, node)
+						} else if hasSplit {
+							nextMode := targetModeForExplicitPick(effCfg.RoutingMode)
+							c.switchNodeAsync(string(nextMode), target, false, node, true)
+						} else {
+							c.switchNodeAsync(routingMode, target, false, node, false)
+						}
 					}
 				}
 			})
@@ -150,7 +198,9 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 		if len(providers) == 0 {
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
 				emptyMsg := "未共享可用订阅凭证"
-				if node.IsSelf {
+				if isSingleScope {
+					emptyMsg = "此节点未配置 " + providerTabLabel(selectedProvider) + " 凭证"
+				} else if node.IsSelf {
 					emptyMsg = "未配置本地凭证 · 零敏感落盘"
 				} else if node.Error != "" {
 					emptyMsg = "同步异常: " + node.Error
@@ -175,22 +225,27 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSel
 			ui.Column().FillWidth().Gap(7).Children(func() {
 				for _, prov := range providers {
 					p := prov
-					c.renderProviderBox(pal, node, p, nowUnix)
+					c.renderProviderBox(pal, node, p, nowUnix, effCfg, !isSingleScope)
 				}
 			})
 		}
 	})
 
-	if card.Clicked() && canSelect && !isSelected {
+	if card.Clicked() && allowCardClick {
 		target := node.NodeID
 		if node.IsSelf {
 			target = "self"
 		}
-		c.switchNodeAsync(routingMode, target, false, node)
+		if isSingleScope {
+			nextMode := targetModeForExplicitPick(activeMode)
+			c.switchProviderNodeAsync(selectedProvider, string(nextMode), target, false, node)
+		} else {
+			c.switchNodeAsync(routingMode, target, false, node, false)
+		}
 	}
 }
 
-func (c *Controller) renderProviderBox(pal EmberPalette, node quota.PeerNode, prov quota.ProviderStatus, nowUnix int64) {
+func (c *Controller) renderProviderBox(pal EmberPalette, node quota.PeerNode, prov quota.ProviderStatus, nowUnix int64, effCfg config.Config, showInlinePick bool) {
 	nodeKey := node.NodeID
 	if nodeKey == "" {
 		nodeKey = node.Hostname
@@ -207,27 +262,32 @@ func (c *Controller) renderProviderBox(pal EmberPalette, node quota.PeerNode, pr
 		}
 	}
 
+	canonicalProv := config.NormalizeProviderKey(prov.Provider)
+	pMode, pTarget, _ := effCfg.EffectiveRoutingForProvider(canonicalProv)
+	isProvActive := pMode != config.RoutingModeSmartBurn && nodeMatchesTarget(pTarget, node)
+	provCanSelect := node.Online && !node.IsBlocked && (node.IsSelf || prov.AvailableForCaller)
+
 	ui.Column().FillWidth().PadX(9).PadY(7).Gap(6).Radius(8).
 		Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
 		Children(func() {
-			// Collapsible Provider Header
-			hdr := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Radius(4).
-				Hit(ui.ID(), "折叠或展开 "+providerDisplayName(prov)).
-				Hover(ui.Look{}.Background(pal.SurfaceHover))
-			hdr.Children(func() {
-				ui.Row().Shrink(0).Items(ui.Center).Gap(5).Children(func() {
+			// Header row: collapsible provider title on left + availability & Plan B inline select pill on right
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				hdr := ui.Row().Grow(1).Items(ui.Center).Gap(5).Radius(4).
+					Hit(ui.ID(), "折叠或展开 "+providerDisplayName(prov)).
+					Hover(ui.Look{}.Background(pal.SurfaceHover))
+				hdr.Children(func() {
 					chev := IconChevronDown
 					if isCollapsed {
 						chev = IconChevronRight
 					}
-					ui.Icon(chev).Size(11.5, 11.5).Color(pal.TextMuted)
-					ui.Text(providerDisplayName(prov)).FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+					ui.Icon(chev).Size(11.5, 11.5).Color(pal.TextMuted).Shrink(0)
+					ui.Text(providerDisplayName(prov)).Grow(1).FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextPrimary).Ellipsis()
 				})
+				if hdr.Clicked() {
+					c.state.CollapsedProviders[collapseKey] = !isCollapsed
+				}
 
-				ui.Row().Grow(1).Items(ui.Center).Justify(ui.End).Gap(6).Children(func() {
-					if summary != "" {
-						ui.Text(summary).FontSize(10).Mono().Color(pal.TextMuted).Ellipsis()
-					}
+				ui.Row().Shrink(0).Items(ui.Center).Gap(5).Children(func() {
 					if !node.IsSelf {
 						availTxt := "受限"
 						availCol := pal.TextMuted
@@ -237,10 +297,45 @@ func (c *Controller) renderProviderBox(pal EmberPalette, node quota.PeerNode, pr
 						}
 						ui.Text(availTxt).FontSize(10).Color(availCol).Shrink(0)
 					}
+
+					if showInlinePick && canonicalProv != "" {
+						if isProvActive {
+							actTxt := "当前"
+							if pMode == config.RoutingModeFailover {
+								actTxt = "首选"
+							}
+							ui.Row().Height(19).PadX(6).Items(ui.Center).Gap(4).Radius(4.5).
+								Background(pal.SurfaceHover).Border(1, pal.BorderSubtle).
+								Children(func() {
+									StatusDot(5, dotColorForNode(node, pal))
+									ui.Text(actTxt).FontSize(9.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+								})
+						} else if provCanSelect {
+							pickLabel := fmt.Sprintf("选用 %s 的 %s", node.Hostname, providerTabLabel(canonicalProv))
+							pickBtn := ui.Row().Height(19).PadX(6).Items(ui.Center).Radius(4.5).
+								Background(pal.SurfaceCard).Border(1, pal.BorderCard).
+								Hit(ui.ID(), pickLabel).
+								Tooltip("单独将 " + providerTabLabel(canonicalProv) + " 路由到此节点").
+								Hover(ui.Look{}.Background(pal.PrimaryBtnBg).Border(pal.PrimaryBtnBg))
+							pickBtn.Children(func() {
+								ui.Text("选用").FontSize(9.5).Weight(gfx.WeightMedium).Color(pal.TextSecondary).
+									StateFrom(pickBtn).Hover(ui.Look{}.Color(pal.PrimaryBtnFg))
+							})
+							if pickBtn.Clicked() {
+								target := node.NodeID
+								if node.IsSelf {
+									target = "self"
+								}
+								nextMode := targetModeForExplicitPick(pMode)
+								c.switchProviderNodeAsync(canonicalProv, string(nextMode), target, false, node)
+							}
+						}
+					}
 				})
 			})
-			if hdr.Clicked() {
-				c.state.CollapsedProviders[collapseKey] = !isCollapsed
+
+			if isCollapsed && summary != "" {
+				ui.Text(summary).FillWidth().PadLeft(16).FontSize(10).Mono().Color(pal.TextMuted).Ellipsis()
 			}
 
 			if !isCollapsed {

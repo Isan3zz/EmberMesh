@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,23 +57,24 @@ type AppInfo struct {
 }
 
 type MeshSnapshot struct {
-	GatewayAddr    string                        `json:"gateway_addr"`
-	GatewayRunning bool                          `json:"gateway_running"`
-	MeshState      string                        `json:"mesh_state"`
-	MeshAuthURL    string                        `json:"mesh_auth_url,omitempty"`
-	ThemeMode      string                        `json:"theme_mode"`
-	RoutingMode    string                        `json:"routing_mode"`
-	TargetNodeID   string                        `json:"target_node_id"`
-	KeepAwake      bool                          `json:"keep_awake"`
-	WindowPinned   bool                          `json:"window_pinned"`
-	MiniMode       bool                          `json:"mini_mode"`
-	Self           quota.PeerNode                `json:"self"`
-	Peers          []quota.PeerNode              `json:"peers"`
-	ActiveStreams  []quota.ActiveStreamInfo      `json:"active_streams"`
-	Outbound       quota.OutboundActivity        `json:"outbound"`
-	Stats          config.LocalContributionStats `json:"stats"`
-	LastFailover   *quota.FailoverEvent          `json:"last_failover,omitempty"`
-	UpdatedAtUnix  int64                         `json:"updated_at_unix"`
+	GatewayAddr    string                                `json:"gateway_addr"`
+	GatewayRunning bool                                  `json:"gateway_running"`
+	MeshState      string                                `json:"mesh_state"`
+	MeshAuthURL    string                                `json:"mesh_auth_url,omitempty"`
+	ThemeMode      string                                `json:"theme_mode"`
+	RoutingMode    string                                `json:"routing_mode"`
+	TargetNodeID   string                                `json:"target_node_id"`
+	ProviderRoutes map[string]config.ProviderRoutePolicy `json:"provider_routes,omitempty"`
+	KeepAwake      bool                                  `json:"keep_awake"`
+	WindowPinned   bool                                  `json:"window_pinned"`
+	MiniMode       bool                                  `json:"mini_mode"`
+	Self           quota.PeerNode                        `json:"self"`
+	Peers          []quota.PeerNode                      `json:"peers"`
+	ActiveStreams  []quota.ActiveStreamInfo              `json:"active_streams"`
+	Outbound       quota.OutboundActivity                `json:"outbound"`
+	Stats          config.LocalContributionStats         `json:"stats"`
+	LastFailover   *quota.FailoverEvent                  `json:"last_failover,omitempty"`
+	UpdatedAtUnix  int64                                 `json:"updated_at_unix"`
 }
 
 type HostPolicyInput struct {
@@ -269,7 +271,7 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	s.collector = quota.NewCollector(engine, AppVersion, func() {
 		s.emitMeshSnapshot()
 	})
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	s.mu.Unlock()
 
 	if node != nil {
@@ -303,7 +305,7 @@ func (s *AppService) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.cancel = cancel
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	s.mu.Unlock()
 
 	// 1. Start embedded CLIProxyAPI/v8 SDK engine on internal loopback port.
@@ -397,7 +399,7 @@ func (s *AppService) AppInfo() AppInfo {
 func (s *AppService) GetConfig() config.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	return s.cfg.Clone()
 }
 
 func (s *AppService) GetSelfStatus() quota.NodeStatus {
@@ -428,14 +430,22 @@ func (s *AppService) RefreshMesh() (*MeshSnapshot, error) {
 	return snap, nil
 }
 
-// SetRoutingPolicy atomically switches routing mode and target node.
+// SetRoutingPolicy atomically switches global default routing mode and target node.
 // Enforces PRD U-03 corporate code confidentiality confirmation on first switch to an unapproved remote/partner node.
 func (s *AppService) SetRoutingPolicy(mode string, targetNodeID string, confirmExternal bool) error {
-	rm := config.RoutingMode(strings.TrimSpace(mode))
-	switch rm {
-	case config.RoutingModeManual, config.RoutingModeFailover, config.RoutingModeSmartBurn:
-	default:
-		return fmt.Errorf("invalid routing mode: %s", mode)
+	return s.setGlobalRoutingPolicy(mode, targetNodeID, confirmExternal, false)
+}
+
+// SetUnifiedRoutingPolicy atomically switches global routing mode and target node while clearing
+// any per-provider routing overrides so all providers route uniformly.
+func (s *AppService) SetUnifiedRoutingPolicy(mode string, targetNodeID string, confirmExternal bool) error {
+	return s.setGlobalRoutingPolicy(mode, targetNodeID, confirmExternal, true)
+}
+
+func (s *AppService) setGlobalRoutingPolicy(mode string, targetNodeID string, confirmExternal bool, clearOverrides bool) error {
+	rm, err := parseRoutingMode(mode)
+	if err != nil {
+		return err
 	}
 
 	target := strings.TrimSpace(targetNodeID)
@@ -452,6 +462,9 @@ func (s *AppService) SetRoutingPolicy(mode string, targetNodeID string, confirmE
 	}
 	s.cfg.RoutingMode = rm
 	s.cfg.TargetNodeID = target
+	if clearOverrides {
+		s.cfg.ClearAllProviderRoutes()
+	}
 	s.mu.Unlock()
 
 	if err := s.saveCurrentConfig(); err != nil {
@@ -461,13 +474,77 @@ func (s *AppService) SetRoutingPolicy(mode string, targetNodeID string, confirmE
 	return nil
 }
 
+// SetProviderRoutingPolicy atomically configures an independent routing mode and target node
+// for a single AI provider (e.g. "codex", "claude", "gemini"/Antigravity).
+// Enforces PRD U-03 corporate code confidentiality confirmation on first switch to an unapproved remote/partner node.
+func (s *AppService) SetProviderRoutingPolicy(provider, mode, targetNodeID string, confirmExternal bool) error {
+	prov := config.NormalizeProviderKey(provider)
+	if prov == "" {
+		return s.SetRoutingPolicy(mode, targetNodeID, confirmExternal)
+	}
+	rm, err := parseRoutingMode(mode)
+	if err != nil {
+		return err
+	}
+
+	target := strings.TrimSpace(targetNodeID)
+	selfID, selfHost := s.selfIdentity()
+	isRemote := target != "" && target != "self" && target != selfID && target != selfHost
+
+	s.mu.Lock()
+	if isRemote && !s.cfg.IsExternalNodeApproved(target) {
+		if !confirmExternal {
+			s.mu.Unlock()
+			return errors.New(ErrComplianceConfirmRequired)
+		}
+		s.cfg.ApproveExternalNode(target)
+	}
+	s.cfg.SetProviderRoute(prov, rm, target)
+	s.mu.Unlock()
+
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// ClearProviderRoutingPolicy clears the per-provider routing override for one provider
+// (or all providers when provider is empty) so traffic falls back to global default routing.
+func (s *AppService) ClearProviderRoutingPolicy(provider string) error {
+	prov := config.NormalizeProviderKey(provider)
+	s.mu.Lock()
+	if prov == "" {
+		s.cfg.ClearAllProviderRoutes()
+	} else {
+		s.cfg.ClearProviderRoute(prov)
+	}
+	s.mu.Unlock()
+
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+func parseRoutingMode(mode string) (config.RoutingMode, error) {
+	rm := config.RoutingMode(strings.TrimSpace(mode))
+	switch rm {
+	case config.RoutingModeManual, config.RoutingModeFailover, config.RoutingModeSmartBurn:
+		return rm, nil
+	default:
+		return "", fmt.Errorf("invalid routing mode: %s", mode)
+	}
+}
+
 // saveCurrentConfig serializes config.json persistence and always flushes the latest in-memory config,
 // preventing concurrent updates from overwriting newer state with stale snapshots.
 func (s *AppService) saveCurrentConfig() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	s.mu.RLock()
-	cfgCopy := s.cfg
+	cfgCopy := s.cfg.Clone()
 	s.mu.RUnlock()
 	return config.Save(s.configPath, cfgCopy)
 }
@@ -1231,6 +1308,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		ThemeMode:      string(cfg.ThemeMode),
 		RoutingMode:    string(cfg.RoutingMode),
 		TargetNodeID:   target,
+		ProviderRoutes: cfg.ProviderRoutes,
 		KeepAwake:      cfg.KeepAwake,
 		WindowPinned:   pinned,
 		MiniMode:       mini,
@@ -1384,6 +1462,11 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 	var tooltip string
 	if snap.Outbound.InFlightCount > 0 {
 		tooltip = fmt.Sprintf("🔥 正在消耗【%s】额度 (%s)", sourceLabel, snap.Outbound.ActiveProvider)
+	} else if splitSummary := formatTraySplitSummary(snap); splitSummary != "" {
+		tooltip = fmt.Sprintf("EmberMesh · 分流 (%s)", splitSummary)
+		if snap.Outbound.SessionSelfCount > 0 || snap.Outbound.SessionRemoteCount > 0 {
+			tooltip += fmt.Sprintf(" · 本机%d/远端%d", snap.Outbound.SessionSelfCount, snap.Outbound.SessionRemoteCount)
+		}
 	} else {
 		tooltip = fmt.Sprintf("EmberMesh · 当前走【%s】", sourceLabel)
 		if bestPct >= 0 {
@@ -1403,6 +1486,66 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 	}
 	iconBytes := RenderTrayIconWithBadge(baseIcon, badgeState)
 	s.hooks.UpdateTray(label, tooltip, iconBytes)
+}
+
+func formatTraySplitSummary(snap *MeshSnapshot) string {
+	if snap == nil || len(snap.ProviderRoutes) == 0 {
+		return ""
+	}
+	order := []string{"claude", "codex", "gemini", "copilot"}
+	seen := make(map[string]struct{}, len(snap.ProviderRoutes))
+	keys := make([]string, 0, len(snap.ProviderRoutes))
+	for _, k := range order {
+		if _, ok := snap.ProviderRoutes[k]; ok {
+			keys = append(keys, k)
+			seen[k] = struct{}{}
+		}
+	}
+	var extras []string
+	for k := range snap.ProviderRoutes {
+		if _, ok := seen[k]; !ok {
+			extras = append(extras, k)
+		}
+	}
+	slices.Sort(extras)
+	keys = append(keys, extras...)
+
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pol := snap.ProviderRoutes[k]
+		var lbl string
+		switch k {
+		case "claude":
+			lbl = "Claude"
+		case "codex":
+			lbl = "Codex"
+		case "gemini":
+			lbl = "Antigravity"
+		case "copilot":
+			lbl = "Copilot"
+		default:
+			lbl = k
+		}
+		dest := "本机"
+		if pol.RoutingMode == config.RoutingModeSmartBurn {
+			dest = "临期"
+		} else {
+			t := strings.TrimSpace(pol.TargetNodeID)
+			if t != "" && t != "self" && t != snap.Self.NodeID && t != snap.Self.Hostname {
+				dest = t
+				for _, p := range snap.Peers {
+					if p.NodeID == t || p.Hostname == t {
+						if p.Hostname != "" {
+							dest = p.Hostname
+						}
+						break
+					}
+				}
+			}
+		}
+		parts = append(parts, lbl+":"+dest)
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (s *AppService) recordServed(durationMs int64) {
