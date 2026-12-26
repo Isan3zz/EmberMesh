@@ -52,7 +52,8 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin go vet -tags "${{ env.TS_PRUNE_TAGS }}" \
             ./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway \
             ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets \
-            ./internal/workbench/bridge ./internal/workbench/store ./build/windows/patchres
+            ./internal/workbench/bridge ./internal/workbench/store ./internal/workbench/procutil \
+            ./internal/workbench/harness ./build/windows/patchres
 
       - name: Verify shell scripts and example JSONs
         run: |

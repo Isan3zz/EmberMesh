@@ -3,6 +3,7 @@ module embermesh
 go 1.27.4
 
 require (
+	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/gofrs/flock v0.13.1
 	github.com/router-for-me/CLIProxyAPI/v8 v8.1.37
 	github.com/vivaui/viva v0.7.1

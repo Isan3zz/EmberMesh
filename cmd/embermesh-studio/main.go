@@ -16,6 +16,7 @@ import (
 	"embermesh/internal/cpa"
 	"embermesh/internal/mesh"
 	"embermesh/internal/ui/assets"
+	"embermesh/internal/workbench"
 	"embermesh/internal/workbench/bridge"
 	"embermesh/internal/workbench/store"
 	wbui "embermesh/internal/workbench/ui"
@@ -96,7 +97,11 @@ func run() error {
 	}
 	defer func() { _ = br.Close() }()
 
-	ctrl := wbui.NewStudioController(br, st, wbui.StudioHooks{})
+	studioSvc := workbench.NewStudioService(br, st)
+	defer studioSvc.Close()
+
+	ctrl := wbui.NewStudioController(br, st, studioSvc.Hooks())
+	studioSvc.AttachController(ctrl)
 	activeCtrl.Store(ctrl)
 	return ctrl.Run(ctx)
 }
