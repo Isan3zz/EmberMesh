@@ -114,6 +114,21 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.deps.StatusHandler(w, r)
 		return
 	}
+	// The built-in /mcp server was removed; answer stale MCP clients (old Codex/Claude/
+	// Cursor configs or a leftover AGY plugin) locally instead of forwarding their
+	// JSON-RPC traffic to self/peer upstreams, where it would consume peer slots and
+	// pollute outbound accounting.
+	if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGone)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{
+				"type":    "mcp_removed",
+				"message": "EmberMesh built-in MCP server has been removed; delete the embermesh MCP entry from your agent config",
+			},
+		})
+		return
+	}
 
 	// 1. WebSocket Downgrade Guard (TECH_SPEC §4.1): reject WS upgrades with 426 so Agents fall back to HTTP SSE.
 	if isWebSocketUpgrade(r) {

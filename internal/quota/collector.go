@@ -71,33 +71,6 @@ func (c *Collector) Start(ctx context.Context) {
 	}()
 }
 
-// HasUnpolledCredentials reports whether any active pollable credential lacks
-// both an active usage snapshot and a passive CPA quota observation.
-func (c *Collector) HasUnpolledCredentials() bool {
-	if c == nil || c.engine == nil || c.engine.CoreManager == nil {
-		return false
-	}
-	auths := c.engine.CoreManager.List()
-	if len(auths) == 0 {
-		return false
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for _, a := range auths {
-		if a == nil || a.Disabled {
-			continue
-		}
-		prov := CanonicalProvider(a.Provider)
-		if prov != "codex" && prov != "claude" && !isAntigravityAuth(a) {
-			continue
-		}
-		if c.activeCache[a.ID] == nil && a.Quota.ObservedAt.IsZero() {
-			return true
-		}
-	}
-	return false
-}
-
 // RefreshActiveNow forces an immediate Track 2 active usage refresh across managed accounts.
 func (c *Collector) RefreshActiveNow(ctx context.Context) {
 	c.pollDue(ctx, true)
