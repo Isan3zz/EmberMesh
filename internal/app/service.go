@@ -109,18 +109,18 @@ type NetworkConfigInput struct {
 // AppService orchestrates EmberMesh's mesh node, embedded CPA engine, local gateway,
 // quota collector, and native desktop UI state transitions.
 type AppService struct {
-	mu           sync.RWMutex
-	saveMu       sync.Mutex
-	cfg          config.Config
-	configDir    string
-	configPath   string
-	node         *mesh.Node
-	engine       *cpa.EmbeddedEngine
-	collector    *quota.Collector
-	inbound      *gateway.InboundHandler
-	localGW      *gateway.LocalServer
-	keepAwakeMgr *keepawake.Manager
-	hooks        *RuntimeHooks
+	mu                 sync.RWMutex
+	saveMu             sync.Mutex
+	cfg                config.Config
+	configDir          string
+	configPath         string
+	node               *mesh.Node
+	engine             *cpa.EmbeddedEngine
+	collector          *quota.Collector
+	inbound            *gateway.InboundHandler
+	localGW            *gateway.LocalServer
+	keepAwakeMgr       *keepawake.Manager
+	hooks              *RuntimeHooks
 	baseTrayIcon       []byte
 	lastFailover       *quota.FailoverEvent
 	gatewayReady       bool
@@ -154,11 +154,11 @@ func NewAppService(
 ) *AppService {
 	cfg.Normalize()
 	svc := &AppService{
-		cfg:          cfg,
-		configDir:    configDir,
-		configPath:   filepath.Join(configDir, "config.json"),
-		node:         node,
-		engine:       engine,
+		cfg:              cfg,
+		configDir:        configDir,
+		configPath:       filepath.Join(configDir, "config.json"),
+		node:             node,
+		engine:           engine,
 		keepAwakeMgr:     keepawake.NewManager(),
 		baseTrayIcon:     baseTrayIcon,
 		hooks:            hooks,
