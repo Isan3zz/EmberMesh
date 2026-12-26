@@ -18,7 +18,7 @@
    - 阅读相关文档：`docs/PRD.md`、`docs/TECH_SPEC.md`、`docs/AGENTS_GUIDE.md`，以及 `docs/` 下与任务相关的其他文档。
    - 确认要改动的函数 / 接口的所有调用方与对应测试。
 2. **确定方案**
-   - 先列出可复用的现有能力（如 `internal/app.AppService`、`internal/gateway`、`internal/config`、`internal/quota`）。
+   - 先列出可复用的现有能力（如 `internal/app.AppService`、`internal/gateway`、`internal/ui`、`internal/config`、`internal/quota`）。
    - 只在现有能力确实无法满足时才新增代码；引入新依赖需说明理由（必要性、成熟度、维护状态、是否纯 Go）。
 3. **实施改动**
    - 保持现有代码风格、命名与目录结构；公共接口变更需同步所有调用方。
@@ -29,8 +29,8 @@
 
 ## 项目硬性约束
 
-- **技术栈**：纯 Go 单 `go.mod`；桌面 UI 正从 Wails v3 迁移到 `github.com/vivaui/viva`（见 PR #5），新代码不得再引入新的 WebView / Electron / Node.js 运行时依赖。
-- **CGO**：Windows 保持 `CGO_ENABLED=0` 可构建；不引入新的需要 CGO 的依赖。
+- **技术栈**：纯 Go 单 `go.mod`，UI 使用 `github.com/vivaui/viva`；不引入 WebView / Electron / Node.js 运行时依赖。
+- **CGO**：Windows / Linux 保持 `CGO_ENABLED=0` 可构建；不引入需要 CGO 的依赖。
 - **Tailscale 裁剪标签**（构建与测试必须携带）：
   ```bash
   -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"
