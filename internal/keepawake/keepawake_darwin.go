@@ -3,6 +3,7 @@
 package keepawake
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strconv"
@@ -20,7 +21,7 @@ func (d *darwinDriver) Enable() error {
 	if d.cmd != nil {
 		return nil
 	}
-	cmd := exec.Command("caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
+	cmd := exec.CommandContext(context.Background(), "caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
 	if err := cmd.Start(); err != nil {
 		return err
 	}

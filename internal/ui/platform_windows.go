@@ -18,7 +18,7 @@ var (
 
 	procEnumWindows              = modUser32.NewProc("EnumWindows")
 	procIsWindow                 = modUser32.NewProc("IsWindow")
-	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetWindowThreadProcessID = modUser32.NewProc("GetWindowThreadProcessId")
 	procGetWindowLongPtrW        = modUser32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW        = modUser32.NewProc("SetWindowLongPtrW")
 	procSetWindowPos             = modUser32.NewProc("SetWindowPos")
@@ -30,7 +30,7 @@ var (
 	procReleaseCapture           = modUser32.NewProc("ReleaseCapture")
 	procSendMessageW             = modUser32.NewProc("SendMessageW")
 	procSetForegroundWindow      = modUser32.NewProc("SetForegroundWindow")
-	procGetCurrentProcessId      = modKernel.NewProc("GetCurrentProcessId")
+	procGetCurrentProcessID      = modKernel.NewProc("GetCurrentProcessId")
 	procGetDpiForMonitor         = modShcore.NewProc("GetDpiForMonitor")
 	procDwmSetWindowAttribute    = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
@@ -85,7 +85,7 @@ var (
 
 func enumWindowsProc(hwnd, _ uintptr) uintptr {
 	var pid uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if uintptr(pid) != activeEnumQuery.selfPID {
 		return 1
 	}
@@ -123,14 +123,14 @@ func findAppWindow(expectedTitle string) uintptr {
 		cachedAppHWND.CompareAndSwap(cached, 0)
 	}
 
-	selfPID, _, _ := procGetCurrentProcessId.Call()
+	selfPID, _, _ := procGetCurrentProcessID.Call()
 
 	enumMu.Lock()
 	activeEnumQuery = enumWindowQuery{
 		selfPID:       selfPID,
 		expectedTitle: expectedTitle,
 	}
-	procEnumWindows.Call(enumWindowsCB, 0)
+	_, _, _ = procEnumWindows.Call(enumWindowsCB, 0)
 	matched := activeEnumQuery.matched
 	fallback := activeEnumQuery.fallback
 	activeEnumQuery = enumWindowQuery{}
@@ -153,19 +153,19 @@ func applyPlatformAccessoryPolicy(windowTitle string) {
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
 	nextStyle := (exStyle | wsExToolWindow) &^ wsExAppWindow
 	if nextStyle != exStyle {
-		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, nextStyle)
-		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+		_, _, _ = procSetWindowLongPtrW.Call(hwnd, gwlExStyle, nextStyle)
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
 	}
 	if procDwmSetWindowAttribute.Find() == nil {
 		pref := uint32(dwmwcpRound)
-		procDwmSetWindowAttribute.Call(hwnd, dwmwaCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+		_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
 	}
 }
 
 // focusPlatformWindow brings the tray popover to the foreground cleanly on Windows.
 func focusPlatformWindow(windowTitle string) {
 	if hwnd := findAppWindow(windowTitle); hwnd != 0 {
-		procSetForegroundWindow.Call(hwnd)
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
 	}
 }
 
@@ -176,8 +176,8 @@ func startPlatformWindowDrag(windowTitle string) bool {
 	if hwnd == 0 {
 		return false
 	}
-	procReleaseCapture.Call()
-	procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
+	_, _, _ = procReleaseCapture.Call()
+	_, _, _ = procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
 	return true
 }
 
@@ -259,7 +259,7 @@ func computeTrayPopoverPosition(winW, winH int, windowTitle string) (x, y int, o
 // clampWindowToWorkArea keeps an expanded window (e.g. 292x72 -> 380x560) strictly inside the monitor's work area.
 func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, windowTitle string) (x, y int) {
 	var pt winPoint
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	// Project logical origin back to physical monitor lookup using cursor monitor scale as initial estimate.
 	_, _, _, _, _, _, _, estScale, ok := monitorLogicalWorkArea(pt, windowTitle)
 	if !ok || estScale <= 0 {

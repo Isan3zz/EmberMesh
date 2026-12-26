@@ -1,12 +1,13 @@
 #!/usr/bin/env node
+
 // EmberMesh Auto-Wake & Offline-Resilient MCP Stdio-to-HTTP Bridge.
 // Zero external dependencies; never write anything except JSON-RPC frames to stdout.
 
+import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
 import http from 'node:http'
-import { spawn } from 'node:child_process'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -151,7 +152,11 @@ function getActiveResourceURI() {
   const panelPath = path.join(__dirname, 'panel.html')
   try {
     if (fs.existsSync(panelPath)) {
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(panelPath)).digest('hex').slice(0, 8)
+      const hash = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(panelPath))
+        .digest('hex')
+        .slice(0, 8)
       return `ui://embermesh/panel-${hash}.html`
     }
   } catch {
@@ -267,8 +272,11 @@ function handleOfflineSingle(req, cfg) {
 
   switch (req.method) {
     case 'initialize': {
-      const requested = typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : ''
-      const version = ['2025-06-18', '2025-03-26', '2024-11-05'].includes(requested) ? requested : '2025-03-26'
+      const requested =
+        typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : ''
+      const version = ['2025-06-18', '2025-03-26', '2024-11-05'].includes(requested)
+        ? requested
+        : '2025-03-26'
       result = {
         protocolVersion: version,
         capabilities: {
@@ -385,12 +393,25 @@ async function processPayload(rawText) {
   try {
     parsed = JSON.parse(rawText)
   } catch {
-    return { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'invalid JSON-RPC message' } }
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'invalid JSON-RPC message' },
+    }
   }
 
   const isOnlyNotifications = Array.isArray(parsed)
-    ? parsed.every((r) => !r || r.id === undefined || r.id === null || String(r.method || '').startsWith('notifications/'))
-    : !parsed || parsed.id === undefined || parsed.id === null || String(parsed.method || '').startsWith('notifications/')
+    ? parsed.every(
+        (r) =>
+          !r ||
+          r.id === undefined ||
+          r.id === null ||
+          String(r.method || '').startsWith('notifications/'),
+      )
+    : !parsed ||
+      parsed.id === undefined ||
+      parsed.id === null ||
+      String(parsed.method || '').startsWith('notifications/')
 
   const cfg = readBridgeConfig()
   const serialized = JSON.stringify(parsed)

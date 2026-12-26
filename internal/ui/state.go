@@ -56,17 +56,17 @@ type UIState struct {
 	PolicyInputsSynced  bool
 
 	// Accounts drawer state
-	AccountsCreds        []cpa.CredentialSummary
-	AccountsDetected     []cpa.DetectedLocalAuth
-	AccountsOAuth        *cpa.OAuthStartResult
-	AccountsOAuthStatus  string
-	AccountsCallbackURL  string
-	AccountsBusy         bool
-	AccountsMsg          string
-	AccountsMsgOK        bool
-	AccountsCopiedCode   bool
-	AccountsCopiedURL    bool
-	AccountsOAuthStop    func()
+	AccountsCreds       []cpa.CredentialSummary
+	AccountsDetected    []cpa.DetectedLocalAuth
+	AccountsOAuth       *cpa.OAuthStartResult
+	AccountsOAuthStatus string
+	AccountsCallbackURL string
+	AccountsBusy        bool
+	AccountsMsg         string
+	AccountsMsgOK       bool
+	AccountsCopiedCode  bool
+	AccountsCopiedURL   bool
+	AccountsOAuthStop   func()
 
 	// Agents drawer state
 	AgentSnippets  []agentcfg.AgentSnippet
@@ -75,18 +75,18 @@ type UIState struct {
 	AgentCopiedID  string
 
 	// Network & Pairing drawer form state
-	NetOwnerLabel     string
-	NetPairingSecret  string
-	NetUpstreamProxy  string
-	NetMeshProxy      string
-	NetControlURL     string
-	NetAuthKey        string
-	NetLocalAPIKey    string
-	NetCrossProto     bool
-	NetSaving         bool
-	NetMsg            string
-	NetMsgOK          bool
-	NetCopiedSecret   bool
+	NetOwnerLabel    string
+	NetPairingSecret string
+	NetUpstreamProxy string
+	NetMeshProxy     string
+	NetControlURL    string
+	NetAuthKey       string
+	NetLocalAPIKey   string
+	NetCrossProto    bool
+	NetSaving        bool
+	NetMsg           string
+	NetMsgOK         bool
+	NetCopiedSecret  bool
 }
 
 func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {

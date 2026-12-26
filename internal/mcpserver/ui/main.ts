@@ -1,8 +1,4 @@
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps'
+import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 
 interface QuotaWindow {
   id: string
@@ -241,7 +237,10 @@ function renderNodeCard(node: PeerNode, selectedTarget: string): string {
   const icon = node.is_self ? SVG_LAPTOP : node.is_partner ? SVG_USERS : SVG_SERVER
   const badge = node.status?.owner_label || (node.is_self ? '本机' : node.is_partner ? '搭子' : '')
   const isSelected = node.is_self
-    ? selectedTarget === '' || selectedTarget === 'self' || selectedTarget === node.node_id || selectedTarget === node.hostname
+    ? selectedTarget === '' ||
+      selectedTarget === 'self' ||
+      selectedTarget === node.node_id ||
+      selectedTarget === node.hostname
     : selectedTarget === node.node_id || selectedTarget === node.hostname
 
   const linkLine = node.is_self
@@ -250,7 +249,7 @@ function renderNodeCard(node: PeerNode, selectedTarget: string): string {
       ? `<span class="txt-muted">离线</span>`
       : node.connection_mode === 'p2p'
         ? `<span class="link-pill"><span class="mini-dot dot-green"></span>P2P 直连 · ${node.latency_ms}ms</span>`
-        : `<span class="link-pill"><span class="mini-dot dot-amber"></span>中继${node.derp_region ? ' ' + esc(node.derp_region) : ''} · ${node.latency_ms}ms</span>`
+        : `<span class="link-pill"><span class="mini-dot dot-amber"></span>中继${node.derp_region ? ` ${esc(node.derp_region)}` : ''} · ${node.latency_ms}ms</span>`
 
   const renderWindows = (windows?: QuotaWindow[] | null) =>
     (windows ?? [])
@@ -424,7 +423,8 @@ function render(snap: MeshSnapshot | null, statusText?: string) {
           .slice(0, 10)
           .map((r) => {
             const pillTxt = r.is_self ? '本机' : r.node_name
-            const dur = r.duration_ms < 1000 ? `${r.duration_ms}ms` : `${(r.duration_ms / 1000).toFixed(1)}s`
+            const dur =
+              r.duration_ms < 1000 ? `${r.duration_ms}ms` : `${(r.duration_ms / 1000).toFixed(1)}s`
             return `
               <div class="log-row">
                 <span class="mono txt-muted">${fmtTime(r.timestamp_unix)}</span>
@@ -457,7 +457,7 @@ function render(snap: MeshSnapshot | null, statusText?: string) {
             <span class="dot ${dotCls}"></span>
             <span class="hero-title">${esc(sourceTitle)}</span>
           </div>
-          ${inFlight ? `<span class="pulse-tag">推理中${ob.active_provider ? ' · ' + esc(ob.active_provider) : ''}</span>` : `<span class="mesh-tag">${esc(snap.mesh_state)}</span>`}
+          ${inFlight ? `<span class="pulse-tag">推理中${ob.active_provider ? ` · ${esc(ob.active_provider)}` : ''}</span>` : `<span class="mesh-tag">${esc(snap.mesh_state)}</span>`}
         </div>
       </div>
 

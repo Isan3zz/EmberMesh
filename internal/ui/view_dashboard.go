@@ -7,12 +7,13 @@ import (
 	"strings"
 	"time"
 
-	emapp "embermesh/internal/app"
-	"embermesh/internal/config"
-	"embermesh/internal/quota"
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/quota"
 )
 
 func (c *Controller) copyGatewayURL() {

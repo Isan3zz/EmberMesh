@@ -43,12 +43,12 @@ type LocalGatewayDeps struct {
 // LocalServer listens strictly on 127.0.0.1:<port> and provides universal multi-Agent
 // transparent streaming proxying, WebSocket downgrade guard, and 32 MiB bounded failover.
 type LocalServer struct {
-	deps             LocalGatewayDeps
-	loopbackClient   *http.Client
-	mu               sync.Mutex
-	httpServer       *http.Server
-	listener         net.Listener
-	boundAddr        string
+	deps           LocalGatewayDeps
+	loopbackClient *http.Client
+	mu             sync.Mutex
+	httpServer     *http.Server
+	listener       net.Listener
+	boundAddr      string
 }
 
 func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
@@ -71,7 +71,8 @@ func (s *LocalServer) Start(port int) error {
 		port = config.DefaultLocalGatewayPort
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	ln, err := net.Listen("tcp", addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("bind local gateway %s: %w", addr, err)
 	}
@@ -195,7 +196,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			combined := make([]byte, len(prefixBuf)+len(restChunk))
 			copy(combined, prefixBuf)
 			copy(combined[len(prefixBuf):], restChunk)
-			prefixBuf = nil
+			prefixBuf = nil //nolint:ineffassign // release prefix buffer immediately for GC
 
 			if len(combined) <= MaxRetryBufferBytes {
 				bufferedBody = combined
@@ -227,7 +228,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for i, cand := range attempts {
 		var bodyReader io.Reader
-		var contentLen int64 = -1
+		var contentLen int64
 		if canRetry {
 			bodyReader = bytes.NewReader(bufferedBody)
 			contentLen = int64(len(bufferedBody))
@@ -284,8 +285,8 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Release bounded retry buffer immediately before streaming response body.
-	bufferedBody = nil
-	prefixBuf = nil
+	bufferedBody = nil //nolint:ineffassign // release up to 32 MiB buffer before long SSE stream
+	prefixBuf = nil    //nolint:ineffassign // release prefix buffer before long SSE stream
 
 	if lastErr != nil && lastResp == nil {
 		if finishOutbound != nil {
