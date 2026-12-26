@@ -1,0 +1,607 @@
+package store
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// WorkspaceMode specifies whether a thread runs in an isolated Git worktree or directly in the repo root.
+type WorkspaceMode string
+
+const (
+	WorkspaceModeWorktree WorkspaceMode = "worktree"
+	WorkspaceModeDirect   WorkspaceMode = "direct"
+)
+
+// Project represents an imported or newly created local codebase registered in EmberMesh Studio.
+type Project struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Path            string   `json:"path"`
+	IsGitRepo       bool     `json:"is_git_repo"`
+	DefaultBranch   string   `json:"default_branch,omitempty"`
+	HasCommits      bool     `json:"has_commits"`
+	EnvCopyPatterns []string `json:"env_copy_patterns,omitempty"`
+	CreatedAtUnix   int64    `json:"created_at_unix"`
+}
+
+// ThreadMeta stores persistent metadata for one Agent conversation thread.
+type ThreadMeta struct {
+	ID              string        `json:"id"`
+	SessionID       string        `json:"session_id"`
+	SessionToken    string        `json:"session_token"`
+	ProjectID       string        `json:"project_id"`
+	AgentKind       string        `json:"agent_kind"` // "claude" | "codex" | "antigravity" | "acp:<id>"
+	Title           string        `json:"title"`
+	BaseBranch      string        `json:"base_branch,omitempty"`
+	WorkBranch      string        `json:"work_branch,omitempty"`
+	WorkDir         string        `json:"work_dir,omitempty"`
+	WorkspaceMode   WorkspaceMode `json:"workspace_mode"`
+	NativeSessionID string        `json:"native_session_id,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	PermissionMode  string        `json:"permission_mode,omitempty"` // "ask" | "accept_edits" | "auto"
+	RouteScope      string        `json:"route_scope,omitempty"`     // "inherit" | "manual" | "failover" | "smart_burn"
+	TargetNodeID    string        `json:"target_node_id,omitempty"`
+	CreatedAtUnix   int64         `json:"created_at_unix"`
+	UpdatedAtUnix   int64         `json:"updated_at_unix"`
+	Archived        bool          `json:"archived,omitempty"`
+}
+
+// CustomAgentConfig configures a user-registered ACP-compatible Agent CLI shown in the left Agent rail.
+type CustomAgentConfig struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	DefaultModel  string            `json:"default_model,omitempty"`
+	ProviderHint  string            `json:"provider_hint,omitempty"` // "claude" | "codex" | "gemini"
+	CreatedAtUnix int64             `json:"created_at_unix"`
+}
+
+// PendingCleanupEntry tracks a deleted thread's worktree directory that could not be removed immediately
+// (e.g. held open by an external editor or language server on Windows) for background retry.
+type PendingCleanupEntry struct {
+	RepoRoot     string `json:"repo_root"`
+	WorktreeDir  string `json:"worktree_dir"`
+	WorkBranch   string `json:"work_branch,omitempty"`
+	AddedAtUnix  int64  `json:"added_at_unix"`
+	LastErrorMsg string `json:"last_error_msg,omitempty"`
+}
+
+// StudioPreferences stores purely local workbench layout & default preferences.
+type StudioPreferences struct {
+	ActiveAgentKind     string  `json:"active_agent_kind,omitempty"`
+	ActiveThreadID      string  `json:"active_thread_id,omitempty"`
+	SidebarWidth        float32 `json:"sidebar_width,omitempty"`
+	DiffWidth           float32 `json:"diff_width,omitempty"`
+	TerminalHeight      float32 `json:"terminal_height,omitempty"`
+	DiffOpen            bool    `json:"diff_open"`
+	TerminalOpen        bool    `json:"terminal_open"`
+	DefaultWorktreeRoot string  `json:"default_worktree_root,omitempty"`
+}
+
+// Index is persisted atomically at <AppDataDir>/studio/index.json.
+type Index struct {
+	Version        int                   `json:"version"`
+	Projects       []Project             `json:"projects"`
+	Threads        []ThreadMeta          `json:"threads"`
+	CustomAgents   []CustomAgentConfig   `json:"custom_agents,omitempty"`
+	PendingCleanup []PendingCleanupEntry `json:"pending_cleanup,omitempty"`
+	Preferences    StudioPreferences     `json:"preferences"`
+}
+
+// StoredEvent is one compact block-level record persisted in threads/<threadID>.jsonl.
+type StoredEvent struct {
+	Seq       uint64          `json:"seq"`
+	Type      string          `json:"type"`
+	TurnID    string          `json:"turn_id,omitempty"`
+	Timestamp int64           `json:"ts"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+// Store provides zero-CGO pure-local JSON/JSONL persistence under <AppDataDir>/studio/.
+type Store struct {
+	mu         sync.RWMutex
+	rootDir    string
+	indexPath  string
+	threadsDir string
+	runtimeDir string
+	index      Index
+}
+
+// Open initializes the local studio directory, cleans stale crash-leftover runtime token files,
+// and loads index.json.
+func Open(appDataDir string) (*Store, error) {
+	if strings.TrimSpace(appDataDir) == "" {
+		return nil, errors.New("appDataDir is required")
+	}
+	root := filepath.Join(appDataDir, "studio")
+	threadsDir := filepath.Join(root, "threads")
+	runtimeDir := filepath.Join(root, "runtime")
+
+	for _, d := range []string{root, threadsDir, runtimeDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, fmt.Errorf("create studio dir %s: %w", d, err)
+		}
+	}
+
+	s := &Store{
+		rootDir:    root,
+		indexPath:  filepath.Join(root, "index.json"),
+		threadsDir: threadsDir,
+		runtimeDir: runtimeDir,
+		index: Index{
+			Version:  1,
+			Projects: []Project{},
+			Threads:  []ThreadMeta{},
+			Preferences: StudioPreferences{
+				ActiveAgentKind: "claude",
+				SidebarWidth:    264,
+				DiffWidth:       380,
+				TerminalHeight:  210,
+				DiffOpen:        true,
+				TerminalOpen:    false,
+			},
+		},
+	}
+
+	// Sweep any stale per-session runtime token files left from a prior abnormal exit.
+	_ = s.CleanupRuntimeDir()
+
+	if err := s.loadIndex(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) RootDir() string    { return s.rootDir }
+func (s *Store) RuntimeDir() string { return s.runtimeDir }
+
+// CleanupRuntimeDir removes all files/subdirectories inside <AppDataDir>/studio/runtime/.
+func (s *Store) CleanupRuntimeDir() error {
+	entries, err := os.ReadDir(s.runtimeDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		_ = os.RemoveAll(filepath.Join(s.runtimeDir, entry.Name()))
+	}
+	return nil
+}
+
+func (s *Store) loadIndex() error {
+	raw, err := os.ReadFile(s.indexPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read studio index: %w", err)
+	}
+	var idx Index
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return fmt.Errorf("parse studio index: %w", err)
+	}
+	if idx.Version <= 0 {
+		idx.Version = 1
+	}
+	if idx.Projects == nil {
+		idx.Projects = []Project{}
+	}
+	if idx.Threads == nil {
+		idx.Threads = []ThreadMeta{}
+	}
+	if idx.Preferences.ActiveAgentKind == "" {
+		idx.Preferences.ActiveAgentKind = "claude"
+	}
+	if idx.Preferences.SidebarWidth <= 0 {
+		idx.Preferences.SidebarWidth = 264
+	}
+	if idx.Preferences.DiffWidth <= 0 {
+		idx.Preferences.DiffWidth = 380
+	}
+	if idx.Preferences.TerminalHeight <= 0 {
+		idx.Preferences.TerminalHeight = 210
+	}
+	s.index = idx
+	return nil
+}
+
+func (s *Store) saveIndexLocked() error {
+	raw, err := json.MarshalIndent(s.index, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal studio index: %w", err)
+	}
+	tmp, err := os.CreateTemp(s.rootDir, "index-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp index: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, s.indexPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func (s *Store) ListProjects() []Project {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Project, len(s.index.Projects))
+	copy(out, s.index.Projects)
+	return out
+}
+
+func (s *Store) GetProject(id string) (Project, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.index.Projects {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Project{}, false
+}
+
+func (s *Store) UpsertProject(p Project) (Project, error) {
+	if strings.TrimSpace(p.ID) == "" {
+		p.ID = NewID("proj")
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		p.Name = filepath.Base(strings.TrimSpace(p.Path))
+	}
+	if p.CreatedAtUnix <= 0 {
+		p.CreatedAtUnix = time.Now().Unix()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := false
+	for i := range s.index.Projects {
+		if s.index.Projects[i].ID == p.ID {
+			s.index.Projects[i] = p
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.index.Projects = append(s.index.Projects, p)
+	}
+	if err := s.saveIndexLocked(); err != nil {
+		return Project{}, err
+	}
+	return p, nil
+}
+
+func (s *Store) DeleteProject(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index.Projects = slices.DeleteFunc(s.index.Projects, func(p Project) bool {
+		return p.ID == id
+	})
+	return s.saveIndexLocked()
+}
+
+func (s *Store) ListThreads(agentKind string) []ThreadMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	filter := strings.TrimSpace(agentKind)
+	out := make([]ThreadMeta, 0, len(s.index.Threads))
+	for _, th := range s.index.Threads {
+		if th.Archived {
+			continue
+		}
+		if filter != "" && th.AgentKind != filter {
+			continue
+		}
+		out = append(out, th)
+	}
+	slices.SortFunc(out, func(a, b ThreadMeta) int {
+		if a.UpdatedAtUnix != b.UpdatedAtUnix {
+			if a.UpdatedAtUnix > b.UpdatedAtUnix {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (s *Store) GetThread(id string) (ThreadMeta, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, th := range s.index.Threads {
+		if th.ID == id {
+			return th, true
+		}
+	}
+	return ThreadMeta{}, false
+}
+
+func (s *Store) UpsertThread(th ThreadMeta) (ThreadMeta, error) {
+	now := time.Now().Unix()
+	if strings.TrimSpace(th.ID) == "" {
+		th.ID = NewID("thr")
+	}
+	if strings.TrimSpace(th.SessionID) == "" {
+		th.SessionID = NewID("sess")
+	}
+	if strings.TrimSpace(th.SessionToken) == "" {
+		th.SessionToken = NewSessionToken()
+	}
+	if th.WorkspaceMode == "" {
+		th.WorkspaceMode = WorkspaceModeWorktree
+	}
+	if th.PermissionMode == "" {
+		th.PermissionMode = "accept_edits"
+	}
+	if th.RouteScope == "" {
+		th.RouteScope = "failover"
+	}
+	if th.CreatedAtUnix <= 0 {
+		th.CreatedAtUnix = now
+	}
+	th.UpdatedAtUnix = now
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := false
+	for i := range s.index.Threads {
+		if s.index.Threads[i].ID == th.ID {
+			s.index.Threads[i] = th
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.index.Threads = append(s.index.Threads, th)
+	}
+	if err := s.saveIndexLocked(); err != nil {
+		return ThreadMeta{}, err
+	}
+	return th, nil
+}
+
+func (s *Store) DeleteThread(id string) error {
+	s.mu.Lock()
+	s.index.Threads = slices.DeleteFunc(s.index.Threads, func(th ThreadMeta) bool {
+		return th.ID == id
+	})
+	err := s.saveIndexLocked()
+	s.mu.Unlock()
+
+	_ = os.Remove(s.threadLogPath(id))
+	_ = os.Remove(s.threadCheckpointPath(id))
+	return err
+}
+
+func (s *Store) ListCustomAgents() []CustomAgentConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]CustomAgentConfig, len(s.index.CustomAgents))
+	copy(out, s.index.CustomAgents)
+	return out
+}
+
+func (s *Store) UpsertCustomAgent(ag CustomAgentConfig) (CustomAgentConfig, error) {
+	if strings.TrimSpace(ag.ID) == "" {
+		ag.ID = NewID("acp")
+	}
+	if ag.CreatedAtUnix <= 0 {
+		ag.CreatedAtUnix = time.Now().Unix()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := false
+	for i := range s.index.CustomAgents {
+		if s.index.CustomAgents[i].ID == ag.ID {
+			s.index.CustomAgents[i] = ag
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.index.CustomAgents = append(s.index.CustomAgents, ag)
+	}
+	if err := s.saveIndexLocked(); err != nil {
+		return CustomAgentConfig{}, err
+	}
+	return ag, nil
+}
+
+func (s *Store) DeleteCustomAgent(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index.CustomAgents = slices.DeleteFunc(s.index.CustomAgents, func(a CustomAgentConfig) bool {
+		return a.ID == id
+	})
+	return s.saveIndexLocked()
+}
+
+func (s *Store) AddPendingCleanup(entry PendingCleanupEntry) error {
+	if entry.AddedAtUnix <= 0 {
+		entry.AddedAtUnix = time.Now().Unix()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.index.PendingCleanup {
+		if s.index.PendingCleanup[i].WorktreeDir == entry.WorktreeDir {
+			s.index.PendingCleanup[i] = entry
+			return s.saveIndexLocked()
+		}
+	}
+	s.index.PendingCleanup = append(s.index.PendingCleanup, entry)
+	return s.saveIndexLocked()
+}
+
+func (s *Store) ListPendingCleanup() []PendingCleanupEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PendingCleanupEntry, len(s.index.PendingCleanup))
+	copy(out, s.index.PendingCleanup)
+	return out
+}
+
+func (s *Store) RemovePendingCleanup(worktreeDir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.index.PendingCleanup = slices.DeleteFunc(s.index.PendingCleanup, func(e PendingCleanupEntry) bool {
+		return e.WorktreeDir == worktreeDir
+	})
+	return s.saveIndexLocked()
+}
+
+func (s *Store) Preferences() StudioPreferences {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.index.Preferences
+}
+
+func (s *Store) UpdatePreferences(fn func(*StudioPreferences)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn != nil {
+		fn(&s.index.Preferences)
+	}
+	return s.saveIndexLocked()
+}
+
+func (s *Store) threadLogPath(threadID string) string {
+	return filepath.Join(s.threadsDir, sanitizeFilename(threadID)+".jsonl")
+}
+
+func (s *Store) threadCheckpointPath(threadID string) string {
+	return filepath.Join(s.threadsDir, sanitizeFilename(threadID)+".checkpoint.json")
+}
+
+// AppendEvent appends one compact block-level record to threads/<threadID>.jsonl.
+func (s *Store) AppendEvent(threadID string, ev StoredEvent) error {
+	if strings.TrimSpace(threadID) == "" {
+		return errors.New("threadID is required")
+	}
+	if ev.Timestamp <= 0 {
+		ev.Timestamp = time.Now().Unix()
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(s.threadLogPath(threadID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(raw)
+	cErr := f.Close()
+	if wErr != nil {
+		return wErr
+	}
+	return cErr
+}
+
+// ReadEvents loads all block-level records for a thread (plus any unfinished crash checkpoint).
+func (s *Store) ReadEvents(threadID string) ([]StoredEvent, error) {
+	s.mu.RLock()
+	logPath := s.threadLogPath(threadID)
+	cpPath := s.threadCheckpointPath(threadID)
+	s.mu.RUnlock()
+
+	var events []StoredEvent
+	if f, err := os.Open(logPath); err == nil {
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var ev StoredEvent
+			if json.Unmarshal([]byte(line), &ev) == nil {
+				events = append(events, ev)
+			}
+		}
+		_ = f.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	if cpRaw, err := os.ReadFile(cpPath); err == nil && len(cpRaw) > 0 {
+		var cp StoredEvent
+		if json.Unmarshal(cpRaw, &cp) == nil {
+			events = append(events, cp)
+		}
+	}
+	return events, nil
+}
+
+// SaveCheckpoint writes a periodic crash-recovery snapshot of an in-progress streaming turn.
+func (s *Store) SaveCheckpoint(threadID string, ev StoredEvent) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.threadCheckpointPath(threadID), raw, 0o600)
+}
+
+// ClearCheckpoint deletes the temporary streaming turn checkpoint once turn_complete is committed.
+func (s *Store) ClearCheckpoint(threadID string) {
+	_ = os.Remove(s.threadCheckpointPath(threadID))
+}
+
+func NewID(prefix string) string {
+	buf := make([]byte, 6)
+	_, _ = rand.Read(buf)
+	return prefix + "_" + hex.EncodeToString(buf)
+}
+
+func NewSessionToken() string {
+	buf := make([]byte, 32)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+func sanitizeFilename(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "thread"
+	}
+	return b.String()
+}

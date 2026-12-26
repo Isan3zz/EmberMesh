@@ -42,6 +42,7 @@ type UIState struct {
 	FailoverToast *quota.FailoverEvent
 	ErrorToast    string
 	LoginURL      string
+	StandbyMode   bool
 
 	PendingConfirm *PendingConfirmState
 

@@ -537,15 +537,58 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 	ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
 }
 
+func (c *Controller) approvePendingNodesAsync(nodeIDs []string) {
+	ids := append([]string(nil), nodeIDs...)
+	go func() {
+		err := c.svc.ApproveExternalNodes(ids)
+		snap, _ := c.svc.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				c.state.ErrorToast = err.Error()
+			} else if snap != nil {
+				c.applySnapshotOnUI(snap)
+			}
+			c.wake.Invalidate()
+		})
+	}()
+}
+
 func (c *Controller) renderOnboardingAndAlerts(pal EmberPalette, snap *emapp.MeshSnapshot) {
-	needMeshStrip := snap != nil && snap.MeshState != "Running"
+	needMeshStrip := !c.state.StandbyMode && snap != nil && snap.MeshState != "Running"
+	hasStandby := c.state.StandbyMode
+	hasPendingComp := snap != nil && len(snap.PendingComplianceNodeIDs) > 0
 	hasFailover := c.state.FailoverToast != nil
 	hasErr := c.state.ErrorToast != ""
-	if !needMeshStrip && !hasFailover && !hasErr {
+	if !needMeshStrip && !hasStandby && !hasPendingComp && !hasFailover && !hasErr {
 		return
 	}
 
 	ui.Column().FillWidth().PadX(14).PadTop(8).Gap(6).Children(func() {
+		if hasStandby {
+			ui.Row().FillWidth().PadX(10).PadY(8).Items(ui.Center).Gap(8).Radius(10).
+				Background(pal.SurfaceCard).Border(1, pal.BorderActive).
+				Children(func() {
+					StatusDot(7, pal.SkyDot)
+					ui.Column().Grow(1).Gap(1).Children(func() {
+						ui.Text("内核正由 EmberMesh Studio 托管").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+						ui.Text("当前轻量待命，关闭 Studio 后将自动接管后台出借").FontSize(10).Color(pal.TextMuted)
+					})
+				})
+		}
+		if hasPendingComp {
+			pendingIDs := snap.PendingComplianceNodeIDs
+			ui.Row().FillWidth().PadX(10).PadY(8).Items(ui.Center).Justify(ui.Between).Gap(8).Radius(10).
+				Background(pal.AmberSoftBg).Border(1, pal.AmberBorder).
+				Children(func() {
+					ui.Column().Grow(1).Gap(1).Children(func() {
+						ui.Text(fmt.Sprintf("%d 台远端节点待合规确认", len(pendingIDs))).FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.AmberText)
+						ui.Text("确认前不会参与临期优先或自动转移候选").FontSize(10).Color(pal.TextSecondary)
+					})
+					if SmallActionBtn(pal, "全部确认", true, false, false).Clicked() {
+						c.approvePendingNodesAsync(pendingIDs)
+					}
+				})
+		}
 		if needMeshStrip {
 			title := "组网 · " + snap.MeshState
 			if snap.MeshState == "NeedsLogin" {

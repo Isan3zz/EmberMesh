@@ -1,0 +1,1196 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/app/iconpng"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/command"
+	"github.com/vivaui/viva/ui/desktop"
+	"github.com/vivaui/viva/ui/messagescroller"
+
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/gateway"
+	"embermesh/internal/quota"
+	emui "embermesh/internal/ui"
+	"embermesh/internal/ui/assets"
+	"embermesh/internal/workbench/bridge"
+	"embermesh/internal/workbench/store"
+)
+
+const (
+	StudioWindowTitle = "EmberMesh Studio"
+	StudioDefaultW    = 1280
+	StudioDefaultH    = 800
+	StudioMinW        = 960
+	StudioMinH        = 640
+	StudioTitlebarH   = 42
+	StudioAgentRailW  = 52
+	DefaultSidebarPos = 264
+	DefaultDiffWidth  = 380
+	DefaultTermHeight = 210
+)
+
+type commandItemAction struct {
+	Label    string
+	Shortcut string
+	Group    string
+	Run      func()
+}
+
+// StudioController drives the native Viva GPU EmberMesh Studio workbench window.
+type StudioController struct {
+	br    bridge.Bridge
+	st    *store.Store
+	hooks StudioHooks
+
+	vivaApp  *vapp.Application
+	window   *vapp.Window
+	wake     vapp.Invalidator
+	delivery vapp.Delivery
+
+	snapSlot   *vapp.Latest
+	streamSlot *vapp.Latest
+
+	theme        gfx.Theme
+	palette      emui.EmberPalette
+	settingsHost *emui.SettingsHost
+
+	sidebarSplit ui.SplitterState
+	diffSplit    ui.SplitterState
+	termSplit    ui.SplitterState
+
+	msgScroller messagescroller.State
+	cmdState    command.State
+	cmdActions  []commandItemAction
+
+	state StudioState
+
+	unsubBridge    func()
+	stopThemeWatch func()
+	pendingAllow   func()
+	closeMu        sync.Mutex
+	closed         bool
+}
+
+// NewStudioController constructs a StudioController wired to the given bridge and local store.
+func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *StudioController {
+	cfg := config.Default()
+	var snap *emapp.MeshSnapshot
+	mode := bridge.ModeEmbedded
+	if br != nil {
+		cfg = br.GetConfig()
+		snap, _ = br.GetMeshSnapshot()
+		mode = br.Mode()
+	}
+
+	prefs := store.StudioPreferences{
+		ActiveAgentKind: "claude",
+		SidebarWidth:    DefaultSidebarPos,
+		DiffWidth:       DefaultDiffWidth,
+		TerminalHeight:  DefaultTermHeight,
+		DiffOpen:        true,
+	}
+	var projects []store.Project
+	var threads []store.ThreadMeta
+	var customAgents []store.CustomAgentConfig
+	if st != nil {
+		prefs = st.Preferences()
+		projects = st.ListProjects()
+		threads = st.ListThreads("")
+		customAgents = st.ListCustomAgents()
+	}
+	if prefs.ActiveAgentKind == "" {
+		prefs.ActiveAgentKind = "claude"
+	}
+
+	c := &StudioController{
+		br:    br,
+		st:    st,
+		hooks: hooks,
+		sidebarSplit: ui.SplitterState{
+			Pos: maxFloat32(prefs.SidebarWidth, 210),
+		},
+		diffSplit: ui.SplitterState{
+			Pos: 620,
+		},
+		termSplit: ui.SplitterState{
+			Pos: 480,
+		},
+		state: StudioState{
+			Snapshot:             snap,
+			Config:               cfg,
+			BridgeMode:           mode,
+			ActiveAgentKind:      prefs.ActiveAgentKind,
+			ActiveThreadID:       prefs.ActiveThreadID,
+			Projects:             projects,
+			Threads:              threads,
+			CustomAgents:         customAgents,
+			CollapsedProjects:    make(map[string]bool),
+			RunningThreads:       make(map[string]bool),
+			MessagesByThread:     make(map[string][]*ChatMessage),
+			DiffOpen:             prefs.DiffOpen,
+			TerminalOpen:         prefs.TerminalOpen,
+			NewProjBranch:        "main",
+			NewAgentProviderHint: "gemini",
+			Draft: DraftChatState{
+				WorkspaceMode:   store.WorkspaceModeWorktree,
+				RouteScope:      "failover",
+				TargetNodeID:    "self",
+				FailoverEnabled: true,
+				PermissionMode:  "accept_edits",
+			},
+		},
+	}
+
+	c.snapSlot = c.delivery.NewLatest()
+	c.streamSlot = c.delivery.NewLatest()
+
+	// Ensure ActiveThreadID exists and matches ActiveAgentKind; otherwise open Direct New Chat Draft.
+	if c.state.ActiveThreadID != "" {
+		th := c.state.activeThread()
+		if th == nil || th.AgentKind != c.state.ActiveAgentKind {
+			c.state.ActiveThreadID = ""
+		}
+	}
+
+	// Default draft project & model.
+	c.initDraftDefaults()
+	c.recomputeTheme()
+
+	if br != nil {
+		c.settingsHost = emui.NewSettingsHost(br, c.postUI, func(tm config.ThemeMode) {
+			c.state.Config.ThemeMode = tm
+			c.recomputeTheme()
+			c.wake.Invalidate()
+		})
+		if snap != nil {
+			c.settingsHost.ApplySnapshot(snap)
+		}
+		c.unsubBridge = br.Subscribe(bridge.EventCallbacks{
+			OnSnapshot: func(s *emapp.MeshSnapshot) {
+				if s == nil {
+					return
+				}
+				c.postLatestSnapshot(func() {
+					c.ApplySnapshotOnUI(s)
+				})
+			},
+			OnFailover: func(ev quota.FailoverEvent) {
+				cp := ev
+				c.postUI(func() {
+					c.state.FailoverToast = &cp
+				})
+			},
+			OnModeChanged: func(m bridge.Mode) {
+				c.postUI(func() {
+					c.state.BridgeMode = m
+				})
+			},
+		})
+	}
+
+	c.msgScroller = messagescroller.State{
+		EarlierLabel: "回到顶部",
+		LaterLabel:   "跳至最新",
+		OnScroll: func(offset float32) {
+			c.msgScroller.Offset = offset
+		},
+	}
+
+	c.cmdState = command.State{
+		Options: command.Options{
+			Placeholder: "搜索线程、切换 Agent、算力节点或面板...",
+		},
+		Filter: func(query string) {
+			c.rebuildCommandResults(query)
+		},
+		Choose: func(idx int) {
+			if idx >= 0 && idx < len(c.cmdActions) {
+				act := c.cmdActions[idx]
+				c.state.ShowCommandPalette = false
+				if act.Run != nil {
+					act.Run()
+				}
+			}
+		},
+	}
+
+	return c
+}
+
+func (c *StudioController) initDraftDefaults() {
+	ag := c.state.activeAgent()
+	defModels := DefaultModelsForProvider(ag.ProviderKey)
+	if c.state.Draft.Model == "" && len(defModels) > 0 {
+		c.state.Draft.Model = defModels[0]
+	}
+	if c.state.Draft.ProjectID == "" && len(c.state.Projects) > 0 {
+		c.selectDraftProject(c.state.Projects[0].ID)
+	}
+}
+
+func (c *StudioController) selectDraftProject(projectID string) {
+	c.state.Draft.ProjectID = projectID
+	proj, ok := c.state.projectByID(projectID)
+	if !ok {
+		c.state.Draft.AvailableBranches = nil
+		c.state.Draft.BaseBranch = ""
+		return
+	}
+	branches := c.listProjectBranches(proj)
+	c.state.Draft.AvailableBranches = branches
+	if len(branches) > 0 {
+		c.state.Draft.BaseBranch = branches[0]
+	} else if proj.DefaultBranch != "" {
+		c.state.Draft.BaseBranch = proj.DefaultBranch
+	} else {
+		c.state.Draft.BaseBranch = "main"
+	}
+	if !proj.IsGitRepo || !proj.HasCommits {
+		c.state.Draft.WorkspaceMode = store.WorkspaceModeDirect
+	} else if c.state.Draft.WorkspaceMode == "" {
+		c.state.Draft.WorkspaceMode = store.WorkspaceModeWorktree
+	}
+}
+
+func (c *StudioController) listProjectBranches(proj store.Project) []string {
+	if c.hooks.ListBranches != nil {
+		if b := c.hooks.ListBranches(proj.Path); len(b) > 0 {
+			return b
+		}
+	}
+	if proj.DefaultBranch != "" {
+		return []string{proj.DefaultBranch}
+	}
+	if proj.IsGitRepo {
+		return []string{"main"}
+	}
+	return nil
+}
+
+// PageConfig returns the Viva ui.PageConfig used by both desktop runtime and headless tests.
+func (c *StudioController) PageConfig() ui.PageConfig {
+	return ui.PageConfig{
+		View:        c.renderRoot,
+		Theme:       &c.theme,
+		Invalidator: &c.wake,
+	}
+}
+
+// AttachWindowSync wires the controller's Invalidator, Delivery, and global keyboard shortcuts onto cfg.
+func (c *StudioController) AttachWindowSync(cfg vapp.Config) vapp.Config {
+	cfg.Invalidator = &c.wake
+	cfg.Delivery = &c.delivery
+	cfg.OnKey = c.handleGlobalKey
+	cfg.OnScroll = c.handleGlobalScroll
+	return cfg
+}
+
+// PostUI schedules fn on the Viva UI thread and triggers a repaint.
+func (c *StudioController) PostUI(fn func()) {
+	c.postUI(fn)
+}
+
+// PostLatestStream coalesces high-frequency streaming updates (text_delta / Diff / PTY) to at most once per frame.
+func (c *StudioController) PostLatestStream(fn func()) {
+	if c.streamSlot != nil {
+		c.delivery.PostLatest(c.streamSlot, func() {
+			fn()
+			c.wake.Invalidate()
+		})
+		return
+	}
+	c.postUI(fn)
+}
+
+func (c *StudioController) postUI(fn func()) {
+	c.delivery.Post(func() {
+		fn()
+		c.wake.Invalidate()
+	})
+}
+
+func (c *StudioController) postLatestSnapshot(fn func()) {
+	if c.snapSlot != nil {
+		c.delivery.PostLatest(c.snapSlot, func() {
+			fn()
+			c.wake.Invalidate()
+		})
+		return
+	}
+	c.postUI(fn)
+}
+
+// WakeFromSecondInstance brings the running Studio window forward on duplicate launch.
+func (c *StudioController) WakeFromSecondInstance() {
+	c.postUI(func() {
+		if c.window != nil {
+			c.window.Show()
+		}
+	})
+}
+
+func (c *StudioController) recomputeTheme() {
+	mode := c.state.Config.ThemeMode
+	vapp.SetNativeAppearance(emui.NativeAppearanceFor(mode))
+	isDark := emui.ResolveIsDark(mode, vapp.SystemAppearance())
+	c.theme, c.palette = emui.BuildTheme(isDark)
+}
+
+// ApplySnapshotOnUI applies a new MeshSnapshot on the Viva UI thread.
+func (c *StudioController) ApplySnapshotOnUI(snap *emapp.MeshSnapshot) {
+	if snap == nil {
+		return
+	}
+	c.state.Snapshot = snap
+	if snap.ThemeMode != "" {
+		nextTheme := config.ThemeMode(snap.ThemeMode)
+		if nextTheme != c.state.Config.ThemeMode {
+			c.state.Config.ThemeMode = nextTheme
+			c.recomputeTheme()
+		}
+	}
+	if c.settingsHost != nil {
+		c.settingsHost.ApplySnapshot(snap)
+	}
+	c.wake.Invalidate()
+}
+
+// State returns a pointer to the current UI state (for StudioService / headless tests on the UI thread).
+func (c *StudioController) State() *StudioState {
+	return &c.state
+}
+
+// RefreshStoreData reloads projects, threads, and custom agents from store on the UI thread.
+func (c *StudioController) RefreshStoreData() {
+	if c.st == nil {
+		return
+	}
+	c.state.Projects = c.st.ListProjects()
+	c.state.Threads = c.st.ListThreads("")
+	c.state.CustomAgents = c.st.ListCustomAgents()
+	c.wake.Invalidate()
+}
+
+// Run opens the native Viva Studio window (WindowCustomTitlebar) and runs until exit.
+func (c *StudioController) Run(ctx context.Context) error {
+	winIcon, _ := iconpng.Decode(assets.AppIconPNG)
+	return vapp.RunApplication(func(application *vapp.Application) error {
+		c.vivaApp = application
+		emui.InstallEmbeddedFonts()
+		c.recomputeTheme()
+
+		winCfg := c.AttachWindowSync(vapp.Config{
+			Title:                 StudioWindowTitle,
+			Class:                 "embermesh-studio",
+			Icon:                  winIcon,
+			Width:                 StudioDefaultW,
+			Height:                StudioDefaultH,
+			MinWidth:              StudioMinW,
+			MinHeight:             StudioMinH,
+			WindowMode:            vapp.WindowCustomTitlebar,
+			TitlebarHeight:        StudioTitlebarH,
+			D3D11LowMemoryUploads: true,
+			ClearColor: vapp.Color{
+				Red:   float64(c.palette.BgCanvas.Red),
+				Green: float64(c.palette.BgCanvas.Green),
+				Blue:  float64(c.palette.BgCanvas.Blue),
+				Alpha: 1,
+			},
+			WindowControls: func() vapp.WindowControlsStyle {
+				return vapp.WindowControlsStyle{
+					Foreground:      c.palette.TextMuted,
+					Hover:           c.palette.SurfaceHover,
+					Pressed:         c.palette.SurfaceActive,
+					Close:           c.palette.RoseBar,
+					CloseForeground: c.palette.PrimaryBtnFg,
+				}
+			},
+			WindowBorderColor: func() vapp.Color {
+				b := c.palette.BorderCard
+				return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
+			},
+			OnCloseRequest: func(allow func()) {
+				// TECH_SPEC_WORKBENCH §3.4: ONLY warn on close when running Embedded AND external peers have active streams.
+				if c.br != nil && c.br.Mode() == bridge.ModeEmbedded && c.br.HasActiveBorrowedStreams() {
+					c.pendingAllow = allow
+					c.state.ShowCloseConfirm = true
+					c.wake.Invalidate()
+					return
+				}
+				c.persistLayoutPrefs()
+				allow()
+			},
+			OnClosed: func() {
+				c.Close()
+			},
+		})
+
+		win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
+		if err != nil {
+			return err
+		}
+		c.window = win
+		c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
+			c.recomputeTheme()
+			c.wake.Invalidate()
+		})
+
+		// Respect context cancellation if triggered externally.
+		go func() {
+			<-ctx.Done()
+			c.postUI(func() {
+				if c.vivaApp != nil {
+					c.vivaApp.Quit()
+				}
+			})
+		}()
+		return nil
+	})
+}
+
+func (c *StudioController) persistLayoutPrefs() {
+	if c.st == nil {
+		return
+	}
+	_ = c.st.UpdatePreferences(func(p *store.StudioPreferences) {
+		p.ActiveAgentKind = c.state.ActiveAgentKind
+		p.ActiveThreadID = c.state.ActiveThreadID
+		p.SidebarWidth = c.sidebarSplit.Pos
+		p.DiffOpen = c.state.DiffOpen
+		p.TerminalOpen = c.state.TerminalOpen
+	})
+}
+
+// Close releases subscriptions, settings OAuth pollers, and closes the underlying bridge.
+func (c *StudioController) Close() {
+	c.closeMu.Lock()
+	if c.closed {
+		c.closeMu.Unlock()
+		return
+	}
+	c.closed = true
+	c.closeMu.Unlock()
+
+	if c.stopThemeWatch != nil {
+		c.stopThemeWatch()
+		c.stopThemeWatch = nil
+	}
+	if c.unsubBridge != nil {
+		c.unsubBridge()
+		c.unsubBridge = nil
+	}
+	if c.settingsHost != nil {
+		c.settingsHost.Stop()
+	}
+	if c.br != nil {
+		_ = c.br.Close()
+	}
+}
+
+func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
+	if ev.Release {
+		return gfx.EventResult{}
+	}
+	cmdOrCtrl := (ev.Modifiers & gfx.ModifierControl) != 0
+	if runtime.GOOS == "darwin" {
+		cmdOrCtrl = (ev.Modifiers & gfx.ModifierMeta) != 0
+	}
+	if cmdOrCtrl && (ev.Key == gfx.Key('k') || ev.Key == gfx.Key('K')) {
+		c.openCommandPalette()
+		c.wake.Invalidate()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if cmdOrCtrl && ev.Key == gfx.Key('`') {
+		c.state.TerminalOpen = !c.state.TerminalOpen
+		c.persistLayoutPrefs()
+		c.wake.Invalidate()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if ev.Key == gfx.KeyEscape {
+		if c.state.ShowCommandPalette {
+			c.state.ShowCommandPalette = false
+			c.wake.Invalidate()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if c.state.ShowComputePopover {
+			c.state.ShowComputePopover = false
+			c.wake.Invalidate()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{}
+}
+
+func (c *StudioController) handleGlobalScroll(ev gfx.ScrollEvent) gfx.EventResult {
+	if c.msgScroller.Contains(ev.X, ev.Y) {
+		return c.msgScroller.Wheel(ev)
+	}
+	return gfx.EventResult{}
+}
+
+// Actions shared across views:
+
+func (c *StudioController) switchAgent(agentKind string) {
+	if c.state.ActiveAgentKind == agentKind {
+		return
+	}
+	c.state.ActiveAgentKind = agentKind
+	// Switch to most recent thread for this Agent or direct Draft New Chat page.
+	c.state.ActiveThreadID = ""
+	ag := c.state.activeAgent()
+	defModels := DefaultModelsForProvider(ag.ProviderKey)
+	if len(defModels) > 0 {
+		c.state.Draft.Model = defModels[0]
+	}
+	c.persistLayoutPrefs()
+	if c.hooks.OnThreadSelected != nil {
+		c.hooks.OnThreadSelected(nil)
+	}
+}
+
+func (c *StudioController) openNewDraftChat(projectID string) {
+	c.state.ActiveThreadID = ""
+	if projectID != "" {
+		c.selectDraftProject(projectID)
+	} else if c.state.Draft.ProjectID == "" && len(c.state.Projects) > 0 {
+		c.selectDraftProject(c.state.Projects[0].ID)
+	}
+	if c.hooks.OnThreadSelected != nil {
+		c.hooks.OnThreadSelected(nil)
+	}
+}
+
+func (c *StudioController) selectThread(threadID string) {
+	c.state.ActiveThreadID = threadID
+	c.persistLayoutPrefs()
+	if c.hooks.OnThreadSelected != nil {
+		c.hooks.OnThreadSelected(c.state.activeThread())
+	}
+}
+
+func (c *StudioController) cycleThemeAsync() {
+	cur := c.state.Config.ThemeMode
+	var next config.ThemeMode
+	switch cur {
+	case config.ThemeModeSystem:
+		next = config.ThemeModeLight
+	case config.ThemeModeLight:
+		next = config.ThemeModeDark
+	default:
+		next = config.ThemeModeSystem
+	}
+	c.state.Config.ThemeMode = next
+	c.recomputeTheme()
+	c.wake.Invalidate()
+	if c.br != nil {
+		go func() {
+			if err := c.br.SetThemeMode(string(next)); err != nil {
+				c.postUI(func() {
+					c.state.ToastText = err.Error()
+					c.state.ToastOK = false
+				})
+			}
+		}()
+	}
+}
+
+func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string) {
+	scope := "failover"
+	if th := c.state.activeThread(); th != nil {
+		if th.RouteScope == "manual" {
+			scope = "manual"
+		}
+	} else if !c.state.Draft.FailoverEnabled {
+		scope = "manual"
+	}
+
+	// Enforce corporate confidentiality approval on first switch to an unapproved external node.
+	if !node.IsSelf && !node.IsApproved {
+		c.state.ShowComputePopover = false
+		c.state.PendingCompliance = &ComplianceRequest{
+			IsBatch:     false,
+			SingleNode:  node,
+			TargetModel: model,
+			Scope:       scope,
+		}
+		return
+	}
+
+	targetID := "self"
+	if !node.IsSelf {
+		targetID = node.NodeID
+	}
+	c.applyComputeSelection(scope, targetID, model)
+	c.state.ShowComputePopover = false
+}
+
+func (c *StudioController) selectSmartBurn() {
+	_, _, curModel := c.state.currentRoute()
+	c.applyComputeSelection("smart_burn", "", curModel)
+	c.state.ShowComputePopover = false
+}
+
+func (c *StudioController) toggleFailover(enabled bool) {
+	scope, targetID, model := c.state.currentRoute()
+	if scope == "smart_burn" {
+		return // Smart Burn inherently includes failover.
+	}
+	nextScope := "manual"
+	if enabled {
+		nextScope = "failover"
+	}
+	c.state.Draft.FailoverEnabled = enabled
+	c.applyComputeSelection(nextScope, targetID, model)
+}
+
+func (c *StudioController) applyComputeSelection(scope, targetNodeID, model string) {
+	if th := c.state.activeThread(); th != nil {
+		prevModel := th.Model
+		th.RouteScope = scope
+		th.TargetNodeID = targetNodeID
+		if model != "" {
+			th.Model = model
+		}
+		thCopy := *th
+		if c.st != nil {
+			if saved, err := c.st.UpsertThread(thCopy); err == nil {
+				*th = saved
+				thCopy = saved
+			}
+		}
+		if c.br != nil {
+			go func() {
+				_, _ = c.br.SetSessionRoute(gateway.SessionRoutePolicy{
+					SessionID:    thCopy.SessionID,
+					Scope:        gateway.SessionRouteScope(thCopy.RouteScope),
+					TargetNodeID: thCopy.TargetNodeID,
+					Label:        thCopy.Title,
+					SessionToken: thCopy.SessionToken,
+				})
+			}()
+		}
+		if model != "" && model != prevModel && c.hooks.SwitchModel != nil {
+			go func() {
+				_ = c.hooks.SwitchModel(thCopy, model)
+			}()
+		}
+		return
+	}
+
+	c.state.Draft.RouteScope = scope
+	c.state.Draft.TargetNodeID = targetNodeID
+	c.state.Draft.FailoverEnabled = scope != "manual"
+	if model != "" {
+		c.state.Draft.Model = model
+	}
+}
+
+func (c *StudioController) saveNodeAliasAsync(nodeID, alias string) {
+	c.state.EditingAliasNodeID = ""
+	c.state.EditingAliasInput = ""
+	if c.br == nil {
+		return
+	}
+	go func() {
+		err := c.br.SetNodeAlias(nodeID, alias)
+		snap, _ := c.br.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				c.state.ToastText = err.Error()
+				c.state.ToastOK = false
+			} else if snap != nil {
+				c.ApplySnapshotOnUI(snap)
+			}
+		})
+	}()
+}
+
+func (c *StudioController) approveComplianceAsync(req ComplianceRequest) {
+	c.state.PendingCompliance = nil
+	if c.br == nil {
+		return
+	}
+	var ids []string
+	if req.IsBatch {
+		ids = append(ids, req.NodeIDs...)
+	} else {
+		ids = []string{req.SingleNode.NodeID}
+	}
+	go func() {
+		err := c.br.ApproveExternalNodes(ids)
+		snap, _ := c.br.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				c.state.ToastText = err.Error()
+				c.state.ToastOK = false
+				return
+			}
+			if snap != nil {
+				c.ApplySnapshotOnUI(snap)
+			}
+			if !req.IsBatch {
+				scope := req.Scope
+				if scope == "" {
+					scope = "failover"
+				}
+				c.applyComputeSelection(scope, req.SingleNode.NodeID, req.TargetModel)
+			}
+		})
+	}()
+}
+
+func (c *StudioController) submitNewProject() {
+	rawPath := strings.TrimSpace(c.state.NewProjPath)
+	rawName := strings.TrimSpace(c.state.NewProjName)
+	if rawPath == "" {
+		c.state.NewProjError = "请输入项目路径"
+		return
+	}
+	fullPath := rawPath
+	if c.state.NewProjModeCreate && rawName != "" && filepath.Base(rawPath) != rawName {
+		fullPath = filepath.Join(rawPath, rawName)
+	}
+	if rawName == "" {
+		rawName = filepath.Base(fullPath)
+	}
+
+	var proj store.Project
+	var err error
+	if c.hooks.CreateOrImportProject != nil {
+		proj, err = c.hooks.CreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
+	} else {
+		proj, err = defaultCreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
+	}
+	if err != nil {
+		c.state.NewProjError = err.Error()
+		return
+	}
+	if c.st != nil {
+		saved, saveErr := c.st.UpsertProject(proj)
+		if saveErr != nil {
+			c.state.NewProjError = saveErr.Error()
+			return
+		}
+		proj = saved
+		c.state.Projects = c.st.ListProjects()
+	} else {
+		c.state.Projects = append(c.state.Projects, proj)
+	}
+	c.state.ShowNewProjectDlg = false
+	c.state.NewProjError = ""
+	c.state.NewProjName = ""
+	c.state.NewProjPath = ""
+	c.selectDraftProject(proj.ID)
+	c.state.ToastText = fmt.Sprintf("已添加项目「%s」", proj.Name)
+	c.state.ToastOK = true
+}
+
+func defaultCreateOrImportProject(isCreate bool, name, fullPath string, initGit bool, initBranch string) (store.Project, error) {
+	if isCreate {
+		if err := os.MkdirAll(fullPath, 0o750); err != nil {
+			return store.Project{}, fmt.Errorf("创建目录失败: %w", err)
+		}
+		if initGit {
+			br := initBranch
+			if br == "" {
+				br = "main"
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "git", "init", "-b", br, fullPath)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return store.Project{}, fmt.Errorf("git init 失败: %w (%s)", err, strings.TrimSpace(string(out)))
+			}
+		}
+	} else {
+		info, err := os.Stat(fullPath)
+		if err != nil || !info.IsDir() {
+			return store.Project{}, fmt.Errorf("目录不存在或无法访问: %s", fullPath)
+		}
+	}
+
+	isGit := false
+	hasCommits := false
+	defBranch := initBranch
+	if _, err := os.Stat(filepath.Join(fullPath, ".git")); err == nil {
+		isGit = true
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, "git", "-C", fullPath, "rev-parse", "--verify", "HEAD").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
+			hasCommits = true
+		}
+		if out, err := exec.CommandContext(ctx, "git", "-C", fullPath, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
+			if b := strings.TrimSpace(string(out)); b != "" {
+				defBranch = b
+			}
+		}
+	}
+	if defBranch == "" {
+		defBranch = "main"
+	}
+	return store.Project{
+		Name:          name,
+		Path:          fullPath,
+		IsGitRepo:     isGit,
+		DefaultBranch: defBranch,
+		HasCommits:    hasCommits,
+	}, nil
+}
+
+func (c *StudioController) submitNewCustomAgent() {
+	name := strings.TrimSpace(c.state.NewAgentName)
+	cmd := strings.TrimSpace(c.state.NewAgentCommand)
+	if name == "" || cmd == "" {
+		c.state.NewAgentError = "请填写 Agent 名称与启动命令"
+		return
+	}
+	var args []string
+	if rawArgs := strings.TrimSpace(c.state.NewAgentArgs); rawArgs != "" {
+		args = strings.Fields(rawArgs)
+	}
+	ag := store.CustomAgentConfig{
+		Name:         name,
+		Command:      cmd,
+		Args:         args,
+		ProviderHint: c.state.NewAgentProviderHint,
+	}
+	if c.st != nil {
+		saved, err := c.st.UpsertCustomAgent(ag)
+		if err != nil {
+			c.state.NewAgentError = err.Error()
+			return
+		}
+		ag = saved
+		c.state.CustomAgents = c.st.ListCustomAgents()
+	} else {
+		ag.ID = store.NewID("acp")
+		c.state.CustomAgents = append(c.state.CustomAgents, ag)
+	}
+	c.state.ShowAddAgentDlg = false
+	c.state.NewAgentError = ""
+	c.state.NewAgentName = ""
+	c.state.NewAgentCommand = ""
+	c.state.NewAgentArgs = ""
+	c.switchAgent("acp:" + ag.ID)
+}
+
+func (c *StudioController) sendComposerMessage() {
+	text := strings.TrimSpace(c.state.ComposerText)
+	if text == "" {
+		return
+	}
+	c.state.ComposerText = ""
+
+	if th := c.state.activeThread(); th != nil {
+		turnID := store.NewID("turn")
+		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
+			TurnID: turnID,
+			Role:   "user",
+			Text:   text,
+		})
+		if c.hooks.SendPrompt != nil {
+			thCopy := *th
+			go func() {
+				if err := c.hooks.SendPrompt(thCopy, text); err != nil {
+					c.postUI(func() {
+						c.state.ToastText = err.Error()
+						c.state.ToastOK = false
+					})
+				}
+			}()
+		}
+		return
+	}
+
+	// Direct New Chat Draft -> lazy materialization on first message!
+	if c.state.Draft.ProjectID == "" {
+		c.state.ToastText = "请先在顶部选择一个项目（或点击 + 新建项目）"
+		c.state.ToastOK = false
+		c.state.ComposerText = text
+		return
+	}
+
+	draftCopy := c.state.Draft
+	agentKind := c.state.ActiveAgentKind
+
+	if c.hooks.MaterializeAndSend != nil {
+		go func() {
+			th, err := c.hooks.MaterializeAndSend(agentKind, draftCopy, text)
+			c.postUI(func() {
+				if err != nil {
+					c.state.ToastText = err.Error()
+					c.state.ToastOK = false
+					c.state.ComposerText = text
+					return
+				}
+				if th != nil {
+					c.RefreshStoreData()
+					c.state.ActiveThreadID = th.ID
+					c.persistLayoutPrefs()
+					c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
+						TurnID: store.NewID("turn"),
+						Role:   "user",
+						Text:   text,
+					})
+				}
+			})
+		}()
+		return
+	}
+
+	// Phase 1 built-in local thread materialization fallback (replaced by StudioService in Phase 2/3).
+	proj, _ := c.state.projectByID(draftCopy.ProjectID)
+	title := text
+	if r := []rune(title); len(r) > 28 {
+		title = string(r[:28]) + "…"
+	}
+	workBranch := draftCopy.BaseBranch
+	if draftCopy.WorkspaceMode == store.WorkspaceModeWorktree {
+		workBranch = "ember/" + store.NewID("wt")[3:7]
+	}
+	th := store.ThreadMeta{
+		ProjectID:      draftCopy.ProjectID,
+		AgentKind:      agentKind,
+		Title:          title,
+		BaseBranch:     draftCopy.BaseBranch,
+		WorkBranch:     workBranch,
+		WorkDir:        proj.Path,
+		WorkspaceMode:  draftCopy.WorkspaceMode,
+		Model:          draftCopy.Model,
+		PermissionMode: draftCopy.PermissionMode,
+		RouteScope:     draftCopy.RouteScope,
+		TargetNodeID:   draftCopy.TargetNodeID,
+	}
+	if c.st != nil {
+		if saved, err := c.st.UpsertThread(th); err == nil {
+			th = saved
+			c.state.Threads = c.st.ListThreads("")
+		}
+	} else {
+		th.ID = store.NewID("thr")
+		th.SessionID = store.NewID("sess")
+		th.SessionToken = store.NewSessionToken()
+		c.state.Threads = append([]store.ThreadMeta{th}, c.state.Threads...)
+	}
+	c.state.ActiveThreadID = th.ID
+	c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
+		TurnID: store.NewID("turn"),
+		Role:   "user",
+		Text:   text,
+	})
+	if c.br != nil {
+		go func() {
+			_, _ = c.br.SetSessionRoute(gateway.SessionRoutePolicy{
+				SessionID:    th.SessionID,
+				Scope:        gateway.SessionRouteScope(th.RouteScope),
+				TargetNodeID: th.TargetNodeID,
+				Label:        th.Title,
+				SessionToken: th.SessionToken,
+			})
+		}()
+	}
+}
+
+func (c *StudioController) deleteThread(threadID string) {
+	var target *store.ThreadMeta
+	for i := range c.state.Threads {
+		if c.state.Threads[i].ID == threadID {
+			cp := c.state.Threads[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	if c.state.ActiveThreadID == threadID {
+		c.state.ActiveThreadID = ""
+	}
+	delete(c.state.MessagesByThread, threadID)
+	if c.st != nil {
+		_ = c.st.DeleteThread(threadID)
+		c.state.Threads = c.st.ListThreads("")
+	}
+	if c.br != nil && target.SessionID != "" {
+		go func() { _ = c.br.DeleteSessionRoute(target.SessionID) }()
+	}
+	if c.hooks.DeleteThreadWorkspace != nil {
+		go func() { _ = c.hooks.DeleteThreadWorkspace(*target) }()
+	}
+}
+
+func (c *StudioController) openCommandPalette() {
+	c.state.ShowCommandPalette = true
+	c.cmdState.Query = ""
+	c.cmdState.Selected = 0
+	c.rebuildCommandResults("")
+}
+
+func (c *StudioController) rebuildCommandResults(query string) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	c.cmdState.Clear()
+	c.cmdActions = c.cmdActions[:0]
+
+	addGroup := func(title string, items []commandItemAction) {
+		var matched []commandItemAction
+		for _, it := range items {
+			if q == "" || strings.Contains(strings.ToLower(it.Label), q) {
+				matched = append(matched, it)
+			}
+		}
+		if len(matched) == 0 {
+			return
+		}
+		c.cmdState.Group(title)
+		for _, it := range matched {
+			c.cmdActions = append(c.cmdActions, it)
+			c.cmdState.Item(it.Label, it.Shortcut)
+		}
+	}
+
+	addGroup("快捷操作", []commandItemAction{
+		{Label: "新建对话", Shortcut: "New", Run: func() { c.openNewDraftChat("") }},
+		{Label: "新建 / 导入本地项目", Shortcut: "Proj", Run: func() { c.state.ShowNewProjectDlg = true }},
+		{Label: "切换右侧 Diff 面板", Shortcut: "Diff", Run: func() { c.state.DiffOpen = !c.state.DiffOpen }},
+		{Label: "切换底部终端面板", Shortcut: "Ctrl+`", Run: func() { c.state.TerminalOpen = !c.state.TerminalOpen }},
+		{Label: "切换深浅外观主题", Shortcut: "Theme", Run: func() { c.cycleThemeAsync() }},
+		{Label: "打开本机出借主权抽屉", Shortcut: "Lend", Run: func() { c.state.ShowLendingDrawer = true }},
+		{Label: "打开账号与网络设置", Shortcut: "Settings", Run: func() { c.openSettingsModal(SettingsTabAccounts) }},
+	})
+
+	var agentItems []commandItemAction
+	for _, ag := range c.state.allAgents() {
+		kind := ag.Kind
+		agentItems = append(agentItems, commandItemAction{
+			Label:    "切换 Agent: " + ag.Name,
+			Shortcut: ag.ShortGlyph,
+			Run:      func() { c.switchAgent(kind) },
+		})
+	}
+	addGroup("Agent", agentItems)
+
+	var nodeItems []commandItemAction
+	nodeItems = append(nodeItems, commandItemAction{
+		Label:    "切换算力策略: 临期优先 (Smart Burn)",
+		Shortcut: "Auto",
+		Run:      func() { c.selectSmartBurn() },
+	})
+	if snap := c.state.Snapshot; snap != nil {
+		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
+		for _, n := range nodes {
+			node := n
+			if !node.IsSelf && !node.Online {
+				continue
+			}
+			name := nodeDisplayName(node, snap.NodeAliases)
+			nodeItems = append(nodeItems, commandItemAction{
+				Label: "切换算力节点: " + name,
+				Run: func() {
+					_, _, curModel := c.state.currentRoute()
+					c.selectNodeAndModel(node, curModel)
+				},
+			})
+		}
+	}
+	addGroup("算力节点", nodeItems)
+
+	if len(c.cmdActions) == 0 {
+		c.cmdState.Empty("没有匹配的命令")
+	}
+}
+
+func (c *StudioController) openSettingsModal(tab SettingsTab) {
+	c.state.SettingsTab = tab
+	c.state.ShowSettingsModal = true
+	if c.settingsHost != nil {
+		if tab == SettingsTabAccounts {
+			c.settingsHost.RefreshAccounts()
+		} else {
+			c.settingsHost.SyncNetworkForm()
+		}
+	}
+}
+
+func (c *StudioController) takeoverEmbeddedAsync() {
+	if c.br == nil {
+		return
+	}
+	go func() {
+		err := c.br.TakeoverEmbedded(context.Background())
+		c.postUI(func() {
+			if err != nil {
+				c.state.ToastText = "进程内接管内核失败: " + err.Error()
+				c.state.ToastOK = false
+			} else {
+				c.state.BridgeMode = c.br.Mode()
+				c.state.ToastText = "已切换为进程内独立内核"
+				c.state.ToastOK = true
+			}
+		})
+	}()
+}
+
+// renderRoot paints the full Studio layout: 42px custom titlebar + (52px Agent rail | Sidebar | Workspace | Diff) + drawers/modals.
+func (c *StudioController) renderRoot() {
+	pal := c.palette
+	ui.Stack().Fill().Background(pal.BgCanvas).Children(func() {
+		ui.Column().Fill().Children(func() {
+			c.renderTopBar(pal)
+			ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
+
+			// Main body: 52px Agent Rail + Resizable Sidebar + Center/Right Workspace
+			ui.Row().Grow(1).FillWidth().Children(func() {
+				c.renderAgentRail(pal)
+				ui.Column().Width(1).FillHeight().Background(pal.BorderSubtle)
+
+				ui.Row().Grow(1).FillHeight().Children(func() {
+					// Left project-grouped thread sidebar
+					ui.Column().Width(c.sidebarSplit.Pos).FillHeight().Background(pal.BgCanvas).Children(func() {
+						c.renderThreadSidebar(pal)
+					})
+					ui.Splitter(&c.sidebarSplit).Mins(200, 420)
+
+					// Center (+ optional bottom terminal) + optional right Diff pane
+					ui.Row().Grow(1).FillHeight().Children(func() {
+						if c.state.DiffOpen {
+							ui.Column().Width(c.diffSplit.Pos).FillHeight().Children(func() {
+								c.renderCenterColumn(pal)
+							})
+							ui.Splitter(&c.diffSplit).Mins(340, 260)
+							ui.Column().Grow(1).FillHeight().Background(pal.BgCanvas).Children(func() {
+								c.renderDiffPane(pal)
+							})
+						} else {
+							ui.Column().Grow(1).FillHeight().Children(func() {
+								c.renderCenterColumn(pal)
+							})
+						}
+					})
+				})
+			})
+		})
+
+		// Overlays: Sovereign Lending Drawer, Settings Dialog, Project/ACP Dialogs, Command Palette, Compliance Modal.
+		c.renderOverlays(pal)
+	})
+}
+
+func maxFloat32(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
+}

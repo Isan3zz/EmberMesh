@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math"
 	"runtime"
@@ -27,9 +28,9 @@ const (
 	MiniWindowHeight = 72
 )
 
-// Controller bridges AppService and the Viva native GPU window + status item loop.
+// Controller bridges TrayBackend and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc           *emapp.AppService
+	svc           TrayBackend
 	baseTrayIcon  []byte
 	lightTrayIcon []byte
 	startSilent   bool
@@ -42,6 +43,11 @@ type Controller struct {
 
 	snapSlot *vapp.Latest
 	traySlot *vapp.Latest
+
+	customPostUI          func(func())
+	onExternalThemeChange func(config.ThemeMode)
+	embeddedClose         func()
+	standbyCancel         context.CancelFunc
 
 	theme   gfx.Theme
 	palette EmberPalette
@@ -63,7 +69,7 @@ type Controller struct {
 }
 
 // NewController creates a Viva UI controller bound to svc.
-func NewController(svc *emapp.AppService, baseTrayIcon []byte, startSilent bool) *Controller {
+func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Controller {
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
 	c := &Controller{
@@ -280,8 +286,16 @@ func (c *Controller) Run(ctx context.Context) error {
 		}
 
 		// Launch background mesh + embedded CPA runtime without blocking initial window creation.
+		// If kernel.lock is already held by standalone EmberMesh Studio, enter lightweight standby
+		// mode without touching tsnet/CPA and poll every 1s to take over seamlessly once Studio exits.
+		runCtx, runCancel := context.WithCancel(ctx)
+		c.standbyCancel = runCancel
 		go func() {
-			if err := c.svc.Start(ctx); err != nil {
+			if err := c.svc.Start(runCtx); err != nil {
+				if errors.Is(err, emapp.ErrKernelLocked) {
+					c.enterStandbyTakeoverLoop(runCtx)
+					return
+				}
 				log.Printf("embermesh: service start error: %v", err)
 				c.postUI(func() {
 					c.state.ErrorToast = err.Error()
@@ -537,6 +551,10 @@ func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
 
 // Quit gracefully shuts down the embedded gateway/CPA/tsnet services and exits the Viva loop.
 func (c *Controller) Quit() {
+	if c.standbyCancel != nil {
+		c.standbyCancel()
+		c.standbyCancel = nil
+	}
 	c.stopAccountsOAuthPoll()
 	c.stopPolicyTunerTimer()
 	if c.tray != nil {
@@ -551,7 +569,50 @@ func (c *Controller) Quit() {
 	}()
 }
 
+func (c *Controller) enterStandbyTakeoverLoop(ctx context.Context) {
+	c.postUI(func() {
+		c.state.StandbyMode = true
+		if c.tray != nil {
+			c.tray.SetTooltip("EmberMesh · 内核正由 EmberMesh Studio 托管，关闭 Studio 后自动接管")
+		}
+	})
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			err := c.svc.Start(ctx)
+			if errors.Is(err, emapp.ErrKernelLocked) {
+				continue
+			}
+			if err != nil {
+				log.Printf("embermesh: standby takeover error: %v", err)
+				c.postUI(func() {
+					c.state.StandbyMode = false
+					c.state.ErrorToast = err.Error()
+				})
+				return
+			}
+			snap, _ := c.svc.GetMeshSnapshot()
+			c.postUI(func() {
+				c.state.StandbyMode = false
+				if snap != nil {
+					c.applySnapshotOnUI(snap)
+				}
+			})
+			return
+		}
+	}
+}
+
 func (c *Controller) postUI(fn func()) {
+	if c.customPostUI != nil {
+		c.customPostUI(fn)
+		return
+	}
 	c.delivery.Post(func() {
 		fn()
 		c.wake.Invalidate()
@@ -587,8 +648,12 @@ func (c *Controller) postAfter(d time.Duration, fn func()) func() {
 
 func (c *Controller) setThemeAsync(mode config.ThemeMode) {
 	c.state.Config.ThemeMode = mode
-	c.recomputeTheme()
-	c.wake.Invalidate()
+	if c.onExternalThemeChange != nil {
+		c.onExternalThemeChange(mode)
+	} else {
+		c.recomputeTheme()
+		c.wake.Invalidate()
+	}
 	go func() {
 		if err := c.svc.SetThemeMode(string(mode)); err != nil {
 			c.postUI(func() {
