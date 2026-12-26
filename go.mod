@@ -3,6 +3,7 @@ module embermesh
 go 1.27.4
 
 require (
+	github.com/gofrs/flock v0.13.1
 	github.com/router-for-me/CLIProxyAPI/v8 v8.1.37
 	github.com/vivaui/viva v0.7.1
 	golang.org/x/crypto v0.59.0
@@ -41,7 +42,6 @@ require (
 	github.com/go-playground/validator/v10 v10.20.0 // indirect
 	github.com/goccy/go-json v0.10.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
-	github.com/gofrs/flock v0.13.1 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect

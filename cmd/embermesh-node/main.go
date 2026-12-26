@@ -82,6 +82,7 @@ func run() error {
 	}
 
 	appService := app.NewAppService(cfg, dataDir, nil, nil, assets.TrayIconPNG, hooks)
+	appService.SetKernelRole("node")
 	startSilent := slices.Contains(os.Args[1:], "--silent") || slices.Contains(os.Args[1:], "--minimized")
 
 	ctrl := ui.NewController(appService, assets.TrayIconPNG, startSilent)
