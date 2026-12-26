@@ -1,0 +1,2757 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EmberMesh Studio</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* =====================================================================
+       EmberMesh Studio — High-Craft Tonal Design System (Dark & Light)
+       Far-Left Agent Rail · Project-Grouped Sidebar · Direct New Chat Page
+       Top Project & Branch Selectors · Unified Node×Model×Quota Selector
+       ===================================================================== */
+    #studio-app[data-theme="dark"] {
+      --bg-rail: #08080a;
+      --bg-app: #0a0a0c;
+      --bg-sidebar: #0e0e11;
+      --bg-canvas: #111114;
+      --bg-elevated: #16161a;
+      --bg-popover: #18181d;
+      --bg-composer: #151519;
+      --bg-code: #0c0c0f;
+      --bg-terminal: #0b0b0e;
+      --bg-hover: rgba(255, 255, 255, 0.048);
+      --bg-active: rgba(255, 255, 255, 0.082);
+      --bg-pill: rgba(255, 255, 255, 0.05);
+      --bg-user-bubble: #1b1b21;
+
+      --line-subtle: rgba(255, 255, 255, 0.055);
+      --line-default: rgba(255, 255, 255, 0.085);
+      --line-strong: rgba(255, 255, 255, 0.14);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+      --ink-1: #f4f4f6;
+      --ink-2: #a8a8b3;
+      --ink-3: #6c6c78;
+      --ink-4: #4b4b55;
+
+      --btn-primary-bg: #f4f4f6;
+      --btn-primary-fg: #0a0a0c;
+
+      --acc-emerald: #34d399;
+      --acc-amber: #f59e0b;
+      --acc-orange: #f97316;
+      --acc-violet: #a78bfa;
+      --acc-sky: #38bdf8;
+      --acc-rose: #fb7185;
+
+      --tint-emerald: rgba(52, 211, 153, 0.10);
+      --tint-amber: rgba(245, 158, 11, 0.11);
+      --tint-rose: rgba(251, 113, 133, 0.11);
+      --tint-sky: rgba(56, 189, 248, 0.10);
+
+      --diff-add-bg: rgba(34, 197, 94, 0.09);
+      --diff-add-bar: rgba(34, 197, 94, 0.45);
+      --diff-del-bg: rgba(244, 63, 94, 0.09);
+      --diff-del-bar: rgba(244, 63, 94, 0.45);
+
+      --syn-kw: #c084fc;
+      --syn-fn: #7dd3fc;
+      --syn-str: #86efac;
+      --syn-num: #fdba74;
+      --syn-com: #5c5c6a;
+      --syn-typ: #fcd34d;
+
+      --brand-squircle-bg: linear-gradient(160deg, #272a30 0%, #191b20 100%);
+      --brand-squircle-bd: rgba(255, 255, 255, 0.10);
+      --brand-silver-1: #eceef2;
+      --brand-silver-2: #cfd4dc;
+
+      --shadow-composer: 0 12px 32px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+      --shadow-popover: 0 24px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+
+    #studio-app[data-theme="light"] {
+      --bg-rail: #ececef;
+      --bg-app: #f3f3f5;
+      --bg-sidebar: #f6f6f8;
+      --bg-canvas: #ffffff;
+      --bg-elevated: #ffffff;
+      --bg-popover: #ffffff;
+      --bg-composer: #ffffff;
+      --bg-code: #f8f8fa;
+      --bg-terminal: #141418;
+      --bg-hover: rgba(15, 15, 20, 0.048);
+      --bg-active: rgba(15, 15, 20, 0.082);
+      --bg-pill: rgba(15, 15, 20, 0.045);
+      --bg-user-bubble: #f3f3f6;
+
+      --line-subtle: rgba(15, 15, 20, 0.065);
+      --line-default: rgba(15, 15, 20, 0.095);
+      --line-strong: rgba(15, 15, 20, 0.16);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+      --ink-1: #111114;
+      --ink-2: #52525c;
+      --ink-3: #838390;
+      --ink-4: #b0b0bc;
+
+      --btn-primary-bg: #141418;
+      --btn-primary-fg: #ffffff;
+
+      --acc-emerald: #059669;
+      --acc-amber: #d97706;
+      --acc-orange: #ea580c;
+      --acc-violet: #7c3aed;
+      --acc-sky: #0284c7;
+      --acc-rose: #e11d48;
+
+      --tint-emerald: rgba(5, 150, 105, 0.08);
+      --tint-amber: rgba(217, 119, 6, 0.09);
+      --tint-rose: rgba(225, 29, 72, 0.08);
+      --tint-sky: rgba(2, 132, 199, 0.08);
+
+      --diff-add-bg: rgba(16, 185, 129, 0.09);
+      --diff-add-bar: rgba(16, 185, 129, 0.55);
+      --diff-del-bg: rgba(225, 29, 72, 0.08);
+      --diff-del-bar: rgba(225, 29, 72, 0.50);
+
+      --syn-kw: #7c3aed;
+      --syn-fn: #0369a1;
+      --syn-str: #047857;
+      --syn-num: #c2410c;
+      --syn-com: #9494a3;
+      --syn-typ: #b45309;
+
+      --brand-squircle-bg: linear-gradient(160deg, #ffffff 0%, #f1f2f5 100%);
+      --brand-squircle-bd: rgba(15, 15, 20, 0.12);
+      --brand-silver-1: #52525b;
+      --brand-silver-2: #3f3f46;
+
+      --shadow-composer: 0 10px 28px rgba(15, 15, 25, 0.07), 0 1px 2px rgba(15, 15, 25, 0.04);
+      --shadow-popover: 0 20px 50px rgba(15, 15, 25, 0.14), 0 0 0 1px rgba(15, 15, 25, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%; width: 100%; margin: 0; padding: 0; overflow: hidden;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    #studio-app {
+      height: 100vh; width: 100vw;
+      background: var(--bg-app);
+      color: var(--ink-1);
+      display: flex; flex-direction: column; overflow: hidden;
+      font-size: 13px;
+    }
+
+    .mono {
+      font-family: "JetBrains Mono", "SF Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .em-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+    .em-scroll::-webkit-scrollbar-track { background: transparent; }
+    .em-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+    .em-scroll:hover::-webkit-scrollbar-thumb { background: var(--line-strong); }
+
+    .ghost-btn {
+      color: var(--ink-2);
+      border-radius: 7px;
+      transition: background 140ms ease, color 140ms ease;
+      cursor: pointer;
+    }
+    .ghost-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+    .ghost-btn.active { background: var(--bg-active); color: var(--ink-1); }
+
+    .surface-pill {
+      background: var(--bg-pill);
+      border: 1px solid var(--line-subtle);
+      color: var(--ink-2);
+      border-radius: 7px;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      cursor: pointer;
+    }
+    .surface-pill:hover {
+      background: var(--bg-active);
+      border-color: var(--line-default);
+      color: var(--ink-1);
+    }
+
+    .ctx-select-btn {
+      background: var(--bg-pill);
+      border: 1px solid var(--line-default);
+      color: var(--ink-1);
+      border-radius: 8px;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      cursor: pointer;
+    }
+    .ctx-select-btn:hover {
+      background: var(--bg-active);
+      border-color: var(--line-strong);
+    }
+    .ctx-select-btn.locked {
+      background: transparent;
+      border-color: transparent;
+      cursor: default;
+    }
+    .ctx-select-btn.locked:hover {
+      background: var(--bg-hover);
+      border-color: var(--line-subtle);
+    }
+
+    .rail-item {
+      position: relative;
+      width: 36px; height: 36px;
+      border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--ink-3);
+      transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+      cursor: pointer;
+    }
+    .rail-item:hover { background: var(--bg-hover); color: var(--ink-1); }
+    .rail-item.active {
+      background: var(--bg-active);
+      color: var(--ink-1);
+      box-shadow: var(--specular);
+    }
+    .rail-item.active::before {
+      content: "";
+      position: absolute; left: -8px; top: 9px; bottom: 9px; width: 2.5px;
+      border-radius: 0 3px 3px 0;
+      background: var(--ink-1);
+    }
+
+    .splitter-v {
+      width: 5px; margin: 0 -2px; cursor: col-resize; position: relative; z-index: 15; flex-shrink: 0;
+    }
+    .splitter-v::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
+      background: var(--line-subtle); transition: background 140ms ease, width 140ms ease;
+    }
+    .splitter-v:hover::after, .splitter-v.dragging::after { background: var(--ink-3); width: 2px; left: 1.5px; }
+
+    .splitter-h {
+      height: 5px; margin: -2px 0; cursor: row-resize; position: relative; z-index: 15; flex-shrink: 0;
+    }
+    .splitter-h::after {
+      content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 1px;
+      background: var(--line-subtle); transition: background 140ms ease, height 140ms ease;
+    }
+    .splitter-h:hover::after, .splitter-h.dragging::after { background: var(--ink-3); height: 2px; top: 1.5px; }
+
+    .composer-shell {
+      background: var(--bg-composer);
+      border: 1px solid var(--line-default);
+      box-shadow: var(--shadow-composer);
+      transition: border-color 180ms ease;
+    }
+    .composer-shell:focus-within { border-color: var(--line-strong); }
+
+    @keyframes softPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .pulse-soft { animation: softPulse 2.2s ease-in-out infinite; }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(5px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .pop-in { animation: popIn 150ms cubic-bezier(0.16, 1, 0.3, 1); }
+
+    .hunk-header .hunk-action { opacity: 0; transition: opacity 140ms ease; }
+    .hunk-block:hover .hunk-header .hunk-action { opacity: 1; }
+
+    .node-group-head .rename-trigger { opacity: 0; transition: opacity 120ms ease; }
+    .node-group-head:hover .rename-trigger { opacity: 1; }
+
+    .proj-group-head .proj-quick-add { opacity: 0.45; transition: opacity 120ms ease, background 120ms ease; }
+    .proj-group-head:hover .proj-quick-add { opacity: 1; }
+
+    .model-row:hover, .dropdown-opt:hover { background: var(--bg-hover) !important; }
+
+    input[type="range"].em-range {
+      -webkit-appearance: none; appearance: none; height: 4px; border-radius: 99px;
+      background: var(--line-strong); outline: none;
+    }
+    input[type="range"].em-range::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%;
+      background: var(--ink-1); cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+    }
+
+    .s-kw { color: var(--syn-kw); }
+    .s-fn { color: var(--syn-fn); }
+    .s-str { color: var(--syn-str); }
+    .s-num { color: var(--syn-num); }
+    .s-com { color: var(--syn-com); font-style: italic; }
+    .s-typ { color: var(--syn-typ); }
+  </style>
+</head>
+<body>
+<div id="studio-app" data-theme="dark">
+
+  <!-- ==================== GLOBAL WINDOW TITLEBAR (42px) ==================== -->
+  <header class="h-[42px] px-3 flex items-center justify-between select-none shrink-0"
+          style="background: var(--bg-rail); border-bottom: 1px solid var(--line-subtle);">
+
+    <!-- Left: Window Dots + Authentic EmberMesh Logo + Active Agent -->
+    <div class="flex items-center gap-2 min-w-0">
+      <div class="hidden sm:flex items-center gap-1.5 pl-1 pr-2">
+        <span class="w-2.5 h-2.5 rounded-full opacity-25 hover:opacity-80 transition" style="background: #ff5f57;"></span>
+        <span class="w-2.5 h-2.5 rounded-full opacity-25 hover:opacity-80 transition" style="background: #febc2e;"></span>
+        <span class="w-2.5 h-2.5 rounded-full opacity-25 hover:opacity-80 transition" style="background: #28c840;"></span>
+      </div>
+
+      <div class="flex items-center gap-2 pr-1">
+        <span class="w-[22px] h-[22px] rounded-[6px] flex items-center justify-center shrink-0"
+              style="background: var(--brand-squircle-bg); border: 1px solid var(--brand-squircle-bd); box-shadow: 0 1px 4px rgba(0,0,0,0.28);">
+          <svg class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none">
+            <defs>
+              <linearGradient id="em-silver" x1="9" y1="2" x2="9" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" style="stop-color: var(--brand-silver-1);" />
+                <stop offset="100%" style="stop-color: var(--brand-silver-2);" />
+              </linearGradient>
+              <linearGradient id="em-flame" x1="11" y1="6" x2="17" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FFB11B" />
+                <stop offset="100%" stop-color="#F44316" />
+              </linearGradient>
+            </defs>
+            <path fill="url(#em-silver)" d="M7.68 9.05C8.32 8.33 9.02 7.65 9.62 6.9C9.87 6.59 10.11 6.26 10.32 5.92C10.46 5.7 10.58 5.48 10.69 5.24C10.82 4.97 10.94 4.68 11.03 4.39C11.1 4.15 11.17 3.91 11.19 3.66C11.26 3.03 11.2 2.39 11.2 1.76C11.6 2.16 12.05 2.52 12.39 2.97C12.65 3.31 12.86 3.68 13.04 4.07C13.15 4.31 13.24 4.57 13.3 4.83C13.36 5.07 13.41 5.3 13.42 5.54C13.44 5.95 13.4 6.37 13.32 6.77C13.27 7.04 13.19 7.31 13.08 7.56C12.93 7.93 12.75 8.29 12.54 8.62C12.36 8.92 12.15 9.19 11.94 9.46C11.56 9.92 11.14 10.34 10.74 10.79L11.54 11.77L9.96 13.28L9.14 12.44C8.78 12.89 8.37 13.32 8.06 13.81C7.92 14.04 7.8 14.29 7.7 14.55C7.6 14.82 7.52 15.09 7.47 15.37C7.43 15.63 7.41 15.89 7.42 16.15C7.43 16.37 7.46 16.6 7.52 16.82C7.62 17.21 7.75 17.59 7.94 17.94C8.08 18.21 8.27 18.46 8.48 18.68C8.69 18.91 8.92 19.12 9.17 19.3C9.55 19.57 9.99 19.76 10.4 19.99C10.67 19.79 10.95 19.6 11.2 19.38C11.44 19.18 11.65 18.96 11.86 18.73C12.02 18.54 12.18 18.34 12.31 18.13C12.42 17.96 12.52 17.77 12.59 17.58C12.65 17.41 12.69 17.22 12.71 17.04C12.73 16.84 12.72 16.64 12.68 16.45C12.62 16.16 12.47 15.9 12.37 15.62L13.95 14.18C14.08 14.34 14.23 14.5 14.34 14.68C14.5 14.95 14.64 15.25 14.75 15.55C14.83 15.8 14.9 16.07 14.93 16.33C14.96 16.59 14.98 16.85 14.95 17.11C14.91 17.52 14.8 17.93 14.66 18.33C14.59 18.54 14.49 18.74 14.37 18.93C14.22 19.19 14.05 19.44 13.86 19.68C13.46 20.17 13.01 20.61 12.54 21.04C12.07 21.48 11.55 21.85 11.06 22.26C10.73 22.2 10.4 22.17 10.08 22.1C9.75 22.02 9.42 21.92 9.11 21.79C8.69 21.62 8.29 21.41 7.91 21.18C7.62 21.0 7.35 20.79 7.09 20.57C6.86 20.38 6.64 20.17 6.44 19.94C6.14 19.6 5.86 19.24 5.62 18.86C5.45 18.6 5.29 18.32 5.17 18.03C5.01 17.68 4.88 17.32 4.79 16.94C4.7 16.59 4.64 16.23 4.6 15.87C4.57 15.55 4.56 15.23 4.58 14.91C4.6 14.52 4.66 14.13 4.74 13.75C4.8 13.47 4.88 13.21 4.98 12.95C5.11 12.58 5.28 12.22 5.46 11.88C5.61 11.61 5.77 11.36 5.94 11.12C6.16 10.8 6.39 10.5 6.64 10.21C6.97 9.81 7.33 9.44 7.68 9.05Z" />
+            <path fill="url(#em-flame)" d="M13.11 22.23C13.06 22.24 13.0 22.25 12.94 22.26L12.5 21.83C12.97 21.39 13.48 20.99 13.91 20.51C14.26 20.13 14.5 19.67 14.84 19.29C15.09 19.01 15.41 18.81 15.65 18.53C15.87 18.26 16.06 17.97 16.21 17.65C16.36 17.33 16.46 16.99 16.53 16.65C16.61 16.27 16.64 15.89 16.63 15.5C16.61 15.1 16.53 14.69 16.44 14.29C16.36 13.95 16.25 13.6 16.11 13.28C15.89 12.77 15.6 12.3 15.34 11.82C15.31 11.82 15.26 11.82 15.23 11.84C14.84 12.08 14.68 12.57 14.37 12.9C13.68 13.66 12.84 14.28 12.14 15.03C11.98 15.21 11.81 15.39 11.68 15.6C11.55 15.8 11.45 16.02 11.37 16.25C11.32 16.41 11.28 16.57 11.27 16.74C11.26 16.95 11.28 17.15 11.32 17.35C11.38 17.62 11.51 17.86 11.61 18.12C11.35 18.38 11.11 18.67 10.84 18.92C10.62 19.13 10.43 19.41 10.14 19.51C10.11 19.53 10.07 19.51 10.03 19.51C9.91 19.34 9.78 19.18 9.67 19.0C9.49 18.68 9.33 18.34 9.21 17.99C9.13 17.71 9.07 17.42 9.05 17.13C9.02 16.84 9.03 16.55 9.07 16.26C9.13 15.87 9.24 15.49 9.4 15.13C9.56 14.76 9.79 14.42 10.03 14.1C10.24 13.82 10.49 13.56 10.74 13.3C11.46 12.55 12.3 11.92 13.0 11.15C13.39 10.72 13.75 10.27 14.06 9.78C14.24 9.49 14.38 9.19 14.51 8.87C14.6 8.65 14.68 8.41 14.74 8.17C14.83 7.86 14.89 7.55 14.93 7.23C14.98 6.85 14.98 6.46 15.0 6.07C15.4 6.51 15.82 6.93 16.2 7.39C16.53 7.8 16.84 8.24 17.13 8.68C17.44 9.15 17.73 9.64 17.99 10.13C18.16 10.44 18.31 10.76 18.44 11.08C18.63 11.52 18.81 11.96 18.95 12.42C19.07 12.77 19.16 13.13 19.23 13.49C19.33 13.99 19.4 14.49 19.42 15.0C19.43 15.34 19.42 15.69 19.37 16.03C19.32 16.48 19.23 16.92 19.09 17.35C18.98 17.71 18.83 18.06 18.65 18.4C18.43 18.81 18.18 19.2 17.89 19.56C17.69 19.82 17.46 20.06 17.22 20.29C16.96 20.53 16.68 20.76 16.39 20.97C16.05 21.21 15.69 21.42 15.32 21.6C14.95 21.77 14.56 21.91 14.17 22.02C13.82 22.12 13.47 22.16 13.11 22.23Z" />
+          </svg>
+        </span>
+        <span class="font-semibold text-[12.5px] tracking-[-0.015em]">EmberMesh</span>
+      </div>
+
+      <span class="text-xs" style="color: var(--ink-4);">/</span>
+      <span id="header-agent" class="text-[12.5px] font-medium truncate" style="color: var(--ink-2);">Claude Code</span>
+    </div>
+
+    <!-- Center: Quiet Mesh Telemetry Pill -->
+    <div class="hidden lg:flex items-center">
+      <button id="btn-cmd" class="surface-pill h-7 px-3 flex items-center gap-2.5 text-[11.5px]">
+        <span class="flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald); box-shadow: 0 0 8px var(--acc-emerald);"></span>
+          <span style="color: var(--ink-1);">Mesh · 4 节点</span>
+        </span>
+        <span class="w-px h-3" style="background: var(--line-default);"></span>
+        <span class="mono" style="color: var(--ink-3);">P2P 11ms · Attach</span>
+        <span id="cmd-kbd" class="mono text-[10px] px-1.5 py-0.5 rounded" style="background: var(--bg-canvas); color: var(--ink-3); border: 1px solid var(--line-subtle);">Ctrl+K</span>
+      </button>
+    </div>
+
+    <!-- Right: Lending Sovereignty + Layout Toggles -->
+    <div class="flex items-center gap-1">
+      <button id="btn-lending" class="surface-pill h-7 px-2.5 flex items-center gap-2 text-[11.5px] mr-1">
+        <span id="lending-dot" class="w-1.5 h-1.5 rounded-full pulse-soft" style="background: var(--acc-sky); box-shadow: 0 0 8px var(--acc-sky);"></span>
+        <span id="lending-label" class="font-medium" style="color: var(--ink-1);">出借 · 留15%</span>
+        <span id="lending-stream-badge" class="mono text-[10.5px] px-1.5 py-0.2 rounded-full"
+              style="background: var(--tint-sky); color: var(--acc-sky);">1/2</span>
+      </button>
+
+      <button id="btn-toggle-sidebar" title="会话栏 (Ctrl+B)" class="ghost-btn active w-7 h-7 flex items-center justify-center">
+        <svg class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>
+        </svg>
+      </button>
+
+      <button id="btn-toggle-term" title="终端 (Ctrl+`)" class="ghost-btn active w-7 h-7 flex items-center justify-center">
+        <svg class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14.5h18"/>
+        </svg>
+      </button>
+
+      <button id="btn-toggle-diff" title="变更审查面板" class="ghost-btn active w-7 h-7 flex items-center justify-center">
+        <svg class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== DESKTOP SHELL: AGENT RAIL + 3 PANES ==================== -->
+  <div class="flex-1 flex min-h-0 overflow-hidden">
+
+    <!-- ========== FAR-LEFT NARROW AGENT RAIL (52px) ========== -->
+    <nav id="agent-rail" class="w-[52px] shrink-0 flex flex-col items-center justify-between py-3 select-none"
+         style="background: var(--bg-rail); border-right: 1px solid var(--line-subtle);">
+      <div class="flex flex-col items-center gap-2">
+        <div id="rail-agents" class="flex flex-col items-center gap-2"></div>
+        <div class="w-5 h-px my-1" style="background: var(--line-default);"></div>
+        <button id="btn-add-acp" title="接入自定义 ACP Agent（OpenCode / Goose / Gemini CLI 等）" class="rail-item">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="flex flex-col items-center gap-1.5">
+        <button id="btn-theme" title="切换深浅外观" class="rail-item">
+          <svg id="ico-sun" class="w-[16px] h-[16px] hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+          <svg id="ico-moon" class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M20.5 13.5A8.5 8.5 0 1 1 10.5 3.5a6.8 6.8 0 0 0 10 10z"/>
+          </svg>
+        </button>
+        <button id="btn-settings" title="设置（网络、凭证与代理配置）" class="rail-item">
+          <svg class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </nav>
+
+    <!-- ========== LEFT SESSION SIDEBAR — GROUPED BY PROJECT (244px) ========== -->
+    <aside id="pane-sidebar" class="w-[244px] shrink-0 flex flex-col min-h-0 select-none"
+           style="background: var(--bg-sidebar);">
+      <!-- Agent Identity + Primary Actions -->
+      <div class="px-3 pt-3 pb-2.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2 min-w-0">
+          <div class="min-w-0">
+            <div id="sidebar-agent-title" class="text-[13px] font-semibold tracking-[-0.015em] truncate">Claude Code</div>
+            <div id="sidebar-agent-sub" class="text-[11px] mono mt-0.5 truncate" style="color: var(--ink-3);">stream-json · 池最高 74%</div>
+          </div>
+        </div>
+
+        <!-- Primary Action Row: Direct New Conversation + New Project -->
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="btn-new-chat" title="直接打开新对话页面"
+                  class="h-8 px-2.5 rounded-lg flex items-center justify-center gap-1.5 text-[12px] font-medium cursor-pointer transition hover:opacity-90"
+                  style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>新建对话</span>
+          </button>
+
+          <button id="btn-new-project" title="导入本地仓库或新建项目目录"
+                  class="surface-pill h-8 px-2.5 flex items-center justify-center gap-1.5 text-[12px] font-medium">
+            <svg class="w-3.5 h-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              <path d="M12 11v6M9 14h6"/>
+            </svg>
+            <span>新建项目</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="mx-3 mb-1.5 h-px" style="background: var(--line-subtle);"></div>
+
+      <!-- Project-Grouped Sessions List -->
+      <div id="sidebar-list" class="flex-1 overflow-y-auto em-scroll px-2 py-1 space-y-3"></div>
+
+      <div class="px-3 py-2.5 flex items-center justify-between text-[11px] shrink-0"
+           style="border-top: 1px solid var(--line-subtle); color: var(--ink-3);">
+        <span class="flex items-center gap-1.5 mono">
+          <span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span>
+          :17890
+        </span>
+        <span id="sidebar-meta" class="tabular">2 项目 · 3 会话</span>
+      </div>
+    </aside>
+
+    <div id="split-left" class="splitter-v"></div>
+
+    <!-- ========== CENTER CONVERSATION WORKSPACE ========== -->
+    <main class="flex-1 flex flex-col min-w-0 min-h-0" style="background: var(--bg-canvas);">
+
+      <!-- ===== CONVERSATION PAGE TOP CONTEXT BAR (Project + Branch + WorkMode) ===== -->
+      <div class="h-10 px-4 flex items-center justify-between gap-2 shrink-0 select-none relative z-20"
+           style="background: var(--bg-canvas); border-bottom: 1px solid var(--line-subtle);">
+
+        <!-- Left: Project Selector + Branch Selector + Workspace Mode -->
+        <div class="flex items-center gap-1.5 min-w-0">
+          <!-- Project Picker -->
+          <div class="relative">
+            <button id="btn-ctx-project"
+                    class="ctx-select-btn h-7 px-2.5 flex items-center gap-1.5 text-[12px] max-w-[190px]">
+              <svg class="w-3.5 h-3.5 shrink-0 opacity-65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span id="ctx-project-label" class="font-medium truncate">embermesh</span>
+              <svg id="ctx-project-caret" class="w-3 h-3 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+
+            <!-- Project Dropdown Popover -->
+            <div id="pop-project"
+                 class="hidden pop-in absolute left-0 top-[calc(100%+6px)] w-[272px] rounded-xl overflow-hidden z-30"
+                 style="background: var(--bg-popover); box-shadow: var(--shadow-popover);">
+              <div class="px-3 py-2 text-[11px] font-medium flex items-center justify-between"
+                   style="color: var(--ink-3); border-bottom: 1px solid var(--line-subtle);">
+                <span>选择已建立的项目</span>
+                <span id="pop-project-count" class="mono">2</span>
+              </div>
+              <div id="pop-project-list" class="max-h-[240px] overflow-y-auto em-scroll p-1.5 space-y-0.5"></div>
+              <div class="p-1.5" style="border-top: 1px solid var(--line-subtle);">
+                <button id="btn-pop-new-project"
+                        class="dropdown-opt w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-[12px] font-medium cursor-pointer transition"
+                        style="color: var(--ink-1);">
+                  <svg class="w-3.5 h-3.5" style="color: var(--acc-emerald);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <path d="M12 5v14M5 12h14"/>
+                  </svg>
+                  <span>新建或导入项目…</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <span class="text-xs select-none" style="color: var(--ink-4);">/</span>
+
+          <!-- Existing Branch Picker -->
+          <div class="relative">
+            <button id="btn-ctx-branch"
+                    class="ctx-select-btn h-7 px-2.5 flex items-center gap-1.5 text-[12px] max-w-[210px]">
+              <svg class="w-3.5 h-3.5 shrink-0 opacity-65" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
+              </svg>
+              <span id="ctx-branch-label" class="mono text-[12px] truncate">feat/auth-refactor</span>
+              <svg id="ctx-branch-caret" class="w-3 h-3 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+
+            <!-- Existing Branch Dropdown Popover -->
+            <div id="pop-branch"
+                 class="hidden pop-in absolute left-0 top-[calc(100%+6px)] w-[280px] rounded-xl overflow-hidden z-30"
+                 style="background: var(--bg-popover); box-shadow: var(--shadow-popover);">
+              <div class="p-2" style="border-bottom: 1px solid var(--line-subtle);">
+                <input id="branch-search-input" type="text" placeholder="筛选已有分支…"
+                       class="w-full h-7 px-2.5 rounded-lg text-[12px] mono outline-none"
+                       style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+              </div>
+              <div id="pop-branch-list" class="max-h-[240px] overflow-y-auto em-scroll p-1.5 space-y-0.5"></div>
+              <div class="px-3 py-1.5 text-[10.5px]" style="color: var(--ink-3); border-top: 1px solid var(--line-subtle); background: var(--bg-sidebar);">
+                选择已有基线分支（隔离 Worktree 模式将基于该分支派生 ember/* 工作分支）
+              </div>
+            </div>
+          </div>
+
+          <!-- Workspace Mode Toggle Pill -->
+          <button id="btn-ctx-workmode"
+                  class="surface-pill h-7 px-2 hidden sm:inline-flex items-center gap-1.5 text-[11px] mono shrink-0"
+                  title="切换工作区模式：隔离 Worktree 或 直接工作区">
+            <span id="ctx-workmode-dot" class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span>
+            <span id="ctx-workmode-label">worktree</span>
+          </button>
+
+          <!-- Draft Badge (visible only in unsent new conversation state) -->
+          <span id="ctx-draft-badge" class="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                style="background: var(--tint-sky); color: var(--acc-sky);">
+            新对话 · 可切换项目与分支
+          </span>
+        </div>
+
+        <!-- Right: Open in External IDE -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="btn-open-ide" title="在外部编辑器中打开当前工作区"
+                  class="surface-pill h-7 px-2.5 hidden sm:inline-flex items-center gap-1.5 text-[11.5px]">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/>
+            </svg>
+            <span>VS Code</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- ===== CHAT STREAM & COMPOSER ===== -->
+      <div class="flex-1 flex flex-col min-h-0 relative">
+        <div id="chat-scroll" class="flex-1 overflow-y-auto em-scroll">
+          <div id="chat-stream" class="max-w-[760px] mx-auto px-6 pt-6 pb-8 space-y-7"></div>
+        </div>
+
+        <!-- Floating Composer Dock -->
+        <div class="px-6 pb-4 pt-1 shrink-0">
+          <div class="max-w-[760px] mx-auto relative">
+
+            <!-- ===== UNIFIED NODE × MODEL × QUOTA POPOVER ===== -->
+            <div id="unified-popover"
+                 class="hidden pop-in absolute left-0 bottom-[calc(100%+10px)] w-[430px] max-w-full rounded-2xl overflow-hidden z-30"
+                 style="background: var(--bg-popover); box-shadow: var(--shadow-popover);">
+              <div class="px-3.5 py-2.5 flex items-center justify-between" style="border-bottom: 1px solid var(--line-subtle);">
+                <div class="flex items-center gap-2">
+                  <span id="pop-title" class="text-[12.5px] font-semibold tracking-[-0.01em]">Claude · 选择节点与模型</span>
+                </div>
+                <span id="pop-session-tag" class="mono text-[10.5px] px-2 py-0.5 rounded-md"
+                      style="background: var(--bg-pill); color: var(--ink-3);">/_s/sess_9f2a</span>
+              </div>
+
+              <div class="px-3 pt-2.5 pb-2 grid grid-cols-2 gap-2" style="border-bottom: 1px solid var(--line-subtle);">
+                <button id="opt-smart-burn"
+                        class="px-2.5 py-2 rounded-xl text-left transition cursor-pointer"
+                        style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+                  <div class="flex items-center justify-between">
+                    <span class="flex items-center gap-1.5 text-[12px] font-medium">
+                      <svg class="w-3.5 h-3.5" style="color: var(--acc-orange);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                        <path d="M12 2c.5 3-1.5 5-3 6.5S6 11.5 6 14a6 6 0 0 0 12 0c0-3-2-5.5-4-7.5 0 1.5-.8 2.5-2 3 .5-2 .8-4.5 0-7.5z"/>
+                      </svg>
+                      临期优先
+                    </span>
+                    <span id="dot-smart-burn" class="w-1.5 h-1.5 rounded-full hidden" style="background: var(--acc-orange);"></span>
+                  </div>
+                  <div class="text-[10.5px] mt-0.5" style="color: var(--ink-3);">自动烧最快重置的节点</div>
+                </button>
+
+                <button id="opt-failover"
+                        class="px-2.5 py-2 rounded-xl text-left transition cursor-pointer"
+                        style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+                  <div class="flex items-center justify-between">
+                    <span class="flex items-center gap-1.5 text-[12px] font-medium">
+                      <svg class="w-3.5 h-3.5" style="color: var(--acc-sky);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+                      </svg>
+                      自动转移
+                    </span>
+                    <span id="dot-failover" class="w-1.5 h-1.5 rounded-full hidden" style="background: var(--acc-sky);"></span>
+                  </div>
+                  <div id="desc-failover" class="text-[10.5px] mt-0.5" style="color: var(--ink-3);">429 / 锁机时无感换机</div>
+                </button>
+              </div>
+
+              <div id="pop-node-groups" class="max-h-[340px] overflow-y-auto em-scroll p-2 space-y-2.5"></div>
+
+              <div class="px-3.5 py-2 text-[10.5px] flex items-center justify-between"
+                   style="border-top: 1px solid var(--line-subtle); color: var(--ink-3); background: var(--bg-sidebar);">
+                <span>悬停机名可点击重命名 · 热切不重启进程</span>
+                <span class="mono">5h / 周余量</span>
+              </div>
+            </div>
+
+            <!-- ===== Main Composer Card ===== -->
+            <div class="composer-shell rounded-2xl overflow-hidden">
+              <div class="px-4 pt-3.5 pb-2">
+                <textarea id="composer-input" rows="2"
+                          placeholder="描述你的改动，或输入 @ 引用 Worktree 文件…"
+                          class="w-full resize-none bg-transparent outline-none text-[13.5px] leading-relaxed"
+                          style="color: var(--ink-1);"></textarea>
+              </div>
+
+              <div class="px-3 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <button id="btn-unified-picker"
+                          class="h-7 pl-2.5 pr-2 rounded-full flex items-center gap-2 text-[11.5px] transition cursor-pointer max-w-full"
+                          style="background: var(--bg-pill); border: 1px solid var(--line-default);">
+                    <span id="pill-dot" class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--acc-sky);"></span>
+                    <span id="pill-node" class="font-medium shrink-0" style="color: var(--ink-2);">em-home</span>
+                    <span style="color: var(--ink-4);">/</span>
+                    <span id="pill-model" class="mono font-medium truncate" style="color: var(--ink-1);">claude-sonnet-4-6</span>
+                    <span class="w-px h-3 shrink-0" style="background: var(--line-default);"></span>
+                    <span class="w-10 h-[3px] rounded-full overflow-hidden hidden sm:inline-block shrink-0" style="background: var(--line-strong);">
+                      <span id="pill-bar" class="block h-full rounded-full transition-all duration-300" style="width: 74%; background: var(--acc-emerald);"></span>
+                    </span>
+                    <span id="pill-pct" class="mono text-[11px] font-medium shrink-0" style="color: var(--ink-1);">74%</span>
+                    <span id="pill-reset" class="mono text-[10.5px] hidden md:inline shrink-0" style="color: var(--ink-3);">1h12m</span>
+                    <svg class="w-3 h-3 opacity-45 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+
+                  <button id="btn-perm-cycle" class="ghost-btn h-7 px-2 flex items-center gap-1 text-[11.5px]" title="切换本线程工具审批策略">
+                    <svg class="w-3.5 h-3.5 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    </svg>
+                    <span id="perm-text">逐次询问</span>
+                  </button>
+
+                  <button id="btn-at-file" class="ghost-btn h-7 w-7 flex items-center justify-center mono text-[12px]" title="插入文件引用">@</button>
+                </div>
+
+                <div class="flex items-center gap-2 ml-auto">
+                  <span id="composer-failover-hint" class="hidden sm:inline-flex items-center gap-1 text-[11px]" style="color: var(--ink-3);">
+                    <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+                    </svg>
+                    <span>自动转移</span>
+                  </span>
+
+                  <button id="btn-send" title="发送 (Ctrl+Enter)"
+                          class="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition hover:opacity-85 shrink-0"
+                          style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <div id="split-term" class="splitter-h"></div>
+
+      <!-- ========== BOTTOM BUILT-IN TERMINAL (172px) ========== -->
+      <section id="pane-terminal" class="h-[172px] shrink-0 flex flex-col min-h-0"
+               style="background: var(--bg-terminal); color: #d8d8e0;">
+        <div class="h-8 px-3 flex items-center justify-between shrink-0 select-none"
+             style="background: var(--bg-sidebar); border-bottom: 1px solid var(--line-subtle);">
+          <div class="flex items-center gap-1">
+            <span class="h-6 px-2.5 rounded-md text-[11.5px] font-medium flex items-center gap-1.5"
+                  style="background: var(--bg-active); color: var(--ink-1);">
+              <svg class="w-3 h-3" style="color: var(--acc-emerald);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+              <span id="term-tab-title" class="mono text-[11px]">pwsh · embermesh / feat/auth-refactor</span>
+            </span>
+            <button id="btn-new-term-tab" class="ghost-btn w-6 h-6 flex items-center justify-center text-xs" title="新建终端标签">+</button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button id="btn-term-inject" class="surface-pill h-5 px-2 flex items-center gap-1.5 text-[10.5px] mono"
+                    title="将该线程的 /_s/<sid>~term 算力路由注入终端环境变量，与对话气泡归属隔离">
+              <span id="term-inject-dot" class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-amber);"></span>
+              <span id="term-inject-text">~term 路由已注入</span>
+            </button>
+            <button id="btn-term-close" class="ghost-btn w-6 h-6 flex items-center justify-center" title="收起终端">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="term-body" class="flex-1 overflow-y-auto em-scroll px-4 py-2.5 mono text-[11.5px] leading-[1.65] select-text">
+          <div class="text-zinc-500">EmberMesh Native Terminal · go-pty ConPTY · CWD: D:\go_project\.embermesh-worktrees\embermesh\feat-auth</div>
+          <div class="mt-1"><span class="text-emerald-400">❯</span> <span class="text-zinc-200">go test -v -race ./internal/cpa/...</span></div>
+          <div class="text-zinc-400">=== RUN   TestOAuthRefreshSingleflight</div>
+          <div class="text-emerald-400">--- PASS: TestOAuthRefreshSingleflight (0.04s)</div>
+          <div class="text-zinc-300">ok  	embermesh/internal/cpa	<span class="text-zinc-500">0.214s</span></div>
+        </div>
+        <form id="term-form" class="px-4 pb-2.5 pt-0.5 flex items-center gap-2 mono text-[11.5px] shrink-0">
+          <span class="text-emerald-400 select-none">❯</span>
+          <input id="term-input" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="输入 env / git status / go test / clear"
+                 class="flex-1 bg-transparent outline-none text-zinc-100 placeholder-zinc-600" />
+        </form>
+      </section>
+    </main>
+
+    <div id="split-right" class="splitter-v"></div>
+
+    <!-- ========== RIGHT PANEL: DIFF REVIEW (396px) ========== -->
+    <aside id="pane-diff" class="w-[396px] shrink-0 flex flex-col min-h-0"
+           style="background: var(--bg-sidebar);">
+      <div class="h-10 px-3 flex items-center justify-between shrink-0 select-none"
+           style="border-bottom: 1px solid var(--line-subtle);">
+        <div class="flex items-center gap-2">
+          <span class="text-[12px] font-semibold tracking-[-0.01em]">变更</span>
+          <span id="diff-file-count" class="mono text-[11px]" style="color: var(--ink-3);">4</span>
+          <span id="diff-stats" class="mono text-[11px] ml-1">
+            <span style="color: var(--acc-emerald);">+168</span>
+            <span class="ml-1" style="color: var(--acc-rose);">-26</span>
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <button id="btn-diff-base" class="ghost-btn h-6 px-2 text-[11px] flex items-center gap-1" title="切换 Diff 对比基准">
+            <span id="diff-base-label">未提交</span>
+            <svg class="w-3 h-3 opacity-50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+
+          <div class="flex p-0.5 rounded-lg text-[11px]" style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+            <button id="btn-mode-unified" class="px-2 py-0.5 rounded-md font-medium cursor-pointer transition">Unified</button>
+            <button id="btn-mode-split" class="px-2 py-0.5 rounded-md font-medium cursor-pointer transition">Split</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="diff-files" class="max-h-[146px] overflow-y-auto em-scroll px-2 py-1.5 space-y-0.5 shrink-0"
+           style="border-bottom: 1px solid var(--line-subtle);"></div>
+
+      <div id="diff-code" class="flex-1 overflow-auto em-scroll mono text-[11.5px] leading-[1.68]"
+           style="background: var(--bg-code);"></div>
+
+      <div class="p-2.5 shrink-0 flex items-center gap-1.5"
+           style="border-top: 1px solid var(--line-subtle); background: var(--bg-sidebar);">
+        <input id="commit-input" type="text" placeholder="提交说明 (Commit message)…"
+               class="flex-1 h-8 px-2.5 rounded-lg text-[12px] outline-none"
+               style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+        <button id="btn-commit"
+                class="h-8 px-3 rounded-lg text-[12px] font-medium cursor-pointer transition hover:opacity-90 shrink-0"
+                style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">提交</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== LENDING SOVEREIGNTY DRAWER ==================== -->
+  <div id="drawer-mask" class="hidden fixed inset-0 z-40" style="background: rgba(0,0,0,0.42); backdrop-filter: blur(2px);"></div>
+  <aside id="lending-drawer"
+         class="hidden fixed top-[42px] right-0 bottom-0 w-[336px] max-w-[92vw] z-50 flex flex-col"
+         style="background: var(--bg-popover); border-left: 1px solid var(--line-default); box-shadow: var(--shadow-popover);">
+    <div class="px-5 py-4 flex items-center justify-between" style="border-bottom: 1px solid var(--line-subtle);">
+      <div>
+        <div class="text-[13px] font-semibold tracking-[-0.01em]">本机出借主权</div>
+        <div class="text-[11px] mt-0.5" style="color: var(--ink-3);">与后台托盘进程实时同步</div>
+      </div>
+      <button id="btn-drawer-close" class="ghost-btn w-7 h-7 flex items-center justify-center">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto em-scroll p-5 space-y-5">
+      <div>
+        <div class="text-[11px] uppercase tracking-wider font-medium mb-2" style="color: var(--ink-3);">出借模式</div>
+        <div class="grid grid-cols-3 p-1 rounded-xl gap-1 text-[12px]" style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+          <button data-lmode="locked" class="lmode-btn py-1.5 rounded-lg font-medium cursor-pointer transition">锁定</button>
+          <button data-lmode="reserve" class="lmode-btn py-1.5 rounded-lg font-medium cursor-pointer transition">常规留底</button>
+          <button data-lmode="expiring" class="lmode-btn py-1.5 rounded-lg font-medium cursor-pointer transition">仅借临期</button>
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-xl space-y-2.5" style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+        <div class="flex items-center justify-between text-[12px]">
+          <span style="color: var(--ink-2);">本机保留余量</span>
+          <span id="reserve-readout" class="mono font-semibold">15%</span>
+        </div>
+        <input id="reserve-slider" type="range" min="5" max="60" step="5" value="15" class="em-range w-full" />
+        <div class="text-[11px]" style="color: var(--ink-3);">5h 窗口余量低于此阈值时自动暂停对外出借</div>
+      </div>
+
+      <div>
+        <div class="flex items-center justify-between text-[11px] uppercase tracking-wider font-medium mb-2" style="color: var(--ink-3);">
+          <span>当前外部借用流</span>
+          <span id="drawer-stream-count" class="mono">1 / 2</span>
+        </div>
+        <div id="drawer-stream-list" class="space-y-1.5">
+          <div class="px-3 py-2.5 rounded-xl flex items-center justify-between"
+               style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+            <div>
+              <div class="text-[12px] font-medium flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full pulse-soft" style="background: var(--acc-violet);"></span>
+                em-alex
+              </div>
+              <div class="mono text-[11px] mt-0.5" style="color: var(--ink-3);">claude-sonnet-4-6 · 8.4s</div>
+            </div>
+            <span class="mono text-[10.5px] px-1.5 py-0.5 rounded" style="background: var(--bg-canvas); color: var(--ink-2);">P2P</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="p-4" style="border-top: 1px solid var(--line-subtle);">
+      <button id="btn-kill-streams"
+              class="w-full h-9 rounded-xl text-[12px] font-medium cursor-pointer transition hover:opacity-90"
+              style="background: var(--tint-rose); color: var(--acc-rose); border: 1px solid rgba(251,113,133,0.22);">
+        断开全部外部借用流
+      </button>
+    </div>
+  </aside>
+
+  <!-- ==================== COMPLIANCE MODAL ==================== -->
+  <div id="compliance-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4"
+       style="background: rgba(0,0,0,0.58); backdrop-filter: blur(4px);">
+    <div class="pop-in w-[410px] max-w-full rounded-2xl p-5 space-y-4"
+         style="background: var(--bg-popover); box-shadow: var(--shadow-popover);">
+      <div class="flex items-start gap-3">
+        <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+             style="background: var(--tint-amber); color: var(--acc-amber);">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/>
+          </svg>
+        </div>
+        <div>
+          <div class="text-[13.5px] font-semibold tracking-[-0.01em]">外部搭子节点授权确认</div>
+          <div class="text-[12px] mt-1 leading-relaxed" style="color: var(--ink-2);">
+            节点 <span id="comp-node-name" class="mono font-medium" style="color: var(--ink-1);">em-mia</span> 属于外部设备。确认后，本线程所选模型 <span id="comp-model-name" class="mono font-medium" style="color: var(--ink-1);"></span> 的推理请求将通过端到端加密隧道转发至对方本机。
+          </div>
+        </div>
+      </div>
+      <div class="px-3.5 py-2.5 rounded-xl text-[11.5px] leading-relaxed space-y-1"
+           style="background: var(--bg-pill); color: var(--ink-3);">
+        <div>• 请勿向外部节点发送包含敏感密钥或涉密商业代码的上下文</div>
+        <div>• 授权记录仅保存在本机 <span class="mono">approved_external_node_ids</span></div>
+      </div>
+      <div class="flex items-center justify-end gap-2">
+        <button id="btn-comp-cancel" class="surface-pill h-8 px-3.5 text-[12px]">取消</button>
+        <button id="btn-comp-ok" class="h-8 px-4 rounded-lg text-[12px] font-medium cursor-pointer"
+                style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">确认并切换</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== NEW / IMPORT PROJECT MODAL ==================== -->
+  <div id="new-project-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4"
+       style="background: rgba(0,0,0,0.58); backdrop-filter: blur(4px);">
+    <div class="pop-in w-[440px] max-w-full rounded-2xl p-5 space-y-4"
+         style="background: var(--bg-popover); box-shadow: var(--shadow-popover);">
+      <div class="flex items-center justify-between">
+        <div>
+          <div class="text-[13.5px] font-semibold tracking-[-0.01em]">新建项目</div>
+          <div class="text-[11px] mt-0.5" style="color: var(--ink-3);">项目将立即加入左侧会话分组与对话顶部选择器</div>
+        </div>
+        <button id="btn-np-close" class="ghost-btn w-7 h-7 flex items-center justify-center">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Import vs Create Mode Switch -->
+      <div class="grid grid-cols-2 p-1 rounded-xl gap-1 text-[12px]" style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+        <button data-npmode="import" class="np-mode-btn py-1.5 rounded-lg font-medium cursor-pointer transition">导入本地仓库</button>
+        <button data-npmode="create" class="np-mode-btn py-1.5 rounded-lg font-medium cursor-pointer transition">新建空白目录</button>
+      </div>
+
+      <div class="space-y-3 text-[12px]">
+        <div>
+          <label class="block text-[11px] mb-1.5" style="color: var(--ink-3);">项目名称</label>
+          <input id="np-name" type="text" placeholder="例如：mesh-relay"
+                 class="w-full h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                 style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] mb-1.5" style="color: var(--ink-3);">本地目录路径</label>
+          <div class="flex items-center gap-1.5">
+            <input id="np-path" type="text" placeholder="D:\go_project\mesh-relay"
+                   class="flex-1 h-9 px-3 rounded-xl mono text-[12px] outline-none"
+                   style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+            <button id="btn-np-browse" class="surface-pill h-9 px-3 text-[11.5px] shrink-0">选择目录</button>
+          </div>
+        </div>
+
+        <div id="np-import-extra" class="space-y-1.5">
+          <label class="block text-[11px]" style="color: var(--ink-3);">检测到的已有分支（逗号分隔，留空表示非 Git 目录）</label>
+          <input id="np-branches" type="text" value="main, dev, feat/init"
+                 class="w-full h-9 px-3 rounded-xl mono text-[12px] outline-none"
+                 style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+        </div>
+
+        <div id="np-create-extra" class="hidden px-3 py-2.5 rounded-xl flex items-center justify-between gap-3"
+             style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input id="np-git-init" type="checkbox" checked class="accent-emerald-500" />
+            <span>自动执行 <span class="mono">git init</span> 初始化默认分支</span>
+          </label>
+          <input id="np-init-branch" type="text" value="main"
+                 class="w-20 h-7 px-2 rounded-lg mono text-[11.5px] text-center outline-none"
+                 style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-default);" />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button id="btn-np-cancel" class="surface-pill h-8 px-3.5 text-[12px]">取消</button>
+        <button id="btn-np-submit" class="h-8 px-4 rounded-lg text-[12px] font-medium cursor-pointer"
+                style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">建立项目</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast-box" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none"></div>
+</div>
+
+<script>
+// ==================== AGENT REGISTRY ====================
+const AGENTS = [
+  {
+    id: 'claude', name: 'Claude Code', shortName: 'Claude', protocol: 'stream-json', accent: '#D97757',
+    defaultModel: 'claude-sonnet-4-6',
+    svg: `<svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>
+          </svg>`
+  },
+  {
+    id: 'codex', name: 'Codex', shortName: 'Codex', protocol: 'app-server', accent: '#34D399',
+    defaultModel: 'gpt-5.3-codex',
+    svg: `<svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.5L20 7.2v9.6L12 21.5 4 16.8V7.2L12 2.5z"/>
+            <path d="M9.5 10l2.5 2-2.5 2M13.5 14h2"/>
+          </svg>`
+  },
+  {
+    id: 'antigravity', name: 'Antigravity', shortName: 'Antigravity', protocol: 'agy acp', accent: '#60A5FA',
+    defaultModel: 'gemini-4-neon-high',
+    svg: `<svg class="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3L4.5 19.5h3.2l1.6-3.8h5.4l1.6 3.8h3.2L12 3z"/>
+            <path d="M10.3 12.6L12 8.4l1.7 4.2h-3.4z"/>
+          </svg>`
+  }
+];
+
+// ==================== PROJECTS REGISTRY (WITH EXISTING BRANCHES) ====================
+const PROJECTS = [
+  {
+    id: 'proj-embermesh',
+    name: 'embermesh',
+    path: 'D:\\go_project\\embermesh',
+    isGit: true,
+    hasCommits: true,
+    defaultBranch: 'main',
+    currentBranch: 'main',
+    branches: ['main', 'feat/auth-refactor', 'feat/win-dacl-lock', 'fix/unit-tests', 'feat/conpty-resize', 'release/v0.2'],
+    collapsed: false
+  },
+  {
+    id: 'proj-viva-kit',
+    name: 'viva-ui-kit',
+    path: 'D:\\go_project\\viva-ui-kit',
+    isGit: true,
+    hasCommits: true,
+    defaultBranch: 'main',
+    currentBranch: 'dev',
+    branches: ['dev', 'main', 'feat/terminal-ime', 'fix/splitter-drag'],
+    collapsed: false
+  }
+];
+
+// ==================== NODES WITH EDITABLE NAMES + PER-NODE AVAILABLE MODELS & QUOTAS ====================
+const NODES = [
+  {
+    id: 'self',
+    name: '本机',
+    kind: 'self',
+    roleLabel: '当前设备',
+    latency: '0ms',
+    approved: true,
+    tag: '留15%',
+    channels: {
+      claude: {
+        pct: 46, week: 68, reset: '2h45m', expiring: false,
+        models: [
+          { id: 'claude-sonnet-4-6', badge: 'Pro', pct: 46 },
+          { id: 'claude-haiku-4-5',  badge: '快速', pct: 46 }
+        ]
+      },
+      codex: {
+        pct: 32, week: 54, reset: '3h10m', expiring: false,
+        models: [
+          { id: 'gpt-5.3-codex',      badge: 'Plus', pct: 32 },
+          { id: 'gpt-5.3-codex-mini', badge: '轻量', pct: 32 }
+        ]
+      },
+      antigravity: {
+        pct: 91, week: 95, reset: '4h05m', expiring: false,
+        models: [
+          { id: 'gemini-4-neon-high',   badge: 'Pro',  pct: 91 },
+          { id: 'gemini-4-carbon-high', badge: 'Pro',  pct: 91 },
+          { id: 'gemini-4-hydrogen',    badge: '快速', pct: 91 }
+        ]
+      }
+    }
+  },
+  {
+    id: 'em-home',
+    name: 'em-home',
+    kind: 'personal',
+    roleLabel: '自有远端',
+    latency: '11ms',
+    approved: true,
+    tag: '全开',
+    channels: {
+      claude: {
+        pct: 74, week: 82, reset: '1h12m', expiring: false,
+        models: [
+          { id: 'claude-opus-4-6',   badge: 'Max',  pct: 74 },
+          { id: 'claude-sonnet-4-6', badge: 'Max',  pct: 74 },
+          { id: 'claude-haiku-4-5',  badge: '快速', pct: 74 }
+        ]
+      },
+      codex: {
+        pct: 85, week: 79, reset: '2h08m', expiring: false,
+        models: [
+          { id: 'gpt-5.3-codex',      badge: 'Pro',  pct: 85 },
+          { id: 'gpt-5.3-codex-mini', badge: '轻量', pct: 85 }
+        ]
+      },
+      antigravity: {
+        pct: 88, week: 90, reset: '3h40m', expiring: false,
+        models: [
+          { id: 'gemini-4-neon-xhigh',  badge: 'Ultra', pct: 88 },
+          { id: 'gemini-4-neon-high',   badge: 'Ultra', pct: 88 },
+          { id: 'gemini-4-carbon-high', badge: 'Ultra', pct: 88 },
+          { id: 'gemini-4-hydrogen',    badge: '快速',  pct: 88 }
+        ]
+      }
+    }
+  },
+  {
+    id: 'em-alex',
+    name: 'em-alex',
+    kind: 'partner',
+    roleLabel: '搭子机',
+    latency: '14ms',
+    approved: true,
+    tag: '仅临期',
+    channels: {
+      claude: {
+        pct: 12, week: 40, reset: '2h20m', expiring: false,
+        models: [
+          { id: 'claude-sonnet-4-6', badge: '余量低', pct: 12 }
+        ]
+      },
+      codex: {
+        pct: 61, week: 74, reset: '34m', expiring: true,
+        models: [
+          { id: 'gpt-5.3-codex',      badge: '临期', pct: 61 },
+          { id: 'gpt-5.3-codex-mini', badge: '临期', pct: 61 }
+        ]
+      },
+      antigravity: {
+        pct: 55, week: 70, reset: '48m', expiring: true,
+        models: [
+          { id: 'gemini-4-neon-high',   badge: '临期', pct: 55 },
+          { id: 'gemini-4-carbon-high', badge: '临期', pct: 55 },
+          { id: 'gemini-4-hydrogen',    badge: '临期', pct: 55 }
+        ]
+      }
+    }
+  },
+  {
+    id: 'em-mia',
+    name: 'em-mia',
+    kind: 'partner',
+    roleLabel: '搭子机',
+    latency: '22ms',
+    approved: false,
+    tag: '待确认',
+    channels: {
+      claude: {
+        pct: 84, week: 90, reset: '41m', expiring: true,
+        models: [
+          { id: 'claude-opus-4-6',   badge: 'Max · 临期', pct: 84 },
+          { id: 'claude-sonnet-4-6', badge: 'Max · 临期', pct: 84 }
+        ]
+      },
+      codex: {
+        pct: 78, week: 88, reset: '52m', expiring: true,
+        models: [
+          { id: 'gpt-5.3-codex', badge: '临期', pct: 78 }
+        ]
+      },
+      antigravity: {
+        pct: 64, week: 80, reset: '1h50m', expiring: false,
+        models: [
+          { id: 'gemini-4-neon-high', badge: 'Pro', pct: 64 },
+          { id: 'gemini-4-hydrogen',  badge: 'Pro', pct: 64 }
+        ]
+      }
+    }
+  }
+];
+
+const PERMS = ['逐次询问', '自动允许编辑', '全自动执行'];
+
+const DIFF_FILES = [
+  {
+    path: 'internal/cpa/oauth.go', status: 'M', add: 42, del: 18,
+    hunks: [{
+      header: '@@ -64,14 +64,22 @@ func (m *OAuthManager) RefreshToken',
+      lines: [
+        { t: 'ctx', o: 64, n: 64, h: '<span class="s-kw">func</span> (m *<span class="s-typ">OAuthManager</span>) <span class="s-fn">RefreshToken</span>(ctx <span class="s-typ">context.Context</span>, acctID <span class="s-typ">string</span>) <span class="s-typ">error</span> {' },
+        { t: 'del', o: 65, n: '', h: '    m.mu.<span class="s-fn">Lock</span>()' },
+        { t: 'del', o: 66, n: '', h: '    <span class="s-kw">defer</span> m.mu.<span class="s-fn">Unlock</span>()' },
+        { t: 'del', o: 67, n: '', h: '    tok, err := m.<span class="s-fn">fetchNewToken</span>(ctx, acctID)' },
+        { t: 'add', o: '', n: 65, h: '    <span class="s-com">// 使用 singleflight 合并多 Worktree 并发刷新</span>' },
+        { t: 'add', o: '', n: 66, h: '    ch := m.sfGroup.<span class="s-fn">DoChan</span>(acctID, <span class="s-kw">func</span>() (<span class="s-typ">any</span>, <span class="s-typ">error</span>) {' },
+        { t: 'add', o: '', n: 67, h: '        rCtx, cancel := context.<span class="s-fn">WithTimeout</span>(context.<span class="s-fn">Background</span>(), <span class="s-num">15</span>*time.Second)' },
+        { t: 'add', o: '', n: 68, h: '        <span class="s-kw">defer</span> <span class="s-fn">cancel</span>()' },
+        { t: 'add', o: '', n: 69, h: '        <span class="s-kw">return</span> m.<span class="s-fn">fetchAndPersistToken</span>(rCtx, acctID)' },
+        { t: 'add', o: '', n: 70, h: '    })' },
+        { t: 'add', o: '', n: 71, h: '    <span class="s-kw">select</span> {' },
+        { t: 'add', o: '', n: 72, h: '    <span class="s-kw">case</span> &lt;-ctx.<span class="s-fn">Done</span>():' },
+        { t: 'add', o: '', n: 73, h: '        <span class="s-kw">return</span> ctx.<span class="s-fn">Err</span>()' },
+        { t: 'add', o: '', n: 74, h: '    <span class="s-kw">case</span> res := &lt;-ch:' },
+        { t: 'add', o: '', n: 75, h: '        <span class="s-kw">return</span> res.Err' },
+        { t: 'add', o: '', n: 76, h: '    }' },
+        { t: 'ctx', o: 68, n: 77, h: '}' }
+      ]
+    }]
+  },
+  {
+    path: 'internal/cpa/oauth_test.go', status: 'A', add: 96, del: 0,
+    hunks: [{
+      header: '@@ -0,0 +1,14 @@ package cpa',
+      lines: [
+        { t: 'add', o: '', n: 1, h: '<span class="s-kw">package</span> cpa' },
+        { t: 'add', o: '', n: 2, h: '' },
+        { t: 'add', o: '', n: 3, h: '<span class="s-kw">func</span> <span class="s-fn">TestOAuthRefreshSingleflight</span>(t *<span class="s-typ">testing.T</span>) {' },
+        { t: 'add', o: '', n: 4, h: '    <span class="s-com">// 16 个并发协程只触发 1 次上游 token 交换</span>' },
+        { t: 'add', o: '', n: 5, h: '    <span class="s-kw">var</span> wg sync.<span class="s-typ">WaitGroup</span>' },
+        { t: 'add', o: '', n: 6, h: '    <span class="s-kw">for</span> <span class="s-kw">range</span> <span class="s-num">16</span> {' },
+        { t: 'add', o: '', n: 7, h: '        wg.<span class="s-fn">Add</span>(<span class="s-num">1</span>)' },
+        { t: 'add', o: '', n: 8, h: '        <span class="s-kw">go</span> <span class="s-kw">func</span>() { <span class="s-kw">defer</span> wg.<span class="s-fn">Done</span>(); _ = mgr.<span class="s-fn">RefreshToken</span>(ctx, <span class="s-str">"acct_1"</span>) }()' },
+        { t: 'add', o: '', n: 9, h: '    }' },
+        { t: 'add', o: '', n: 10, h: '    wg.<span class="s-fn">Wait</span>()' },
+        { t: 'add', o: '', n: 11, h: '}' }
+      ]
+    }]
+  },
+  {
+    path: 'internal/gateway/local.go', status: 'M', add: 18, del: 5,
+    hunks: [{
+      header: '@@ -112,9 +112,14 @@ func (s *LocalServer) ServeHTTP',
+      lines: [
+        { t: 'ctx', o: 112, n: 112, h: '    <span class="s-com">// 剥离 /_s/&lt;sid&gt; 前缀后再执行协议嗅探</span>' },
+        { t: 'del', o: 113, n: '',  h: '    meta := <span class="s-fn">DetectRequestMeta</span>(r.Method, r.URL.Path, prefixBuf)' },
+        { t: 'add', o: '',  n: 113, h: '    override, forwardPath := <span class="s-fn">stripRoutePrefix</span>(r.URL.Path)' },
+        { t: 'add', o: '',  n: 114, h: '    <span class="s-kw">if</span> r.Header.<span class="s-fn">Get</span>(<span class="s-str">"Origin"</span>) != <span class="s-str">""</span> {' },
+        { t: 'add', o: '',  n: 115, h: '        http.<span class="s-fn">Error</span>(w, <span class="s-str">"forbidden cross-origin"</span>, http.StatusForbidden)' },
+        { t: 'add', o: '',  n: 116, h: '        <span class="s-kw">return</span>' },
+        { t: 'add', o: '',  n: 117, h: '    }' },
+        { t: 'add', o: '',  n: 118, h: '    meta := <span class="s-fn">DetectRequestMeta</span>(r.Method, forwardPath, prefixBuf)' }
+      ]
+    }]
+  },
+  {
+    path: 'internal/app/service.go', status: 'M', add: 12, del: 3,
+    hunks: [{
+      header: '@@ -208,5 +208,10 @@ func (s *AppService) Start',
+      lines: [
+        { t: 'ctx', o: 208, n: 208, h: '<span class="s-kw">func</span> (s *<span class="s-typ">AppService</span>) <span class="s-fn">Start</span>(ctx <span class="s-typ">context.Context</span>) <span class="s-typ">error</span> {' },
+        { t: 'add', o: '',  n: 209, h: '    locked, err := s.kernelLock.<span class="s-fn">TryLock</span>()' },
+        { t: 'add', o: '',  n: 210, h: '    <span class="s-kw">if</span> err != <span class="s-kw">nil</span> || !locked {' },
+        { t: 'add', o: '',  n: 211, h: '        <span class="s-kw">return</span> ErrKernelHeldByPeer' },
+        { t: 'add', o: '',  n: 212, h: '    }' },
+        { t: 'ctx', o: 209, n: 213, h: '    <span class="s-kw">return</span> s.<span class="s-fn">startMeshAndCPA</span>(ctx)' }
+      ]
+    }]
+  }
+];
+
+const THREADS = [
+  // ---- Claude Code Threads ----
+  {
+    id: 't-auth', agentId: 'claude', projectId: 'proj-embermesh', branch: 'ember/auth-9f2a', baseBranch: 'main', title: '重构 OAuth 刷新锁', sessionID: 'sess_9f2a',
+    workMode: 'worktree', model: 'claude-sonnet-4-6', permIdx: 0,
+    routeScope: 'failover', targetNodeId: 'em-home', failover: true, running: false,
+    messages: [
+      {
+        role: 'user',
+        text: '重构 `internal/cpa/oauth.go` 的刷新锁逻辑，避免多 Worktree 并发请求时重复触发 OAuth Refresh，并补齐并发单测。'
+      },
+      {
+        role: 'assistant',
+        thinking: '原实现使用 sync.Mutex 包裹整个 HTTP token 交换，调用方取消 ctx 会阻塞同组协程。改用 singleflight.DoChan 搭配独立 15s timeout context，再以 select 响应每个调用方独立的 ctx.Done()。',
+        tools: [
+          { action: 'Read', target: 'internal/cpa/oauth.go', detail: '84 ms' },
+          { action: 'Edit', target: 'internal/cpa/oauth.go', detail: '+42 -18' },
+          { action: 'Write', target: 'internal/cpa/oauth_test.go', detail: '+96 lines' }
+        ],
+        text: '已完成 `OAuthManager.RefreshToken` 的并发合并重构：\n\n1. 使用 `singleflight.DoChan` 按 `acctID` 合并同账号并发刷新，同时通过 `select` 保证单个调用方 `ctx.Done()` 提前返回而不影响同组协程。\n2. 新增 `internal/cpa/oauth_test.go`，覆盖 16 并发协程防重复刷新与取消边界。\n\n右侧变更面板已同步最新 Diff，接下来需要执行带竞态检测的单测，请确认。',
+        approval: {
+          tool: 'Bash',
+          cmd: 'go test -v -race -tags "ts_omit_logtail,..." ./internal/cpa/...',
+          status: 'pending'
+        },
+        attr: { nodeId: 'em-home', kind: 'personal', model: 'claude-sonnet-4-6', reqs: 6, dur: '14.2s', rem: 74, reset: '1h12m' }
+      }
+    ]
+  },
+  {
+    id: 't-dacl', agentId: 'claude', projectId: 'proj-embermesh', branch: 'ember/dacl-3c8d', baseBranch: 'main', title: 'runtime.json NTFS DACL', sessionID: 'sess_3c8d',
+    workMode: 'worktree', model: 'claude-sonnet-4-6', permIdx: 1,
+    routeScope: 'failover', targetNodeId: 'self', failover: true, running: false,
+    messages: [
+      {
+        role: 'user',
+        text: '帮我写 Windows 下 `runtime.json` 的纯 Go NTFS Protected DACL 实现，只允许当前登录用户 SID 访问。'
+      },
+      {
+        role: 'assistant',
+        tools: [
+          { action: 'Read', target: 'internal/app/service.go', detail: '51 ms' },
+          { action: 'Write', target: 'internal/app/runtime_acl_windows.go', detail: '+88 lines' }
+        ],
+        text: '已使用 `golang.org/x/sys/windows` 实现无 CGO 的 `protectCurrentUserFile(path)`：通过 `OpenProcessToken` 提取 `TOKEN_USER` SID，调用 `SetEntriesInAcl` 与 `SetNamedSecurityInfo(..., PROTECTED_DACL_SECURITY_INFORMATION)` 阻断父目录权限继承。',
+        attr: { nodeId: 'self', kind: 'self', model: 'claude-sonnet-4-6', reqs: 3, dur: '8.7s', rem: 46, reset: '2h45m' }
+      }
+    ]
+  },
+  {
+    id: 't-ime', agentId: 'claude', projectId: 'proj-viva-kit', branch: 'ember/ime-6d42', baseBranch: 'dev', title: '终端光标处 CJK IME 定位', sessionID: 'sess_6d42',
+    workMode: 'worktree', model: 'claude-opus-4-6', permIdx: 1,
+    routeScope: 'failover', targetNodeId: 'em-home', failover: true, running: false,
+    messages: [
+      {
+        role: 'user',
+        text: '核对一下 `gfx.RoleTerminal` 下中文输入法候选框定位矩形的计算方式。'
+      },
+      {
+        role: 'assistant',
+        tools: [{ action: 'Read', target: 'app/driver_terminal_test.go', detail: '44 ms' }],
+        text: '在 `handlers.Text(ctx)` 中判断 `ctx.Terminal == true`，将 `Bounds` 设为当前光标所在单元格的物理坐标矩形并置 `AltSendsEscape: true`，即可让系统拼音候选框紧贴终端光标，同时不吞掉 `Alt+B`/`Alt+F`。',
+        attr: { nodeId: 'em-home', kind: 'personal', model: 'claude-opus-4-6', reqs: 2, dur: '6.1s', rem: 74, reset: '1h12m' }
+      }
+    ]
+  },
+
+  // ---- Codex Threads ----
+  {
+    id: 't-tests', agentId: 'codex', projectId: 'proj-embermesh', branch: 'ember/tests-4b1c', baseBranch: 'main', title: '修复网关 429 转移单测', sessionID: 'sess_4b1c',
+    workMode: 'worktree', model: 'gpt-5.3-codex', permIdx: 1,
+    routeScope: 'smart_burn', targetNodeId: 'em-alex', failover: true, running: true,
+    messages: [
+      {
+        role: 'user',
+        text: '把 `internal/gateway` 下所有路由策略和 429 自动转移用例跑一遍，修掉 Windows 路径分隔符导致的 flaky test。'
+      },
+      {
+        role: 'failover',
+        fromId: 'em-alex', toId: 'em-home',
+        reason: '对端已锁定出借，首字节前无缝转移'
+      },
+      {
+        role: 'assistant',
+        thinking: '定位到 router_test.go 第 89 行直接对比了操作系统相关路径，统一改为 filepath.ToSlash 后复测。',
+        tools: [
+          { action: 'Read', target: 'internal/gateway/router_test.go', detail: '58 ms' },
+          { action: 'Edit', target: 'internal/gateway/router_test.go', detail: '+6 -4' },
+          { action: 'Shell', target: 'go test ./internal/gateway/...', detail: 'PASS · 0.62s' }
+        ],
+        text: '已修复 `internal/gateway/router_test.go` 在 Windows 下的路径归一化断言，全包单测已通过。当前仍在后台复检并发边界用例。',
+        attr: { nodeId: 'em-home', kind: 'personal', model: 'gpt-5.3-codex', reqs: 4, dur: '9.8s', rem: 85, reset: '2h08m', fromId: 'em-alex' }
+      }
+    ]
+  },
+  {
+    id: 't-pty', agentId: 'codex', projectId: 'proj-embermesh', branch: 'ember/pty-7e21', baseBranch: 'main', title: 'ConPTY Resize 防抖测试', sessionID: 'sess_7e21',
+    workMode: 'worktree', model: 'gpt-5.3-codex-mini', permIdx: 1,
+    routeScope: 'failover', targetNodeId: 'em-alex', failover: true, running: false,
+    messages: [
+      {
+        role: 'user',
+        text: '给 `internal/workbench/pty` 补一个拖拽窗口高度时的防抖 Resize 测试。'
+      },
+      {
+        role: 'assistant',
+        tools: [{ action: 'Write', target: 'internal/workbench/pty/resize_test.go', detail: '+64 lines' }],
+        text: '已新增 `TestPTYResizeDebounce`，验证高频 Splitter 拖拽下 `go-pty` 只向 ConPTY 发送合并后的最终行列尺寸。',
+        attr: { nodeId: 'em-alex', kind: 'partner', model: 'gpt-5.3-codex-mini', reqs: 2, dur: '4.1s', rem: 61, reset: '34m' }
+      }
+    ]
+  },
+
+  // ---- Antigravity (agy acp) Threads ----
+  {
+    id: 't-main', agentId: 'antigravity', projectId: 'proj-embermesh', branch: 'main', title: '梳理深浅语义色主题', sessionID: 'sess_0a8e',
+    workMode: 'direct', model: 'gemini-4-neon-high', permIdx: 0,
+    routeScope: 'manual', targetNodeId: 'self', failover: false, running: false,
+    messages: [
+      {
+        role: 'user',
+        text: '梳理一下 `internal/ui/theme.go` 里的深浅语义色定义，准备统一复用到 Studio 工作台。'
+      },
+      {
+        role: 'assistant',
+        tools: [{ action: 'Read', target: 'internal/ui/theme.go', detail: '45 ms' }],
+        text: '`internal/ui/theme.go` 已将深浅两套语义色收敛进 `EmberPalette`：\n\n• **深色系**：采用低饱和 Zinc 黑阶层级（`#09090B` / `#111114` / `#18181C`）搭配高克制细边线，仅在节点归属点与额度条使用 Emerald / Sky / Violet / Amber / Rose。\n• **浅色系**：纯白卡片叠于冷灰纸面（`#FAFAFA`），保持 WCAG AA 对比度。',
+        attr: { nodeId: 'self', kind: 'self', model: 'gemini-4-neon-high', reqs: 2, dur: '3.4s', rem: 91, reset: '4h05m' }
+      }
+    ]
+  }
+];
+
+// ==================== STATE ====================
+const state = {
+  theme: document.documentElement.classList.contains('light') ? 'light' : 'dark',
+  agentId: 'claude',
+  lastThreadByAgent: { claude: 't-auth', codex: 't-tests', antigravity: 't-main' },
+  // Direct New Conversation Page (Draft) — null when viewing an existing thread
+  draft: null,
+  fileIdx: 0,
+  diffMode: 'unified',
+  diffBase: 'working',
+  sidebarOpen: true,
+  diffOpen: true,
+  termOpen: true,
+  termInjected: true,
+  pickerOpen: false,
+  projMenuOpen: false,
+  branchMenuOpen: false,
+  branchQuery: '',
+  renamingNodeId: null,
+  pendingChoice: null,
+  lendingMode: 'reserve',
+  lendingReserve: 15,
+  borrowed: 1,
+  npMode: 'import'
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const getAgent = id => AGENTS.find(a => a.id === (id || state.agentId)) || AGENTS[0];
+const getNode = id => NODES.find(n => n.id === id) || NODES[0];
+const getProject = id => PROJECTS.find(p => p.id === id) || PROJECTS[0];
+const getAgentThreads = id => THREADS.filter(t => t.agentId === (id || state.agentId));
+
+// Active conversation context (either unsent draft or persisted thread)
+function getActiveSession() {
+  if (state.draft) return state.draft;
+  const tid = state.lastThreadByAgent[state.agentId];
+  const found = THREADS.find(t => t.id === tid && t.agentId === state.agentId) || getAgentThreads()[0];
+  if (found) return found;
+  return createDraftObject(PROJECTS[0].id);
+}
+
+function createDraftObject(projectId) {
+  const agent = getAgent();
+  const proj = getProject(projectId);
+  const last = THREADS.find(t => t.id === state.lastThreadByAgent[agent.id]);
+  const sid = 'sess_' + Math.random().toString(16).slice(2, 6);
+  const canWorktree = proj.isGit && proj.hasCommits !== false;
+  return {
+    isDraft: true,
+    id: '__draft__',
+    agentId: agent.id,
+    projectId: proj.id,
+    branch: proj.isGit ? (proj.currentBranch || proj.defaultBranch || proj.branches[0] || 'main') : '',
+    workMode: canWorktree ? 'worktree' : 'direct',
+    sessionID: sid,
+    model: last ? last.model : agent.defaultModel,
+    permIdx: last ? last.permIdx : 0,
+    routeScope: last ? last.routeScope : 'smart_burn',
+    targetNodeId: last ? last.targetNodeId : 'em-home',
+    failover: last ? last.failover : true,
+    messages: []
+  };
+}
+
+function openNewConversationPage(projectId) {
+  const active = getActiveSession();
+  const targetProjId = projectId || active.projectId || PROJECTS[0].id;
+  state.draft = createDraftObject(targetProjId);
+  state.pickerOpen = false;
+  state.projMenuOpen = false;
+  state.branchMenuOpen = false;
+  state.renamingNodeId = null;
+  renderAll();
+  setTimeout(() => $('composer-input').focus(), 20);
+}
+
+function closeAllPopovers() {
+  state.pickerOpen = false;
+  state.projMenuOpen = false;
+  state.branchMenuOpen = false;
+  state.renamingNodeId = null;
+}
+
+function bestQuotaForAgent(agentId) {
+  const approved = NODES.filter(n => n.approved);
+  return Math.max(...approved.map(n => n.channels[agentId].pct));
+}
+
+function resolveNode(t) {
+  if (t.routeScope === 'smart_burn') {
+    const ok = NODES.filter(n => n.approved);
+    const exp = ok.filter(n => n.channels[t.agentId].expiring);
+    return exp[0] || ok[0];
+  }
+  return getNode(t.targetNodeId);
+}
+
+function resolveModelQuota(node, agentId, modelId) {
+  const ch = node.channels[agentId];
+  const m = ch.models.find(x => x.id === modelId);
+  return m ? m.pct : ch.pct;
+}
+
+function nodeColor(kind, isSmart) {
+  if (isSmart) return 'var(--acc-orange)';
+  if (kind === 'self') return 'var(--acc-emerald)';
+  if (kind === 'personal') return 'var(--acc-sky)';
+  return 'var(--acc-violet)';
+}
+
+function quotaColor(pct, expiring) {
+  if (pct <= 15) return 'var(--acc-rose)';
+  if (expiring) return 'var(--acc-amber)';
+  return 'var(--acc-emerald)';
+}
+
+function md(text) {
+  return esc(text)
+    .replace(/`([^`]+)`/g, '<code class="mono text-[12px] px-1.5 py-0.5 rounded-md" style="background: var(--bg-pill); color: var(--ink-1);">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold" style="color: var(--ink-1);">$1</strong>')
+    .replace(/\n/g, '<br/>');
+}
+
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'pop-in px-3.5 py-2 rounded-xl text-[12px] font-medium flex items-center gap-2';
+  el.style.cssText = 'background: var(--bg-popover); color: var(--ink-1); box-shadow: var(--shadow-popover);';
+  el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span><span>${esc(msg)}</span>`;
+  $('toast-box').innerHTML = '';
+  $('toast-box').appendChild(el);
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.remove(), 2400);
+}
+
+// ==================== RENDERERS ====================
+function renderTheme() {
+  $('studio-app').setAttribute('data-theme', state.theme);
+  $('ico-sun').classList.toggle('hidden', state.theme === 'dark');
+  $('ico-moon').classList.toggle('hidden', state.theme === 'light');
+}
+
+function renderAgentRail() {
+  $('rail-agents').innerHTML = AGENTS.map(a => {
+    const active = a.id === state.agentId;
+    const hasRunning = THREADS.some(t => t.agentId === a.id && t.running);
+    const bestPct = bestQuotaForAgent(a.id);
+    return `
+      <button data-aid="${a.id}"
+              title="${a.name}（${a.protocol} · 网格最高余量 ${bestPct}%）"
+              class="rail-agent-btn rail-item ${active ? 'active' : ''}"
+              style="${active ? `color: ${a.accent};` : ''}">
+        ${a.svg}
+        ${hasRunning ? `<span class="w-1.5 h-1.5 rounded-full pulse-soft absolute top-1.5 right-1.5" style="background: var(--acc-amber); box-shadow: 0 0 6px var(--acc-amber);"></span>` : ''}
+      </button>
+    `;
+  }).join('');
+
+  $('rail-agents').querySelectorAll('.rail-agent-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.agentId = btn.dataset.aid;
+      if (state.draft) {
+        // Keep user on a fresh new conversation page under the newly chosen Agent
+        state.draft = createDraftObject(state.draft.projectId);
+      }
+      closeAllPopovers();
+      renderAll();
+    });
+  });
+}
+
+function renderSidebar() {
+  const agent = getAgent();
+  const threads = getAgentThreads();
+  const active = getActiveSession();
+  const bestPct = bestQuotaForAgent(agent.id);
+
+  $('sidebar-agent-title').textContent = agent.name;
+  $('sidebar-agent-sub').textContent = `${agent.protocol} · 池最高 ${bestPct}%`;
+  $('sidebar-meta').textContent = `${PROJECTS.length} 项目 · ${threads.length} 会话`;
+
+  $('sidebar-list').innerHTML = PROJECTS.map(proj => {
+    const items = threads.filter(t => t.projectId === proj.id);
+    const hasDraftHere = state.draft && state.draft.projectId === proj.id;
+    const expanded = !proj.collapsed;
+
+    const draftRow = hasDraftHere ? `
+      <div class="w-full text-left px-2.5 py-2 rounded-lg"
+           style="background: var(--bg-active); border: 1px dashed var(--line-strong);">
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-2 min-w-0">
+            <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--acc-sky);"></span>
+            <span class="text-[12.5px] truncate font-medium" style="color: var(--ink-1);">新对话</span>
+          </span>
+          <span class="text-[10px] px-1.5 py-0.2 rounded shrink-0" style="background: var(--tint-sky); color: var(--acc-sky);">草稿</span>
+        </div>
+        <div class="mt-1 pl-3.5 flex items-center justify-between text-[11px] mono" style="color: var(--ink-3);">
+          <span class="truncate">${proj.isGit ? esc(state.draft.branch) : '非 Git 目录'}</span>
+          <span class="text-[10px]">${state.draft.workMode}</span>
+        </div>
+      </div>
+    ` : '';
+
+    const threadRows = items.map(t => {
+      const act = !state.draft && active && t.id === active.id;
+      const node = resolveNode(t);
+      const pct = resolveModelQuota(node, t.agentId, t.model);
+      const dot = nodeColor(node.kind, t.routeScope === 'smart_burn');
+      return `
+        <button data-tid="${t.id}"
+                class="tid-btn w-full text-left px-2.5 py-2 rounded-lg transition cursor-pointer"
+                style="background: ${act ? 'var(--bg-active)' : 'transparent'};">
+          <div class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-2 min-w-0">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0 ${t.running ? 'pulse-soft' : ''}" style="background: ${dot};"></span>
+              <span class="text-[12.5px] truncate tracking-[-0.01em] ${act ? 'font-medium' : ''}"
+                    style="color: ${act ? 'var(--ink-1)' : 'var(--ink-2)'};">${esc(t.title)}</span>
+            </span>
+            <span class="mono text-[10.5px] shrink-0" style="color: ${act ? 'var(--ink-2)' : 'var(--ink-3)'};">${pct}%</span>
+          </div>
+          <div class="mt-1 pl-3.5 flex items-center justify-between gap-2 text-[11px]" style="color: var(--ink-3);">
+            <span class="mono truncate">${esc(t.branch)}</span>
+            <span class="truncate shrink-0">${t.routeScope === 'smart_burn' ? '临期 · ' + esc(node.name) : esc(node.name)}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    const emptyRow = (!items.length && !hasDraftHere) ? `
+      <button data-proj-newchat="${proj.id}"
+              class="proj-empty-btn w-full text-left px-2.5 py-1.5 rounded-lg text-[11.5px] transition cursor-pointer ghost-btn"
+              style="color: var(--ink-3);">
+        暂无会话 · 点击新建对话
+      </button>
+    ` : '';
+
+    return `
+      <div>
+        <div class="proj-group-head px-1.5 py-1 rounded-lg flex items-center justify-between gap-1 text-[11.5px] font-medium"
+             style="color: var(--ink-2);">
+          <button data-proj-toggle="${proj.id}"
+                  class="proj-toggle-btn flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer py-0.5">
+            <svg class="w-3 h-3 opacity-60 shrink-0 transition-transform ${expanded ? '' : '-rotate-90'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M6 9l6 6 6-6"/>
+            </svg>
+            <svg class="w-3.5 h-3.5 opacity-60 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+            <span class="truncate">${esc(proj.name)}</span>
+            <span class="mono text-[10px] shrink-0" style="color: var(--ink-3);">${items.length}</span>
+          </button>
+
+          <button data-proj-add="${proj.id}" title="在 ${esc(proj.name)} 中新建对话"
+                  class="proj-quick-add ghost-btn w-5 h-5 flex items-center justify-center shrink-0">
+            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+          </button>
+        </div>
+
+        ${expanded ? `<div class="mt-0.5 pl-1 space-y-0.5">${draftRow}${threadRows}${emptyRow}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  $('sidebar-list').querySelectorAll('.proj-toggle-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const p = getProject(b.dataset.projToggle);
+      p.collapsed = !p.collapsed;
+      renderSidebar();
+    });
+  });
+
+  $('sidebar-list').querySelectorAll('[data-proj-add], [data-proj-newchat]').forEach(b => {
+    b.addEventListener('click', e => {
+      e.stopPropagation();
+      const pid = b.dataset.projAdd || b.dataset.projNewchat;
+      const p = getProject(pid);
+      p.collapsed = false;
+      openNewConversationPage(pid);
+    });
+  });
+
+  $('sidebar-list').querySelectorAll('.tid-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      state.draft = null;
+      state.lastThreadByAgent[state.agentId] = b.dataset.tid;
+      closeAllPopovers();
+      renderAll();
+    });
+  });
+}
+
+function renderContextHeader() {
+  const agent = getAgent();
+  const s = getActiveSession();
+  const proj = getProject(s.projectId);
+  const isDraft = !!s.isDraft;
+
+  $('header-agent').textContent = agent.name;
+  $('ctx-project-label').textContent = proj.name;
+  const branchDisplay = !proj.isGit
+    ? '非 Git 目录'
+    : (isDraft
+        ? `基线: ${s.branch || proj.defaultBranch}`
+        : (s.workMode === 'worktree' && s.baseBranch
+            ? `${s.branch} ← ${s.baseBranch}`
+            : (s.branch || proj.defaultBranch)));
+  $('ctx-branch-label').textContent = branchDisplay;
+
+  $('btn-ctx-project').classList.toggle('locked', !isDraft);
+  $('ctx-project-caret').classList.toggle('hidden', !isDraft);
+
+  const branchEditable = isDraft && proj.isGit && proj.hasCommits !== false;
+  $('btn-ctx-branch').classList.toggle('locked', !branchEditable);
+  $('ctx-branch-caret').classList.toggle('hidden', !branchEditable);
+  $('btn-ctx-branch').style.opacity = proj.isGit ? '1' : '0.55';
+
+  $('ctx-workmode-label').textContent = s.workMode === 'worktree' ? '隔离 Worktree' : '直接工作区';
+  $('ctx-workmode-dot').style.background = s.workMode === 'worktree' ? 'var(--acc-emerald)' : 'var(--acc-sky)';
+  const workmodeEditable = isDraft && proj.isGit && proj.hasCommits !== false;
+  $('btn-ctx-workmode').style.opacity = workmodeEditable ? '1' : '0.72';
+  $('btn-ctx-workmode').style.cursor = workmodeEditable ? 'pointer' : 'default';
+
+  $('ctx-draft-badge').classList.toggle('hidden', !isDraft);
+
+  const branchSuffix = proj.isGit ? (s.branch || proj.defaultBranch) : 'direct';
+  $('term-tab-title').textContent = `pwsh · ${proj.name} / ${branchSuffix}`;
+
+  // Project dropdown
+  $('pop-project').classList.toggle('hidden', !state.projMenuOpen);
+  if (state.projMenuOpen) {
+    $('pop-project-count').textContent = PROJECTS.length;
+    $('pop-project-list').innerHTML = PROJECTS.map(p => {
+      const sel = p.id === proj.id;
+      return `
+        <button data-pick-proj="${p.id}"
+                class="dropdown-opt w-full px-2.5 py-2 rounded-lg text-left transition cursor-pointer flex items-center justify-between gap-2"
+                style="background: ${sel ? 'var(--bg-active)' : 'transparent'};">
+          <div class="min-w-0">
+            <div class="text-[12px] font-medium truncate flex items-center gap-1.5" style="color: var(--ink-1);">
+              <span>${esc(p.name)}</span>
+              ${p.isGit ? `<span class="mono text-[10px] px-1.5 py-0.2 rounded" style="background: var(--bg-pill); color: var(--ink-3);">${p.branches.length} 分支</span>`
+                        : `<span class="text-[10px] px-1.5 py-0.2 rounded" style="background: var(--bg-pill); color: var(--ink-3);">普通目录</span>`}
+            </div>
+            <div class="mono text-[10.5px] truncate mt-0.5" style="color: var(--ink-3);">${esc(p.path)}</div>
+          </div>
+          ${sel ? `<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--acc-emerald);"></span>` : ''}
+        </button>
+      `;
+    }).join('');
+
+    $('pop-project-list').querySelectorAll('[data-pick-proj]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!state.draft) return;
+        const p = getProject(btn.dataset.pickProj);
+        state.draft.projectId = p.id;
+        state.draft.branch = p.isGit ? (p.currentBranch || p.defaultBranch || p.branches[0] || 'main') : '';
+        state.draft.workMode = (p.isGit && p.hasCommits !== false) ? 'worktree' : 'direct';
+        p.collapsed = false;
+        state.projMenuOpen = false;
+        renderAll();
+        toast(`已切换至项目 ${p.name}（${p.isGit ? (p.hasCommits === false ? '尚无初始提交 · 直接工作区' : '基线 ' + state.draft.branch) : '非 Git'}）`);
+      });
+    });
+  }
+
+  // Branch dropdown
+  $('pop-branch').classList.toggle('hidden', !state.branchMenuOpen);
+  if (state.branchMenuOpen && proj.isGit) {
+    const q = state.branchQuery.trim().toLowerCase();
+    const list = proj.branches.filter(b => !q || b.toLowerCase().includes(q));
+    $('pop-branch-list').innerHTML = list.length ? list.map(b => {
+      const sel = b === s.branch;
+      const isCur = b === proj.currentBranch;
+      const isDef = b === proj.defaultBranch;
+      return `
+        <button data-pick-branch="${esc(b)}"
+                class="dropdown-opt w-full px-2.5 py-1.5 rounded-lg text-left transition cursor-pointer flex items-center justify-between gap-2"
+                style="background: ${sel ? 'var(--bg-active)' : 'transparent'};">
+          <span class="flex items-center gap-2 min-w-0">
+            <svg class="w-3 h-3 opacity-55 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
+            </svg>
+            <span class="mono text-[12px] truncate ${sel ? 'font-medium' : ''}" style="color: ${sel ? 'var(--ink-1)' : 'var(--ink-2)'};">${esc(b)}</span>
+          </span>
+          <span class="flex items-center gap-1.5 shrink-0">
+            ${isCur ? `<span class="text-[10px] px-1.5 py-0.2 rounded" style="background: var(--tint-emerald); color: var(--acc-emerald);">当前</span>` : ''}
+            ${(!isCur && isDef) ? `<span class="text-[10px] px-1.5 py-0.2 rounded" style="background: var(--bg-pill); color: var(--ink-3);">默认</span>` : ''}
+            ${sel ? `<span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span>` : ''}
+          </span>
+        </button>
+      `;
+    }).join('') : `<div class="py-4 text-center text-[11.5px]" style="color: var(--ink-3);">未匹配到已有分支</div>`;
+
+    $('pop-branch-list').querySelectorAll('[data-pick-branch]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!state.draft) return;
+        state.draft.branch = btn.dataset.pickBranch;
+        state.branchMenuOpen = false;
+        state.branchQuery = '';
+        $('branch-search-input').value = '';
+        renderAll();
+        toast(`已选择已有分支 ${state.draft.branch}`);
+      });
+    });
+  }
+}
+
+function renderChat() {
+  const agent = getAgent();
+  const t = getActiveSession();
+  const proj = getProject(t.projectId);
+  const stream = $('chat-stream');
+
+  // Empty state for direct New Conversation Page
+  if (t.isDraft && t.messages.length === 0) {
+    const node = resolveNode(t);
+    const workSummary = proj.isGit
+      ? (t.workMode === 'worktree'
+          ? `首条消息发送后，将基于 <code class="mono px-1.5 py-0.5 rounded" style="background: var(--bg-pill); color: var(--ink-1);">${esc(t.branch)}</code> 自动创建同盘隔离 Worktree`
+          : `首条消息发送后，将在项目目录的 <code class="mono px-1.5 py-0.5 rounded" style="background: var(--bg-pill); color: var(--ink-1);">${esc(t.branch)}</code> 分支直接工作`)
+      : `非 Git 目录 · 将在 <code class="mono px-1.5 py-0.5 rounded" style="background: var(--bg-pill); color: var(--ink-1);">${esc(proj.path)}</code> 直接工作`;
+
+    const starters = [
+      { label: '审查当前分支改动', prompt: `检查 ${proj.name} 当前 ${t.branch || '工作区'} 的代码变更，指出潜在竞态或边界问题。` },
+      { label: '定位并修复单测',   prompt: `运行 ${proj.name} 的单元测试，定位失败用例并直接给出最小修复。` },
+      { label: '梳理核心模块结构', prompt: `快速梳理 ${proj.name} 的目录与核心调用链，整理一份简洁阅读路径。` }
+    ];
+
+    stream.innerHTML = `
+      <div class="pt-14 pb-6 flex flex-col items-center text-center">
+        <div class="w-11 h-11 rounded-2xl flex items-center justify-center mb-4"
+             style="background: var(--bg-elevated); color: ${agent.accent}; border: 1px solid var(--line-default); box-shadow: var(--specular);">
+          <span class="scale-110 flex">${agent.svg}</span>
+        </div>
+
+        <h1 class="text-[18px] font-semibold tracking-[-0.02em]" style="color: var(--ink-1);">
+          开始新的 ${esc(agent.name)} 对话
+        </h1>
+
+        <p class="text-[12.5px] mt-2 max-w-[480px] leading-relaxed" style="color: var(--ink-2);">
+          在上方选择已建立的项目与已有分支，在下方选定算力节点与模型即可直接发问。
+        </p>
+
+        <!-- Live Context Summary Card -->
+        <div class="mt-5 px-4 py-3 rounded-xl text-[12px] max-w-[520px] w-full text-left space-y-2"
+             style="background: var(--bg-elevated); border: 1px solid var(--line-subtle);">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="flex items-center gap-1.5 font-medium" style="color: var(--ink-1);">
+              <span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span>
+              ${esc(proj.name)}
+              ${proj.isGit ? `<span style="color: var(--ink-4);">/</span><span class="mono">${esc(t.branch)}</span>` : ''}
+            </span>
+            <span class="mono text-[11px]" style="color: var(--ink-3);">/_s/${esc(t.sessionID)} · ${esc(node.name)}</span>
+          </div>
+          <div class="text-[11.5px] leading-relaxed" style="color: var(--ink-3);">${workSummary}</div>
+        </div>
+
+        <!-- Quick Starter Prompts -->
+        <div class="mt-5 flex flex-wrap items-center justify-center gap-2 max-w-[560px]">
+          ${starters.map((st, idx) => `
+            <button data-starter="${idx}"
+                    class="starter-btn surface-pill px-3 py-1.5 text-[12px] rounded-full">
+              ${esc(st.label)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    stream.querySelectorAll('.starter-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        const st = starters[Number(b.dataset.starter)];
+        $('composer-input').value = st.prompt;
+        $('composer-input').focus();
+      });
+    });
+    return;
+  }
+
+  stream.innerHTML = t.messages.map((m, i) => {
+    if (m.role === 'user') {
+      return `
+        <div class="flex justify-end">
+          <div class="max-w-[78%] rounded-2xl rounded-br-md px-4 py-2.5 text-[13.5px] leading-relaxed"
+               style="background: var(--bg-user-bubble); color: var(--ink-1); border: 1px solid var(--line-subtle);">
+            ${md(m.text)}
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.role === 'failover') {
+      const fromName = getNode(m.fromId).name;
+      const toName = getNode(m.toId).name;
+      return `
+        <div class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-[12px]"
+             style="background: var(--tint-amber); color: var(--acc-amber);">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+          </svg>
+          <span>算力自动转移：<strong class="font-semibold">${esc(fromName)} → ${esc(toName)}</strong> · ${esc(m.reason)}</span>
+        </div>
+      `;
+    }
+
+    const think = m.thinking ? `
+      <details class="group mb-3">
+        <summary class="inline-flex items-center gap-1.5 text-[12px] cursor-pointer select-none" style="color: var(--ink-3);">
+          <svg class="w-3 h-3 transition-transform group-open:rotate-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          <span>已思考 2.1s</span>
+        </summary>
+        <div class="mt-2 pl-3 text-[12px] leading-relaxed" style="color: var(--ink-3); border-left: 1px solid var(--line-default);">
+          ${esc(m.thinking)}
+        </div>
+      </details>
+    ` : '';
+
+    const tools = (m.tools && m.tools.length) ? `
+      <div class="mb-3.5 space-y-1">
+        ${m.tools.map(tl => `
+          <div class="flex items-center justify-between py-1 px-2.5 rounded-lg text-[12px] mono transition"
+               style="background: var(--bg-pill);">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--acc-emerald);"></span>
+              <span class="font-medium shrink-0" style="color: var(--ink-2);">${esc(tl.action)}</span>
+              <span class="truncate" style="color: var(--ink-1);">${esc(tl.target)}</span>
+            </div>
+            <span class="text-[11px] shrink-0 ml-3" style="color: var(--ink-3);">${esc(tl.detail)}</span>
+          </div>
+        `).join('')}
+      </div>
+    ` : '';
+
+    let approval = '';
+    if (m.approval) {
+      if (m.approval.status === 'pending') {
+        approval = `
+          <div class="mt-4 rounded-xl p-3.5 space-y-3"
+               style="background: var(--bg-elevated); border: 1px solid var(--line-default); box-shadow: var(--specular);">
+            <div class="flex items-center justify-between text-[12px]">
+              <span class="font-medium flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full pulse-soft" style="background: var(--acc-amber);"></span>
+                请求执行命令 · ${esc(m.approval.tool)}
+              </span>
+              <span class="text-[11px]" style="color: var(--ink-3);">Worktree 范围</span>
+            </div>
+            <div class="px-3 py-2 rounded-lg mono text-[11.5px] overflow-x-auto"
+                 style="background: var(--bg-code); color: var(--ink-1); border: 1px solid var(--line-subtle);">
+              ${esc(m.approval.cmd)}
+            </div>
+            <div class="flex items-center gap-2">
+              <button data-mi="${i}" data-act="allow" class="perm-btn h-7 px-3 rounded-lg text-[12px] font-medium cursor-pointer"
+                      style="background: var(--btn-primary-bg); color: var(--btn-primary-fg);">允许一次</button>
+              <button data-mi="${i}" data-act="always" class="perm-btn surface-pill h-7 px-3 text-[12px]">本线程自动允许</button>
+              <button data-mi="${i}" data-act="deny" class="perm-btn ghost-btn h-7 px-2.5 text-[12px]" style="color: var(--acc-rose);">拒绝</button>
+            </div>
+          </div>
+        `;
+      } else {
+        const ok = m.approval.status === 'allowed';
+        approval = `
+          <div class="mt-3 flex items-center gap-2 text-[11.5px] mono" style="color: ${ok ? 'var(--acc-emerald)' : 'var(--acc-rose)'};">
+            <span>${ok ? '✓ 已允许执行' : '✕ 已拒绝执行'}</span>
+            <span class="truncate" style="color: var(--ink-3);">${esc(m.approval.cmd)}</span>
+          </div>
+        `;
+      }
+    }
+
+    let attrHtml = '';
+    if (m.attr) {
+      const attrNode = getNode(m.attr.nodeId);
+      const traj = m.attr.fromId ? `${getNode(m.attr.fromId).name} → ${attrNode.name}` : null;
+      attrHtml = `
+        <div class="mt-3.5 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] mono"
+             style="border-top: 1px solid var(--line-subtle); color: var(--ink-3);">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex items-center gap-1.5" style="color: var(--ink-2);">
+              <span class="w-1.5 h-1.5 rounded-full" style="background: ${nodeColor(attrNode.kind, false)};"></span>
+              ${esc(attrNode.name)}
+            </span>
+            ${traj ? `<span class="px-1.5 py-0.2 rounded" style="background: var(--tint-amber); color: var(--acc-amber);">${esc(traj)}</span>` : ''}
+            <span>${esc(m.attr.model)}</span>
+            <span>·</span>
+            <span>${m.attr.reqs} reqs</span>
+            <span>·</span>
+            <span>${esc(m.attr.dur)}</span>
+          </div>
+          <span>5h 余 <strong class="font-medium" style="color: ${quotaColor(m.attr.rem, false)};">${m.attr.rem}%</strong> · ${esc(m.attr.reset)}</span>
+        </div>
+      `;
+    }
+
+    return `
+      <article class="space-y-1">
+        <div class="flex items-center gap-2 mb-2 text-[12px]">
+          <span class="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+                style="background: var(--bg-pill); color: ${agent.accent}; border: 1px solid var(--line-subtle);">
+            <span class="scale-[0.7] flex">${agent.svg}</span>
+          </span>
+          <span class="font-medium tracking-[-0.01em]">${esc(agent.name)}</span>
+        </div>
+        <div class="pl-7">
+          ${think}
+          ${tools}
+          <div class="text-[13.5px] leading-[1.7] tracking-[-0.005em]" style="color: var(--ink-1);">${md(m.text)}</div>
+          ${approval}
+          ${attrHtml}
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  stream.querySelectorAll('.perm-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const msg = getActiveSession().messages[Number(btn.dataset.mi)];
+      if (!msg || !msg.approval) return;
+      msg.approval.status = btn.dataset.act === 'deny' ? 'denied' : 'allowed';
+      if (btn.dataset.act === 'always') getActiveSession().permIdx = 1;
+      renderAll();
+      toast(btn.dataset.act === 'deny' ? '已拒绝工具调用' : '已放行命令，终端已同步输出');
+    });
+  });
+
+  $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+}
+
+function renderComposer() {
+  const agent = getAgent();
+  const t = getActiveSession();
+  const node = resolveNode(t);
+  const ch = node.channels[agent.id];
+  const pct = resolveModelQuota(node, agent.id, t.model);
+  const isSmart = t.routeScope === 'smart_burn';
+  const effectiveFailover = isSmart || t.routeScope === 'failover';
+
+  $('perm-text').textContent = PERMS[t.permIdx];
+  $('composer-failover-hint').classList.toggle('hidden', !effectiveFailover);
+
+  $('pill-dot').style.background = nodeColor(node.kind, isSmart);
+  $('pill-node').textContent = isSmart ? `临期 · ${node.name}` : node.name;
+  $('pill-model').textContent = t.model;
+  $('pill-bar').style.width = `${pct}%`;
+  $('pill-bar').style.background = quotaColor(pct, ch.expiring);
+  $('pill-pct').textContent = `${pct}%`;
+  $('pill-reset').textContent = ch.reset;
+  $('pill-reset').style.color = ch.expiring ? 'var(--acc-amber)' : 'var(--ink-3)';
+
+  $('unified-popover').classList.toggle('hidden', !state.pickerOpen);
+  if (!state.pickerOpen) return;
+
+  $('pop-title').textContent = `${agent.shortName} · 选择节点与模型`;
+  $('pop-session-tag').textContent = `/_s/${t.sessionID}`;
+
+  $('dot-smart-burn').classList.toggle('hidden', !isSmart);
+  $('opt-smart-burn').style.borderColor = isSmart ? 'var(--line-strong)' : 'var(--line-subtle)';
+  $('opt-smart-burn').style.background = isSmart ? 'var(--bg-active)' : 'var(--bg-pill)';
+
+  $('dot-failover').classList.toggle('hidden', !effectiveFailover);
+  $('opt-failover').style.borderColor = effectiveFailover ? 'var(--line-strong)' : 'var(--line-subtle)';
+  $('opt-failover').style.background = effectiveFailover ? 'var(--bg-active)' : 'var(--bg-pill)';
+  $('opt-failover').style.opacity = isSmart ? '0.78' : '1';
+  $('desc-failover').textContent = isSmart ? '已包含 · 429/锁机自动换机' : (effectiveFailover ? '429 / 锁机时无感换机' : '已关闭 · 严格锁定当前节点');
+
+  $('pop-node-groups').innerHTML = NODES.map(n => {
+    const nch = n.channels[agent.id];
+    const barCol = quotaColor(nch.pct, nch.expiring);
+    const isRenaming = state.renamingNodeId === n.id;
+
+    const nameHtml = isRenaming
+      ? `<input data-rename-input="${n.id}" type="text" value="${esc(n.name)}"
+                class="rename-input h-5 px-1.5 rounded text-[12px] font-medium outline-none w-28"
+                style="background: var(--bg-canvas); color: var(--ink-1); border: 1px solid var(--line-strong);" />`
+      : `<span class="text-[12px] font-semibold tracking-[-0.01em] truncate" style="color: var(--ink-1);">${esc(n.name)}</span>
+         <button data-rename-btn="${n.id}" title="重命名此机器别名"
+                 class="rename-trigger ghost-btn w-5 h-5 flex items-center justify-center shrink-0">
+           <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+             <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
+           </svg>
+         </button>`;
+
+    const modelsHtml = nch.models.map(m => {
+      const selected = !isSmart && t.targetNodeId === n.id && t.model === m.id;
+      const smartMatched = isSmart && node.id === n.id && t.model === m.id;
+      const mCol = quotaColor(m.pct, nch.expiring);
+      return `
+        <button data-pick-node="${n.id}" data-pick-model="${m.id}"
+                class="model-row w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                style="background: ${selected || smartMatched ? 'var(--bg-active)' : 'transparent'};">
+          <span class="flex items-center gap-2 min-w-0">
+            <span class="mono text-[12px] truncate ${selected || smartMatched ? 'font-medium' : ''}"
+                  style="color: ${selected || smartMatched ? 'var(--ink-1)' : 'var(--ink-2)'};">${esc(m.id)}</span>
+            ${m.badge ? `<span class="text-[10px] px-1.5 py-0.2 rounded shrink-0"
+                               style="background: var(--bg-pill); color: var(--ink-3);">${esc(m.badge)}</span>` : ''}
+          </span>
+          <span class="flex items-center gap-2 shrink-0">
+            <span class="mono text-[11px]" style="color: ${mCol};">${m.pct}%</span>
+            ${selected
+              ? `<span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-emerald);"></span>`
+              : smartMatched
+                ? `<span class="w-1.5 h-1.5 rounded-full" style="background: var(--acc-orange);"></span>`
+                : `<span class="w-1.5 h-1.5"></span>`}
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    return `
+      <div class="rounded-xl p-1.5" style="background: var(--bg-pill); border: 1px solid var(--line-subtle);">
+        <div class="node-group-head px-2 py-1 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: ${nodeColor(n.kind, false)};"></span>
+            ${nameHtml}
+            <span class="text-[10.5px] shrink-0" style="color: var(--ink-3);">${esc(n.roleLabel)}</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 mono text-[10.5px]">
+            <span style="color: var(--ink-3);">${n.latency}</span>
+            <span class="w-10 h-[3px] rounded-full overflow-hidden inline-block" style="background: var(--line-strong);">
+              <span class="block h-full rounded-full" style="width: ${nch.pct}%; background: ${barCol};"></span>
+            </span>
+            <span style="color: ${nch.expiring ? 'var(--acc-amber)' : 'var(--ink-3)'};">${nch.reset}</span>
+            <span class="font-sans text-[10px] px-1.5 py-0.2 rounded"
+                  style="background: ${n.approved ? 'var(--bg-canvas)' : 'var(--tint-amber)'}; color: ${n.approved ? 'var(--ink-3)' : 'var(--acc-amber)'};">
+              ${esc(n.tag)}
+            </span>
+          </div>
+        </div>
+        <div class="mt-1 pl-2 space-y-0.5">${modelsHtml}</div>
+      </div>
+    `;
+  }).join('');
+
+  $('pop-node-groups').querySelectorAll('.model-row').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nid = btn.dataset.pickNode;
+      const mid = btn.dataset.pickModel;
+      const targetNode = getNode(nid);
+      if (!targetNode.approved) {
+        state.pendingChoice = { nodeId: nid, modelId: mid };
+        $('comp-node-name').textContent = targetNode.name;
+        $('comp-model-name').textContent = mid;
+        $('compliance-modal').classList.remove('hidden');
+        return;
+      }
+      t.routeScope = t.failover ? 'failover' : 'manual';
+      t.targetNodeId = nid;
+      t.model = mid;
+      state.pickerOpen = false;
+      state.renamingNodeId = null;
+      renderAll();
+      toast(`已热切至 ${targetNode.name} / ${mid} (${t.routeScope}) · 0 进程重启`);
+    });
+  });
+
+  $('pop-node-groups').querySelectorAll('[data-rename-btn]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      state.renamingNodeId = btn.dataset.renameBtn;
+      renderComposer();
+      const inp = document.querySelector(`[data-rename-input="${state.renamingNodeId}"]`);
+      if (inp) { inp.focus(); inp.select(); }
+    });
+  });
+
+  const renameInp = document.querySelector('.rename-input');
+  if (renameInp) {
+    const commitRename = () => {
+      const nid = renameInp.dataset.renameInput;
+      const val = renameInp.value.trim();
+      const target = getNode(nid);
+      if (val && val !== target.name) {
+        target.name = val;
+        toast(`节点别名已更新为 ${val}`);
+      }
+      state.renamingNodeId = null;
+      renderAll();
+    };
+    renameInp.addEventListener('click', e => e.stopPropagation());
+    renameInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
+      if (e.key === 'Escape') { e.preventDefault(); state.renamingNodeId = null; renderComposer(); }
+    });
+    renameInp.addEventListener('blur', commitRename);
+  }
+}
+
+function renderDiff() {
+  const s = getActiveSession();
+  const proj = getProject(s.projectId);
+
+  const setSeg = (el, active) => {
+    el.style.background = active ? 'var(--bg-canvas)' : 'transparent';
+    el.style.color = active ? 'var(--ink-1)' : 'var(--ink-3)';
+  };
+  setSeg($('btn-mode-unified'), state.diffMode === 'unified');
+  setSeg($('btn-mode-split'), state.diffMode === 'split');
+  $('diff-base-label').textContent = state.diffBase === 'working' ? '未提交' : `相对 ${proj.defaultBranch || 'main'}`;
+
+  // Draft conversation has no uncommitted edits yet
+  if (s.isDraft) {
+    $('diff-file-count').textContent = '0';
+    $('diff-stats').innerHTML = `<span style="color: var(--ink-3);">+0 -0</span>`;
+    $('diff-files').innerHTML = '';
+    $('diff-code').innerHTML = `
+      <div class="h-full flex flex-col items-center justify-center px-6 text-center font-sans">
+        <div class="text-[12.5px] font-medium" style="color: var(--ink-2);">当前新对话尚无文件变更</div>
+        <div class="text-[11.5px] mt-1.5 leading-relaxed" style="color: var(--ink-3);">
+          发送首条指令初始化 ${esc(proj.name)}${proj.isGit ? ` (${esc(s.branch)})` : ''} 工作区后，Agent 的代码改动将实时呈现在此。
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  $('diff-file-count').textContent = DIFF_FILES.length;
+  $('diff-stats').innerHTML = `<span style="color: var(--acc-emerald);">+168</span><span class="ml-1" style="color: var(--acc-rose);">-26</span>`;
+
+  $('diff-files').innerHTML = DIFF_FILES.map((f, idx) => {
+    const act = idx === state.fileIdx;
+    return `
+      <button data-fi="${idx}" class="df-btn w-full px-2 py-1.5 rounded-lg flex items-center justify-between text-[11.5px] cursor-pointer transition"
+              style="background: ${act ? 'var(--bg-active)' : 'transparent'};">
+        <span class="flex items-center gap-2 min-w-0">
+          <span class="mono text-[10.5px] font-semibold w-3 text-center"
+                style="color: ${f.status === 'A' ? 'var(--acc-emerald)' : 'var(--acc-amber)'};">${f.status}</span>
+          <span class="mono truncate" style="color: ${act ? 'var(--ink-1)' : 'var(--ink-2)'};">${esc(f.path)}</span>
+        </span>
+        <span class="mono text-[10.5px] shrink-0 ml-2">
+          <span style="color: var(--acc-emerald);">+${f.add}</span>
+          ${f.del ? `<span class="ml-1" style="color: var(--acc-rose);">-${f.del}</span>` : ''}
+        </span>
+      </button>
+    `;
+  }).join('');
+
+  $('diff-files').querySelectorAll('.df-btn').forEach(b => {
+    b.addEventListener('click', () => { state.fileIdx = Number(b.dataset.fi); renderDiff(); });
+  });
+
+  const file = DIFF_FILES[state.fileIdx];
+  const canRevert = state.diffBase === 'working';
+
+  $('diff-code').innerHTML = file.hunks.map(h => {
+    let body = '';
+    if (state.diffMode === 'unified') {
+      body = h.lines.map(l => {
+        const bg = l.t === 'add' ? 'var(--diff-add-bg)' : l.t === 'del' ? 'var(--diff-del-bg)' : 'transparent';
+        const bar = l.t === 'add' ? 'var(--diff-add-bar)' : l.t === 'del' ? 'var(--diff-del-bar)' : 'transparent';
+        const sign = l.t === 'add' ? '+' : l.t === 'del' ? '-' : ' ';
+        const signCol = l.t === 'add' ? 'var(--acc-emerald)' : l.t === 'del' ? 'var(--acc-rose)' : 'transparent';
+        return `
+          <div class="flex whitespace-pre" style="background: ${bg}; border-left: 2px solid ${bar};">
+            <span class="w-8 px-1.5 text-right select-none shrink-0" style="color: var(--ink-4);">${l.o}</span>
+            <span class="w-8 px-1.5 text-right select-none shrink-0" style="color: var(--ink-4);">${l.n}</span>
+            <span class="w-4 text-center select-none shrink-0" style="color: ${signCol};">${sign}</span>
+            <span class="pr-3 flex-1" style="color: var(--ink-1);">${l.h}</span>
+          </div>
+        `;
+      }).join('');
+    } else {
+      const left = h.lines.filter(l => l.t !== 'add');
+      const right = h.lines.filter(l => l.t !== 'del');
+      const len = Math.max(left.length, right.length);
+      for (let i = 0; i < len; i++) {
+        const L = left[i], R = right[i];
+        body += `
+          <div class="grid grid-cols-2" style="border-bottom: 1px solid var(--line-subtle);">
+            <div class="flex whitespace-pre overflow-hidden" style="background: ${L && L.t === 'del' ? 'var(--diff-del-bg)' : 'transparent'}; border-right: 1px solid var(--line-subtle);">
+              <span class="w-7 px-1 text-right select-none shrink-0" style="color: var(--ink-4);">${L ? L.o : ''}</span>
+              <span class="px-1.5 truncate" style="color: var(--ink-1);">${L ? L.h : ''}</span>
+            </div>
+            <div class="flex whitespace-pre overflow-hidden" style="background: ${R && R.t === 'add' ? 'var(--diff-add-bg)' : 'transparent'};">
+              <span class="w-7 px-1 text-right select-none shrink-0" style="color: var(--ink-4);">${R ? R.n : ''}</span>
+              <span class="px-1.5 truncate" style="color: var(--ink-1);">${R ? R.h : ''}</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <div class="hunk-block">
+        <div class="hunk-header px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] sticky top-0"
+             style="background: var(--bg-sidebar); color: var(--ink-3); border-bottom: 1px solid var(--line-subtle);">
+          <span class="truncate">${esc(h.header)}</span>
+          <button class="hunk-action revert-btn surface-pill px-2 py-0.5 text-[10.5px] font-sans shrink-0 ${canRevert ? '' : 'opacity-35 pointer-events-none'}">回滚此块</button>
+        </div>
+        <div class="py-1">${body}</div>
+      </div>
+    `;
+  }).join('');
+
+  $('diff-code').querySelectorAll('.revert-btn').forEach(b => {
+    b.addEventListener('click', () => toast('已通过 git apply --reverse --check 预检'));
+  });
+}
+
+function renderLending() {
+  const dot = $('lending-dot');
+  const label = $('lending-label');
+  const badge = $('lending-stream-badge');
+
+  if (state.lendingMode === 'locked') {
+    dot.style.background = 'var(--ink-3)';
+    dot.style.boxShadow = 'none';
+    dot.classList.remove('pulse-soft');
+    label.textContent = '出借 · 已锁定';
+    badge.classList.add('hidden');
+  } else {
+    const isExp = state.lendingMode === 'expiring';
+    const col = isExp ? 'var(--acc-amber)' : 'var(--acc-sky)';
+    dot.style.background = col;
+    dot.style.boxShadow = state.borrowed ? `0 0 8px ${col}` : 'none';
+    dot.classList.toggle('pulse-soft', state.borrowed > 0);
+    label.textContent = isExp ? '出借 · 仅临期' : `出借 · 留${state.lendingReserve}%`;
+    badge.classList.toggle('hidden', state.borrowed === 0);
+    badge.textContent = `${state.borrowed}/2`;
+  }
+
+  document.querySelectorAll('.lmode-btn').forEach(b => {
+    const act = b.dataset.lmode === state.lendingMode;
+    b.style.background = act ? 'var(--bg-canvas)' : 'transparent';
+    b.style.color = act ? 'var(--ink-1)' : 'var(--ink-3)';
+  });
+
+  $('drawer-stream-count').textContent = `${state.borrowed} / 2`;
+  if (state.borrowed === 0) {
+    $('drawer-stream-list').innerHTML = `<div class="py-4 text-center text-[12px] rounded-xl" style="background: var(--bg-pill); color: var(--ink-3);">当前无外部借用流</div>`;
+  }
+}
+
+function renderNewProjectModalMode() {
+  document.querySelectorAll('.np-mode-btn').forEach(b => {
+    const act = b.dataset.npmode === state.npMode;
+    b.style.background = act ? 'var(--bg-canvas)' : 'transparent';
+    b.style.color = act ? 'var(--ink-1)' : 'var(--ink-3)';
+  });
+  $('np-import-extra').classList.toggle('hidden', state.npMode !== 'import');
+  $('np-create-extra').classList.toggle('hidden', state.npMode !== 'create');
+}
+
+function renderAll() {
+  renderTheme();
+  renderAgentRail();
+  renderSidebar();
+  renderContextHeader();
+  renderChat();
+  renderComposer();
+  renderDiff();
+  renderLending();
+}
+
+// ==================== EVENTS ====================
+$('btn-theme').addEventListener('click', () => {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  renderTheme();
+});
+
+$('btn-add-acp').addEventListener('click', () => toast('在设置中配置任意 ACP 兼容 CLI（如 OpenCode / Goose / Gemini CLI）即可出现在左侧栏'));
+$('btn-settings').addEventListener('click', () => toast('设置弹窗：与简单模式托盘共享组网、OAuth 凭证与搭子配对配置'));
+
+// Direct New Conversation (No modal!)
+$('btn-new-chat').addEventListener('click', () => openNewConversationPage());
+
+// New Project Modal
+function openNewProjectModal() {
+  closeAllPopovers();
+  renderContextHeader();
+  renderComposer();
+  $('np-name').value = '';
+  $('np-path').value = '';
+  renderNewProjectModalMode();
+  $('new-project-modal').classList.remove('hidden');
+  setTimeout(() => $('np-name').focus(), 20);
+}
+$('btn-new-project').addEventListener('click', openNewProjectModal);
+$('btn-pop-new-project').addEventListener('click', e => { e.stopPropagation(); openNewProjectModal(); });
+$('btn-np-close').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
+$('btn-np-cancel').addEventListener('click', () => $('new-project-modal').classList.add('hidden'));
+
+document.querySelectorAll('.np-mode-btn').forEach(b => {
+  b.addEventListener('click', () => {
+    state.npMode = b.dataset.npmode;
+    renderNewProjectModalMode();
+  });
+});
+
+$('np-name').addEventListener('input', () => {
+  const n = $('np-name').value.trim();
+  if (!$('np-path').dataset.touched) {
+    $('np-path').value = n ? `D:\\go_project\\${n}` : '';
+  }
+});
+$('np-path').addEventListener('input', () => {
+  $('np-path').dataset.touched = $('np-path').value.trim() ? '1' : '';
+});
+$('btn-np-browse').addEventListener('click', () => {
+  const samples = [
+    { name: 'mesh-relay', path: 'D:\\go_project\\mesh-relay', branches: 'main, feat/derp-probe, fix/reconnect' },
+    { name: 'agent-eval', path: 'D:\\go_project\\agent-eval', branches: 'main, dev, exp/benchmark' }
+  ];
+  const pick = samples[PROJECTS.length % samples.length];
+  $('np-name').value = pick.name;
+  $('np-path').value = pick.path;
+  $('np-path').dataset.touched = '1';
+  $('np-branches').value = pick.branches;
+});
+
+$('btn-np-submit').addEventListener('click', () => {
+  const name = $('np-name').value.trim() || `project-${PROJECTS.length + 1}`;
+  const path = $('np-path').value.trim() || `D:\\go_project\\${name}`;
+  let isGit = true;
+  let hasCommits = true;
+  let branches = ['main'];
+
+  if (state.npMode === 'import') {
+    const raw = $('np-branches').value.split(',').map(s => s.trim()).filter(Boolean);
+    if (raw.length === 0) {
+      isGit = false;
+      hasCommits = false;
+      branches = [];
+    } else {
+      branches = [...new Set(raw)];
+    }
+  } else {
+    isGit = $('np-git-init').checked;
+    hasCommits = false;
+    const initBranch = $('np-init-branch').value.trim() || 'main';
+    branches = isGit ? [initBranch] : [];
+  }
+
+  const newProj = {
+    id: 'proj-' + Date.now(),
+    name,
+    path,
+    isGit,
+    hasCommits,
+    defaultBranch: branches[0] || '',
+    currentBranch: branches[0] || '',
+    branches,
+    collapsed: false
+  };
+  PROJECTS.unshift(newProj);
+
+  if (state.draft) {
+    state.draft.projectId = newProj.id;
+    state.draft.branch = newProj.currentBranch;
+    state.draft.workMode = (newProj.isGit && newProj.hasCommits) ? 'worktree' : 'direct';
+  } else {
+    openNewConversationPage(newProj.id);
+  }
+
+  $('np-path').dataset.touched = '';
+  $('new-project-modal').classList.add('hidden');
+  renderAll();
+  toast(`已建立项目 ${name}${isGit ? (hasCommits ? `（${branches.length} 个已有分支）` : '（git init 空仓库 · 默认直接工作区）') : '（普通目录）'}`);
+});
+
+// Top Conversation Context Selectors
+$('btn-ctx-project').addEventListener('click', e => {
+  e.stopPropagation();
+  const s = getActiveSession();
+  if (!s.isDraft) {
+    toast('当前会话已绑定项目；点击「+ 新建对话」可选择其他项目与分支');
+    return;
+  }
+  state.projMenuOpen = !state.projMenuOpen;
+  state.branchMenuOpen = false;
+  state.pickerOpen = false;
+  renderContextHeader();
+  renderComposer();
+});
+
+$('btn-ctx-branch').addEventListener('click', e => {
+  e.stopPropagation();
+  const s = getActiveSession();
+  const proj = getProject(s.projectId);
+  if (!proj.isGit) {
+    toast('当前项目为非 Git 普通目录');
+    return;
+  }
+  if (proj.hasCommits === false) {
+    toast('新 git init 仓库尚无首个 Commit，当前工作在初始分支 ' + (proj.defaultBranch || 'main'));
+    return;
+  }
+  if (!s.isDraft) {
+    toast('当前会话已绑定分支；点击「+ 新建对话」可选择其他已有基线分支');
+    return;
+  }
+  state.branchMenuOpen = !state.branchMenuOpen;
+  state.projMenuOpen = false;
+  state.pickerOpen = false;
+  state.branchQuery = '';
+  $('branch-search-input').value = '';
+  renderContextHeader();
+  renderComposer();
+  if (state.branchMenuOpen) setTimeout(() => $('branch-search-input').focus(), 20);
+});
+
+$('branch-search-input').addEventListener('click', e => e.stopPropagation());
+$('branch-search-input').addEventListener('input', e => {
+  state.branchQuery = e.target.value;
+  renderContextHeader();
+});
+
+$('btn-ctx-workmode').addEventListener('click', () => {
+  const s = getActiveSession();
+  const proj = getProject(s.projectId);
+  if (!s.isDraft || !proj.isGit) return;
+  if (proj.hasCommits === false) {
+    toast('该仓库尚无首个 Commit，已自动保护为直接工作区模式（首次提交后可开启隔离 Worktree）');
+    return;
+  }
+  s.workMode = s.workMode === 'worktree' ? 'direct' : 'worktree';
+  renderAll();
+  toast(s.workMode === 'worktree' ? '已切为隔离 Worktree 模式' : '已切为直接工作区模式');
+});
+
+// Panel toggles
+$('btn-toggle-sidebar').addEventListener('click', () => {
+  state.sidebarOpen = !state.sidebarOpen;
+  $('pane-sidebar').classList.toggle('hidden', !state.sidebarOpen);
+  $('split-left').classList.toggle('hidden', !state.sidebarOpen);
+  $('btn-toggle-sidebar').classList.toggle('active', state.sidebarOpen);
+});
+
+$('btn-toggle-diff').addEventListener('click', () => {
+  state.diffOpen = !state.diffOpen;
+  $('pane-diff').classList.toggle('hidden', !state.diffOpen);
+  $('split-right').classList.toggle('hidden', !state.diffOpen);
+  $('btn-toggle-diff').classList.toggle('active', state.diffOpen);
+});
+
+function toggleTerm() {
+  state.termOpen = !state.termOpen;
+  $('pane-terminal').classList.toggle('hidden', !state.termOpen);
+  $('split-term').classList.toggle('hidden', !state.termOpen);
+  $('btn-toggle-term').classList.toggle('active', state.termOpen);
+}
+$('btn-toggle-term').addEventListener('click', toggleTerm);
+$('btn-term-close').addEventListener('click', toggleTerm);
+
+// Unified Node×Model×Quota Popover
+$('btn-unified-picker').addEventListener('click', e => {
+  e.stopPropagation();
+  state.pickerOpen = !state.pickerOpen;
+  state.projMenuOpen = false;
+  state.branchMenuOpen = false;
+  state.renamingNodeId = null;
+  renderContextHeader();
+  renderComposer();
+});
+
+document.addEventListener('click', e => {
+  let changed = false;
+  if (state.pickerOpen && !$('unified-popover').contains(e.target) && !$('btn-unified-picker').contains(e.target)) {
+    state.pickerOpen = false;
+    state.renamingNodeId = null;
+    changed = true;
+  }
+  if (state.projMenuOpen && !$('pop-project').contains(e.target) && !$('btn-ctx-project').contains(e.target)) {
+    state.projMenuOpen = false;
+    changed = true;
+  }
+  if (state.branchMenuOpen && !$('pop-branch').contains(e.target) && !$('btn-ctx-branch').contains(e.target)) {
+    state.branchMenuOpen = false;
+    changed = true;
+  }
+  if (changed) {
+    renderContextHeader();
+    renderComposer();
+  }
+});
+
+$('opt-smart-burn').addEventListener('click', () => {
+  const t = getActiveSession();
+  t.routeScope = t.routeScope === 'smart_burn' ? (t.failover ? 'failover' : 'manual') : 'smart_burn';
+  renderAll();
+  toast(t.routeScope === 'smart_burn' ? '已切至临期优先调度（含跨机自动转移）' : `已切回指定节点 (${t.routeScope})`);
+});
+$('opt-failover').addEventListener('click', () => {
+  const t = getActiveSession();
+  if (t.routeScope === 'smart_burn') {
+    toast('临期优先模式天然包含跨机自动转移');
+    return;
+  }
+  t.failover = !t.failover;
+  t.routeScope = t.failover ? 'failover' : 'manual';
+  renderAll();
+  toast(t.failover ? '已开启自动跨机转移 (Scope: failover)' : '已严格锁定指定节点 (Scope: manual，离线返回 503 不偷烧本机)');
+});
+
+$('btn-perm-cycle').addEventListener('click', () => {
+  const t = getActiveSession();
+  t.permIdx = (t.permIdx + 1) % PERMS.length;
+  renderComposer();
+});
+$('btn-at-file').addEventListener('click', () => {
+  const el = $('composer-input');
+  el.value += (el.value && !el.value.endsWith(' ') ? ' ' : '') + '@internal/gateway/local.go ';
+  el.focus();
+});
+
+// Send prompt (materializes draft into a real thread under the selected project!)
+function send() {
+  const el = $('composer-input');
+  const txt = el.value.trim();
+  if (!txt) return;
+  const agent = getAgent();
+  let t = getActiveSession();
+  const proj = getProject(t.projectId);
+
+  if (t.isDraft) {
+    const shortTitle = txt.length > 18 ? txt.slice(0, 18) + '…' : txt;
+    const baseBranch = proj.isGit ? t.branch : '';
+    const shortHex = t.sessionID.replace('sess_', '');
+    const workBranch = !proj.isGit
+      ? 'direct'
+      : (t.workMode === 'worktree' ? `ember/task-${shortHex}` : baseBranch);
+    const materialized = {
+      id: 't-' + Date.now(),
+      agentId: agent.id,
+      projectId: proj.id,
+      branch: workBranch,
+      baseBranch: t.workMode === 'worktree' ? baseBranch : '',
+      title: shortTitle,
+      sessionID: t.sessionID,
+      workMode: t.workMode,
+      model: t.model,
+      permIdx: t.permIdx,
+      routeScope: t.routeScope,
+      targetNodeId: t.targetNodeId,
+      failover: t.failover,
+      running: false,
+      messages: []
+    };
+    THREADS.unshift(materialized);
+    state.lastThreadByAgent[agent.id] = materialized.id;
+    state.draft = null;
+    proj.collapsed = false;
+    t = materialized;
+    toast(t.workMode === 'worktree'
+      ? `已基于 ${baseBranch} 创建同盘隔离 Worktree (${workBranch})`
+      : `已在 ${proj.name} (${workBranch}) 初始化直接工作区`);
+  }
+
+  const node = resolveNode(t);
+  const ch = node.channels[agent.id];
+
+  t.messages.push({ role: 'user', text: txt });
+  el.value = '';
+  renderAll();
+
+  setTimeout(() => {
+    ch.pct = Math.max(5, ch.pct - 2);
+    ch.models.forEach(m => { if (m.id === t.model || ch.models.length > 1) m.pct = Math.max(5, m.pct - 2); });
+    const newRem = resolveModelQuota(node, agent.id, t.model);
+    t.messages.push({
+      role: 'assistant',
+      tools: [{ action: 'Read', target: `${proj.name} · ${t.branch}`, detail: '56 ms' }],
+      text: `已通过 ${agent.name} 原生会话路由 \`/_s/${t.sessionID}\` 命中 **${node.name}**（\`${t.model}\`），在项目 **${proj.name}**（分支 \`${t.branch}\`）完成推理，底层进程未重启。`,
+      attr: { nodeId: node.id, kind: node.kind, model: t.model, reqs: 2, dur: '2.4s', rem: newRem, reset: ch.reset }
+    });
+    renderAll();
+  }, 420);
+}
+$('btn-send').addEventListener('click', send);
+$('composer-input').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); }
+});
+
+// Compliance modal
+$('btn-comp-cancel').addEventListener('click', () => {
+  $('compliance-modal').classList.add('hidden');
+  state.pendingChoice = null;
+});
+$('btn-comp-ok').addEventListener('click', () => {
+  if (state.pendingChoice) {
+    const n = getNode(state.pendingChoice.nodeId);
+    n.approved = true;
+    n.tag = '已授权';
+    const t = getActiveSession();
+    t.routeScope = t.failover ? 'failover' : 'manual';
+    t.targetNodeId = n.id;
+    t.model = state.pendingChoice.modelId;
+    state.pickerOpen = false;
+    state.pendingChoice = null;
+    toast(`已授权并热切至 ${n.name} / ${t.model}`);
+  }
+  $('compliance-modal').classList.add('hidden');
+  renderAll();
+});
+
+// Lending Drawer
+const setDrawer = open => {
+  $('drawer-mask').classList.toggle('hidden', !open);
+  $('lending-drawer').classList.toggle('hidden', !open);
+};
+$('btn-lending').addEventListener('click', () => setDrawer(true));
+$('btn-drawer-close').addEventListener('click', () => setDrawer(false));
+$('drawer-mask').addEventListener('click', () => setDrawer(false));
+document.querySelectorAll('.lmode-btn').forEach(b => {
+  b.addEventListener('click', () => {
+    state.lendingMode = b.dataset.lmode;
+    if (state.lendingMode === 'locked') state.borrowed = 0;
+    renderLending();
+    toast('出借主权策略已同步至后台托盘');
+  });
+});
+$('reserve-slider').addEventListener('input', e => {
+  state.lendingReserve = Number(e.target.value);
+  $('reserve-readout').textContent = `${state.lendingReserve}%`;
+  renderLending();
+});
+$('btn-kill-streams').addEventListener('click', () => {
+  state.borrowed = 0;
+  renderLending();
+  toast('已断开全部外部借用流');
+});
+
+// Diff controls
+$('btn-mode-unified').addEventListener('click', () => { state.diffMode = 'unified'; renderDiff(); });
+$('btn-mode-split').addEventListener('click', () => { state.diffMode = 'split'; renderDiff(); });
+$('btn-diff-base').addEventListener('click', () => {
+  state.diffBase = state.diffBase === 'working' ? 'branch' : 'working';
+  renderDiff();
+});
+$('btn-commit').addEventListener('click', () => {
+  const s = getActiveSession();
+  if (s.isDraft) { toast('当前新对话尚无可提交的变更'); return; }
+  const m = $('commit-input').value.trim() || 'feat(cpa): singleflight OAuth refresh';
+  $('commit-input').value = '';
+  toast(`已提交至 ${s.branch} · ${m}`);
+});
+$('btn-open-ide').addEventListener('click', () => {
+  const s = getActiveSession();
+  const p = getProject(s.projectId);
+  toast(`正在 VS Code 中打开 ${p.name}${p.isGit ? ' · ' + s.branch : ''}`);
+});
+
+// Terminal
+$('btn-term-inject').addEventListener('click', () => {
+  state.termInjected = !state.termInjected;
+  $('term-inject-dot').style.background = state.termInjected ? 'var(--acc-amber)' : 'var(--ink-4)';
+  $('term-inject-text').textContent = state.termInjected ? '~term 路由已注入' : '注入线程算力';
+  toast(state.termInjected ? `已注入 /_s/${getActiveSession().sessionID}~term` : '已关闭终端算力注入');
+});
+$('term-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const cmd = $('term-input').value.trim();
+  if (!cmd) return;
+  $('term-input').value = '';
+  const body = $('term-body');
+  if (cmd === 'clear' || cmd === 'cls') { body.innerHTML = ''; return; }
+  const s = getActiveSession();
+  const p = getProject(s.projectId);
+  let out = `<div class="text-zinc-500">done in ${esc(p.name)} (${esc(s.branch || 'direct')})</div>`;
+  if (cmd === 'env') {
+    out = state.termInjected
+      ? `<div class="text-amber-300">ANTHROPIC_BASE_URL=http://127.0.0.1:17890/_s/${s.sessionID}~term</div><div class="text-amber-300">OPENAI_BASE_URL=http://127.0.0.1:17890/_s/${s.sessionID}~term/v1</div>`
+      : `<div class="text-zinc-500">(未注入线程算力环境)</div>`;
+  } else if (cmd.startsWith('git status')) {
+    out = `<div class="text-zinc-300">On branch ${esc(s.branch || 'main')}</div><div class="text-amber-300">  M internal/cpa/oauth.go</div><div class="text-emerald-400">  A internal/cpa/oauth_test.go</div>`;
+  } else if (cmd.startsWith('go test')) {
+    out = `<div class="text-emerald-400">ok  \tembermesh/internal/gateway\t0.382s</div>`;
+  }
+  body.innerHTML += `<div class="mt-1"><span class="text-emerald-400">❯</span> <span class="text-zinc-200">${esc(cmd)}</span></div>${out}`;
+  body.scrollTop = body.scrollHeight;
+});
+
+// Resizers
+function bindSplit(handle, target, axis, dir, min, max) {
+  handle.addEventListener('mousedown', e => {
+    e.preventDefault();
+    handle.classList.add('dragging');
+    const start = axis === 'x' ? e.clientX : e.clientY;
+    const size = axis === 'x' ? target.offsetWidth : target.offsetHeight;
+    const move = ev => {
+      const v = Math.min(max, Math.max(min, size + ((axis === 'x' ? ev.clientX : ev.clientY) - start) * dir));
+      target.style[axis === 'x' ? 'width' : 'height'] = v + 'px';
+    };
+    const up = () => {
+      handle.classList.remove('dragging');
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  });
+}
+bindSplit($('split-left'), $('pane-sidebar'), 'x', 1, 200, 340);
+bindSplit($('split-right'), $('pane-diff'), 'x', -1, 290, 600);
+bindSplit($('split-term'), $('pane-terminal'), 'y', -1, 110, 360);
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === '`') { e.preventDefault(); toggleTerm(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); $('btn-toggle-sidebar').click(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('btn-cmd').click(); }
+});
+
+const isMacOS = /Mac|iPhone|iPad/.test(navigator.platform || '');
+$('cmd-kbd').textContent = isMacOS ? '⌘K' : 'Ctrl+K';
+$('btn-cmd').addEventListener('click', () => {
+  toast(`命令面板 (${isMacOS ? '⌘K' : 'Ctrl+K'})：支持秒切项目线程、算力节点与出借主权策略`);
+});
+
+window.addEventListener('themechange', () => {
+  state.theme = document.documentElement.classList.contains('light') ? 'light' : 'dark';
+  renderTheme();
+});
+
+renderAll();
+</script>
+</body>
+</html>
