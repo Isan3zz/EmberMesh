@@ -289,18 +289,18 @@ func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp St
 				c.selectSmartBurn()
 			}
 
-			failoverOn := scope != "manual"
+			failoverOn := scope == "failover"
 			foBg := sp.BgPill
 			foBd := sp.LineSubtle
-			if failoverOn && !isSB {
+			if failoverOn {
 				foBg = sp.TintSky
 				foBd = sp.AccSky
 			}
 			foDesc := "429 / 锁机时无感换机"
 			if isSB {
-				foDesc = "临期策略已自动包含转移"
+				foDesc = "已包含 · 点击切回指定节点转移"
 			} else if !failoverOn {
-				foDesc = "严格锁定目标节点（离线报 503）"
+				foDesc = "已关闭 · 严格锁定当前节点"
 			}
 			foCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
 				Background(foBg).Border(1, foBd).
@@ -312,13 +312,13 @@ func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp St
 						ui.Icon(IconSwap).Size(13, 13).Color(sp.AccSky)
 						ui.Text("自动转移").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 					})
-					if failoverOn {
+					if failoverOn || isSB {
 						emui.StatusDot(6, sp.AccSky)
 					}
 				})
 				ui.Text(foDesc).FontSize(10.5).Color(sp.Ink3)
 			})
-			if foCard.Clicked() && !isSB {
+			if foCard.Clicked() {
 				c.toggleFailover(!failoverOn)
 			}
 		})

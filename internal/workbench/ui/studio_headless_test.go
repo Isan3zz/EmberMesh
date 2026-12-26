@@ -412,7 +412,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 		return s.NodeAliases["peer-home"] == "Lab-Mac"
 	}, "node alias updated via bridge")
 
-	// 3. Toggle strict manual vs failover and Smart Burn.
+	// 3. Toggle strict manual vs failover, Smart Burn (stays open), and clicking failover from Smart Burn.
 	studioClickHit(t, driver, "切换自动转移")
 	if ctrl.State().Draft.RouteScope != "manual" {
 		t.Fatalf("expected Draft.RouteScope=manual after toggling failover off, got %q", ctrl.State().Draft.RouteScope)
@@ -421,9 +421,16 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 	if ctrl.State().Draft.RouteScope != "smart_burn" {
 		t.Fatalf("expected Draft.RouteScope=smart_burn, got %q", ctrl.State().Draft.RouteScope)
 	}
+	if !ctrl.State().ShowComputePopover {
+		t.Fatal("clicking Smart Burn must keep the compute popover open")
+	}
+	// Clicking failover while in Smart Burn switches cleanly to pinned-node failover (never dead/unclickable).
+	studioClickHit(t, driver, "切换自动转移")
+	if ctrl.State().Draft.RouteScope != "failover" {
+		t.Fatalf("expected Draft.RouteScope=failover after clicking failover from smart_burn, got %q", ctrl.State().Draft.RouteScope)
+	}
 
-	// 4. Selecting unapproved partner node opens Compliance Confirmation modal; confirming approves & binds it.
-	studioClickHit(t, driver, "选择算力节点与模型")
+	// 4. Selecting unapproved partner node (popover is still open) opens Compliance Confirmation modal.
 	studioClickHit(t, driver, "选择模型 peer-partner claude-opus-4-7")
 	if ctrl.State().PendingCompliance == nil || ctrl.State().PendingCompliance.SingleNode.NodeID != "peer-partner" {
 		t.Fatalf("expected compliance modal for peer-partner, got %+v", ctrl.State().PendingCompliance)

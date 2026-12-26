@@ -632,15 +632,39 @@ func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string)
 }
 
 func (c *StudioController) selectSmartBurn() {
-	_, _, curModel := c.state.currentRoute()
-	c.applyComputeSelection("smart_burn", "", curModel)
-	c.state.ShowComputePopover = false
+	scope, targetID, curModel := c.state.currentRoute()
+	if targetID == "" {
+		targetID = "self"
+	}
+	if scope == "smart_burn" {
+		// Toggle back to pinned-node routing (failover or strict manual) without closing the popover.
+		nextScope := "failover"
+		if !c.state.Draft.FailoverEnabled {
+			nextScope = "manual"
+		}
+		c.applyComputeSelection(nextScope, targetID, curModel)
+		c.state.ToastText = fmt.Sprintf("已切回指定节点 (%s)", nextScope)
+		c.state.ToastOK = true
+		return
+	}
+	// Keep targetID memorized so toggling Smart Burn off restores the user's pinned node.
+	c.applyComputeSelection("smart_burn", targetID, curModel)
+	c.state.ToastText = "已切至临期优先调度（含跨机自动转移）"
+	c.state.ToastOK = true
 }
 
 func (c *StudioController) toggleFailover(enabled bool) {
 	scope, targetID, model := c.state.currentRoute()
+	if targetID == "" {
+		targetID = "self"
+	}
 	if scope == "smart_burn" {
-		return // Smart Burn inherently includes failover.
+		// Clicking "自动转移" while in Smart Burn switches directly to pinned-node failover mode.
+		c.state.Draft.FailoverEnabled = true
+		c.applyComputeSelection("failover", targetID, model)
+		c.state.ToastText = "已切至指定节点 + 自动转移 (failover)"
+		c.state.ToastOK = true
+		return
 	}
 	nextScope := "manual"
 	if enabled {
@@ -648,6 +672,12 @@ func (c *StudioController) toggleFailover(enabled bool) {
 	}
 	c.state.Draft.FailoverEnabled = enabled
 	c.applyComputeSelection(nextScope, targetID, model)
+	if enabled {
+		c.state.ToastText = "已开启自动跨机转移 (failover)"
+	} else {
+		c.state.ToastText = "已严格锁定当前节点 (manual · 离线报 503)"
+	}
+	c.state.ToastOK = true
 }
 
 func (c *StudioController) applyComputeSelection(scope, targetNodeID, model string) {
