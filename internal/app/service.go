@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -23,7 +24,6 @@ import (
 	"embermesh/internal/mcpserver"
 	"embermesh/internal/mesh"
 	"embermesh/internal/quota"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 const AppVersion = "0.1.0"
@@ -31,15 +31,19 @@ const AppVersion = "0.1.0"
 const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
-// to Wails v3 without exposing non-serializable Wails types as JS-bound methods.
+// to the native desktop UI host without leaking UI framework types into core services.
 type RuntimeHooks struct {
-	InitRuntime func() (*mesh.Node, *cpa.EmbeddedEngine, error)
-	Emit        func(name string, data any)
-	UpdateTray  func(label, tooltip string, icon []byte)
-	OpenURL     func(rawURL string) error
-	SetMiniMode func(mini bool)
-	SetPinned   func(pinned bool)
-	HideWindow  func()
+	InitRuntime    func() (*mesh.Node, *cpa.EmbeddedEngine, error)
+	Emit           func(name string, data any)
+	OnSnapshot     func(snap *MeshSnapshot)
+	OnFailover     func(ev quota.FailoverEvent)
+	OnLoginURL     func(url string)
+	OnThemeChanged func(mode config.ThemeMode)
+	UpdateTray     func(label, tooltip string, icon []byte)
+	OpenURL        func(rawURL string) error
+	SetMiniMode    func(mini bool)
+	SetPinned      func(pinned bool)
+	HideWindow     func()
 }
 
 type AppInfo struct {
@@ -56,6 +60,7 @@ type MeshSnapshot struct {
 	GatewayRunning bool                          `json:"gateway_running"`
 	MeshState      string                        `json:"mesh_state"`
 	MeshAuthURL    string                        `json:"mesh_auth_url,omitempty"`
+	ThemeMode      string                        `json:"theme_mode"`
 	RoutingMode    string                        `json:"routing_mode"`
 	TargetNodeID   string                        `json:"target_node_id"`
 	KeepAwake      bool                          `json:"keep_awake"`
@@ -80,19 +85,32 @@ type HostPolicyInput struct {
 	OwnerLabel           string  `json:"owner_label"`
 }
 
-type NetworkConfigInput struct {
-	UpstreamAIProxyURL         string `json:"upstream_ai_proxy_url"`
-	EnterpriseMeshProxyURL     string `json:"enterprise_mesh_proxy_url"`
-	PairingSecret              string `json:"pairing_secret"`
-	TailscaleAuthKey           string `json:"tailscale_auth_key"`
-	TailscaleControlURL        string `json:"tailscale_control_url"`
-	LocalGatewayAPIKey         string `json:"local_gateway_api_key"`
-	AllowCrossProtocolFallback bool   `json:"allow_cross_protocol_fallback"`
+type HostPolicyPatch struct {
+	LendingMode          *string  `json:"lending_mode,omitempty"`
+	ReservePrimaryPct    *float64 `json:"reserve_primary_pct,omitempty"`
+	ReserveSecondaryPct  *float64 `json:"reserve_secondary_pct,omitempty"`
+	ExpiringOnlyMinutes  *int     `json:"expiring_only_minutes,omitempty"`
+	MaxConcurrentStreams *int     `json:"max_concurrent_streams,omitempty"`
+	KeepAwake            *bool    `json:"keep_awake,omitempty"`
+	OwnerLabel           *string  `json:"owner_label,omitempty"`
 }
 
-// AppService exposes Go methods bound directly into the Wails v3 frontend.
+type NetworkConfigInput struct {
+	OwnerLabel                 *string `json:"owner_label,omitempty"`
+	UpstreamAIProxyURL         string  `json:"upstream_ai_proxy_url"`
+	EnterpriseMeshProxyURL     string  `json:"enterprise_mesh_proxy_url"`
+	PairingSecret              string  `json:"pairing_secret"`
+	TailscaleAuthKey           string  `json:"tailscale_auth_key"`
+	TailscaleControlURL        string  `json:"tailscale_control_url"`
+	LocalGatewayAPIKey         string  `json:"local_gateway_api_key"`
+	AllowCrossProtocolFallback bool    `json:"allow_cross_protocol_fallback"`
+}
+
+// AppService orchestrates EmberMesh's mesh node, embedded CPA engine, local gateway,
+// quota collector, and native desktop UI state transitions.
 type AppService struct {
 	mu           sync.RWMutex
+	saveMu       sync.Mutex
 	cfg          config.Config
 	configDir    string
 	configPath   string
@@ -259,6 +277,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 		node.SetCallbacks(
 			func(authURL string) {
 				s.emit("mesh:login_required", authURL)
+				if s.hooks != nil && s.hooks.OnLoginURL != nil && authURL != "" {
+					s.hooks.OnLoginURL(authURL)
+				}
 				s.emitMeshSnapshot()
 			},
 			func() {
@@ -268,8 +289,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	}
 }
 
-// ServiceStartup implements Wails v3 application.ServiceStartup.
-func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+// Start initializes and launches the embedded CPA engine, keep-awake manager, quota collector,
+// tsnet mesh node, and local universal streaming gateway.
+func (s *AppService) Start(ctx context.Context) error {
 	if s.node == nil && s.engine == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
 		node, engine, err := s.hooks.InitRuntime()
 		if err != nil {
@@ -332,8 +354,8 @@ func (s *AppService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	return nil
 }
 
-// ServiceShutdown implements Wails v3 application.ServiceShutdown.
-func (s *AppService) ServiceShutdown() error {
+// Shutdown cleanly stops the local gateway, keep-awake state, tsnet node, and embedded CPA engine.
+func (s *AppService) Shutdown() error {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.mu.Unlock()
@@ -430,10 +452,92 @@ func (s *AppService) SetRoutingPolicy(mode string, targetNodeID string, confirmE
 	}
 	s.cfg.RoutingMode = rm
 	s.cfg.TargetNodeID = target
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// saveCurrentConfig serializes config.json persistence and always flushes the latest in-memory config,
+// preventing concurrent updates from overwriting newer state with stale snapshots.
+func (s *AppService) saveCurrentConfig() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.RLock()
+	cfgCopy := s.cfg
+	s.mu.RUnlock()
+	return config.Save(s.configPath, cfgCopy)
+}
+
+// PatchHostPolicy validates and applies a field-level host policy patch atomically against the latest config.
+func (s *AppService) PatchHostPolicy(patch HostPolicyPatch) error {
+	var parsedMode config.LendingMode
+	if patch.LendingMode != nil {
+		parsedMode = config.LendingMode(strings.TrimSpace(*patch.LendingMode))
+		switch parsedMode {
+		case config.LendingModeLocked, config.LendingModeSharedWithReserve, config.LendingModeExpiringOnly:
+		default:
+			return fmt.Errorf("invalid lending mode: %s", *patch.LendingMode)
+		}
+	}
+	if patch.ReservePrimaryPct != nil {
+		v := *patch.ReservePrimaryPct
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+			return fmt.Errorf("reserve_primary_pct must be between 0 and 95")
+		}
+	}
+	if patch.ReserveSecondaryPct != nil {
+		v := *patch.ReserveSecondaryPct
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 95 {
+			return fmt.Errorf("reserve_secondary_pct must be between 0 and 95")
+		}
+	}
+	if patch.ExpiringOnlyMinutes != nil {
+		v := *patch.ExpiringOnlyMinutes
+		if v < 5 || v > 240 {
+			return fmt.Errorf("expiring_only_minutes must be between 5 and 240")
+		}
+	}
+	if patch.MaxConcurrentStreams != nil {
+		v := *patch.MaxConcurrentStreams
+		if v < config.MinConcurrentStreams || v > config.MaxConcurrentStreamsLimit {
+			return fmt.Errorf("max_concurrent_streams must be between %d and %d", config.MinConcurrentStreams, config.MaxConcurrentStreamsLimit)
+		}
+	}
+
+	s.mu.Lock()
+	if patch.LendingMode != nil {
+		s.cfg.LendingMode = parsedMode
+	}
+	if patch.ReservePrimaryPct != nil {
+		s.cfg.ReservePrimaryPct = *patch.ReservePrimaryPct
+	}
+	if patch.ReserveSecondaryPct != nil {
+		s.cfg.ReserveSecondaryPct = *patch.ReserveSecondaryPct
+	}
+	if patch.ExpiringOnlyMinutes != nil {
+		s.cfg.ExpiringOnlyMinutes = *patch.ExpiringOnlyMinutes
+	}
+	if patch.MaxConcurrentStreams != nil {
+		s.cfg.MaxConcurrentStreams = *patch.MaxConcurrentStreams
+	}
+	if patch.KeepAwake != nil {
+		s.cfg.KeepAwake = *patch.KeepAwake
+	}
+	if patch.OwnerLabel != nil {
+		s.cfg.OwnerLabel = strings.TrimSpace(*patch.OwnerLabel)
+	}
+	s.cfg.Normalize()
+	keepAwake := s.cfg.KeepAwake
+	s.mu.Unlock()
+
+	if patch.KeepAwake != nil && s.keepAwakeMgr != nil {
+		_ = s.keepAwakeMgr.SetEnabled(keepAwake)
+	}
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -466,13 +570,13 @@ func (s *AppService) UpdateHostPolicy(input HostPolicyInput) error {
 	s.cfg.KeepAwake = input.KeepAwake
 	s.cfg.OwnerLabel = strings.TrimSpace(input.OwnerLabel)
 	s.cfg.Normalize()
-	cfgCopy := s.cfg
+	keepAwake := s.cfg.KeepAwake
 	s.mu.Unlock()
 
 	if s.keepAwakeMgr != nil {
-		_ = s.keepAwakeMgr.SetEnabled(cfgCopy.KeepAwake)
+		_ = s.keepAwakeMgr.SetEnabled(keepAwake)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -488,10 +592,9 @@ func (s *AppService) KillBorrowedStreams() (int, error) {
 
 	s.mu.Lock()
 	s.cfg.LendingMode = config.LendingModeLocked
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return killed, err
 	}
 	s.emitMeshSnapshot()
@@ -515,7 +618,7 @@ func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
 	if blocked && s.inbound != nil {
 		s.inbound.KillStreamsByNode(id)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -537,14 +640,14 @@ func (s *AppService) GeneratePairingSecret() (string, error) {
 	if s.node != nil {
 		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return "", err
 	}
 	s.emitMeshSnapshot()
 	return secret, nil
 }
 
-// UpdateNetworkConfig hot-updates split-proxy URLs, pairing secret, Tailscale settings, and fallback flags.
+// UpdateNetworkConfig hot-updates split-proxy URLs, pairing secret, Tailscale settings, owner label, and fallback flags atomically.
 func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	upstreamProxy := strings.TrimSpace(input.UpstreamAIProxyURL)
 	meshProxy := strings.TrimSpace(input.EnterpriseMeshProxyURL)
@@ -565,6 +668,9 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	}
 
 	s.mu.Lock()
+	if input.OwnerLabel != nil {
+		s.cfg.OwnerLabel = strings.TrimSpace(*input.OwnerLabel)
+	}
 	s.cfg.UpstreamAIProxyURL = upstreamProxy
 	s.cfg.EnterpriseMeshProxyURL = meshProxy
 	s.cfg.PairingSecret = strings.TrimSpace(input.PairingSecret)
@@ -579,7 +685,7 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	if s.node != nil {
 		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
-	if err := config.Save(s.configPath, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return err
 	}
 	s.emitMeshSnapshot()
@@ -785,10 +891,9 @@ func (s *AppService) setAutoImportSkipped(canonicalProvider string, skipped bool
 	if changed {
 		s.cfg.SetAutoImportSkipped(p, skipped)
 	}
-	cfgCopy := s.cfg
 	s.mu.Unlock()
 	if changed {
-		_ = config.Save(s.configPath, cfgCopy)
+		_ = s.saveCurrentConfig()
 	}
 }
 
@@ -920,6 +1025,47 @@ func (s *AppService) HideToTray() {
 	if s.hooks != nil && s.hooks.HideWindow != nil {
 		s.hooks.HideWindow()
 	}
+}
+
+// SetThemeMode validates and persists the UI appearance preference ("system" | "light" | "dark").
+func (s *AppService) SetThemeMode(mode string) error {
+	tm := config.ThemeMode(strings.ToLower(strings.TrimSpace(mode)))
+	switch tm {
+	case config.ThemeModeSystem, config.ThemeModeLight, config.ThemeModeDark:
+	default:
+		return fmt.Errorf("invalid theme mode: %s", mode)
+	}
+
+	s.mu.Lock()
+	s.cfg.ThemeMode = tm
+	s.mu.Unlock()
+
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	if s.hooks != nil && s.hooks.OnThemeChanged != nil {
+		s.hooks.OnThemeChanged(tm)
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// CycleThemeMode advances the appearance mode in order: system -> light -> dark -> system.
+func (s *AppService) CycleThemeMode() (config.ThemeMode, error) {
+	cur := s.GetConfig().ThemeMode
+	var next config.ThemeMode
+	switch cur {
+	case config.ThemeModeSystem:
+		next = config.ThemeModeLight
+	case config.ThemeModeLight:
+		next = config.ThemeModeDark
+	default:
+		next = config.ThemeModeSystem
+	}
+	if err := s.SetThemeMode(string(next)); err != nil {
+		return cur, err
+	}
+	return next, nil
 }
 
 // MCPSnapshot implements mcpserver.Controller for built-in :17890/mcp.
@@ -1281,6 +1427,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		GatewayRunning: gwReady,
 		MeshState:      meshState,
 		MeshAuthURL:    authURL,
+		ThemeMode:      string(cfg.ThemeMode),
 		RoutingMode:    string(cfg.RoutingMode),
 		TargetNodeID:   target,
 		KeepAwake:      cfg.KeepAwake,
@@ -1343,6 +1490,9 @@ func (s *AppService) emit(name string, data any) {
 func (s *AppService) emitMeshSnapshot() {
 	snap := s.buildSnapshot()
 	s.emit("mesh:peers_updated", snap)
+	if s.hooks != nil && s.hooks.OnSnapshot != nil {
+		s.hooks.OnSnapshot(snap)
+	}
 	s.updateTrayUIWithSnapshot(snap)
 }
 
@@ -1447,9 +1597,8 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 func (s *AppService) recordServed(durationMs int64) {
 	s.mu.Lock()
 	s.cfg.RecordServedRequest(durationMs, time.Now())
-	cfgCopy := s.cfg
 	s.mu.Unlock()
-	_ = config.Save(s.configPath, cfgCopy)
+	_ = s.saveCurrentConfig()
 	s.emitMeshSnapshot()
 }
 
@@ -1458,8 +1607,10 @@ func (s *AppService) recordFailover(ev quota.FailoverEvent) {
 	cp := ev
 	s.lastFailover = &cp
 	s.cfg.RecordFailoverSaved(time.Now())
-	cfgCopy := s.cfg
 	s.mu.Unlock()
-	_ = config.Save(s.configPath, cfgCopy)
+	_ = s.saveCurrentConfig()
+	if s.hooks != nil && s.hooks.OnFailover != nil {
+		s.hooks.OnFailover(ev)
+	}
 	s.emitMeshSnapshot()
 }

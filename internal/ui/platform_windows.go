@@ -1,0 +1,293 @@
+//go:build windows
+
+package ui
+
+import (
+	"math"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	modUser32 = syscall.NewLazyDLL("user32.dll")
+	modKernel = syscall.NewLazyDLL("kernel32.dll")
+	modShcore = syscall.NewLazyDLL("shcore.dll")
+	modDwmapi = syscall.NewLazyDLL("dwmapi.dll")
+
+	procEnumWindows              = modUser32.NewProc("EnumWindows")
+	procIsWindow                 = modUser32.NewProc("IsWindow")
+	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetWindowLongPtrW        = modUser32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW        = modUser32.NewProc("SetWindowLongPtrW")
+	procSetWindowPos             = modUser32.NewProc("SetWindowPos")
+	procGetWindowTextW           = modUser32.NewProc("GetWindowTextW")
+	procGetCursorPos             = modUser32.NewProc("GetCursorPos")
+	procMonitorFromPoint         = modUser32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW          = modUser32.NewProc("GetMonitorInfoW")
+	procGetDpiForWindow          = modUser32.NewProc("GetDpiForWindow")
+	procReleaseCapture           = modUser32.NewProc("ReleaseCapture")
+	procSendMessageW             = modUser32.NewProc("SendMessageW")
+	procSetForegroundWindow      = modUser32.NewProc("SetForegroundWindow")
+	procGetCurrentProcessId      = modKernel.NewProc("GetCurrentProcessId")
+	procGetDpiForMonitor         = modShcore.NewProc("GetDpiForMonitor")
+	procDwmSetWindowAttribute    = modDwmapi.NewProc("DwmSetWindowAttribute")
+)
+
+const (
+	gwlExStyle              = ^uintptr(19) // -20
+	wsExToolWindow          = 0x00000080
+	wsExAppWindow           = 0x00040000
+	swpNoSize               = 0x0001
+	swpNoMove               = 0x0002
+	swpNoZOrder             = 0x0004
+	swpNoActivate           = 0x0010
+	swpFrameChanged         = 0x0020
+	wmNCLButtonDown         = 0x00A1
+	htCaption               = 2
+	monitorDefaultToNearest = 2
+	mdtEffectiveDpi         = 0
+	dwmwaCornerPreference   = 33
+	dwmwcpRound             = 2
+)
+
+type winPoint struct {
+	X, Y int32
+}
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winMonitorInfo struct {
+	Size    uint32
+	Monitor winRect
+	Work    winRect
+	Flags   uint32
+}
+
+type enumWindowQuery struct {
+	selfPID       uintptr
+	expectedTitle string
+	matched       uintptr
+	fallback      uintptr
+}
+
+var (
+	// enumWindowsCB is allocated once for the process lifetime so repeated EnumWindows calls
+	// never exhaust Go's fixed 2000-slot Windows callback table.
+	enumWindowsCB   = syscall.NewCallback(enumWindowsProc)
+	enumMu          sync.Mutex
+	activeEnumQuery enumWindowQuery
+	cachedAppHWND   atomic.Uintptr
+)
+
+func enumWindowsProc(hwnd, _ uintptr) uintptr {
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if uintptr(pid) != activeEnumQuery.selfPID {
+		return 1
+	}
+	var buf [128]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n > 0 {
+		title := syscall.UTF16ToString(buf[:n])
+		if title == activeEnumQuery.expectedTitle {
+			activeEnumQuery.matched = hwnd
+			return 0
+		}
+		if activeEnumQuery.fallback == 0 {
+			activeEnumQuery.fallback = hwnd
+		}
+	}
+	return 1
+}
+
+func windowTitleEquals(hwnd uintptr, expectedTitle string) bool {
+	var buf [128]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	return syscall.UTF16ToString(buf[:n]) == expectedTitle
+}
+
+func findAppWindow(expectedTitle string) uintptr {
+	if cached := cachedAppHWND.Load(); cached != 0 {
+		if valid, _, _ := procIsWindow.Call(cached); valid != 0 {
+			if expectedTitle == "" || windowTitleEquals(cached, expectedTitle) {
+				return cached
+			}
+		}
+		cachedAppHWND.CompareAndSwap(cached, 0)
+	}
+
+	selfPID, _, _ := procGetCurrentProcessId.Call()
+
+	enumMu.Lock()
+	activeEnumQuery = enumWindowQuery{
+		selfPID:       selfPID,
+		expectedTitle: expectedTitle,
+	}
+	procEnumWindows.Call(enumWindowsCB, 0)
+	matched := activeEnumQuery.matched
+	fallback := activeEnumQuery.fallback
+	activeEnumQuery = enumWindowQuery{}
+	enumMu.Unlock()
+
+	if matched != 0 {
+		cachedAppHWND.Store(matched)
+		return matched
+	}
+	return fallback
+}
+
+// applyPlatformAccessoryPolicy hides the frameless popover from the Windows taskbar & Alt+Tab
+// while enabling native Windows 11 hardware-rounded corners and DWM shadow.
+func applyPlatformAccessoryPolicy(windowTitle string) {
+	hwnd := findAppWindow(windowTitle)
+	if hwnd == 0 {
+		return
+	}
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	nextStyle := (exStyle | wsExToolWindow) &^ wsExAppWindow
+	if nextStyle != exStyle {
+		procSetWindowLongPtrW.Call(hwnd, gwlExStyle, nextStyle)
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
+	if procDwmSetWindowAttribute.Find() == nil {
+		pref := uint32(dwmwcpRound)
+		procDwmSetWindowAttribute.Call(hwnd, dwmwaCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+	}
+}
+
+// focusPlatformWindow brings the tray popover to the foreground cleanly on Windows.
+func focusPlatformWindow(windowTitle string) {
+	if hwnd := findAppWindow(windowTitle); hwnd != 0 {
+		procSetForegroundWindow.Call(hwnd)
+	}
+}
+
+// startPlatformWindowDrag hands an active pointer drag on a frameless drag bar directly to
+// the native Windows DWM caption move loop for zero-latency multi-DPI dragging.
+func startPlatformWindowDrag(windowTitle string) bool {
+	hwnd := findAppWindow(windowTitle)
+	if hwnd == 0 {
+		return false
+	}
+	procReleaseCapture.Call()
+	procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
+	return true
+}
+
+func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, workW, workH, curX, curY int, mon winRect, scale float64, ok bool) {
+	ptVal := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
+	hmon, _, _ := procMonitorFromPoint.Call(ptVal, monitorDefaultToNearest)
+	if hmon == 0 {
+		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
+	}
+	var info winMonitorInfo
+	info.Size = uint32(unsafe.Sizeof(info))
+	r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
+	if r == 0 {
+		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
+	}
+
+	scale = 1.0
+	if procGetDpiForMonitor.Find() == nil {
+		var dpiX, dpiY uint32
+		hr, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+		if hr == 0 && dpiX > 0 {
+			scale = float64(dpiX) / 96.0
+		}
+	} else if hwnd := findAppWindow(windowTitle); hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+		if dpi > 0 {
+			scale = float64(dpi) / 96.0
+		}
+	}
+	if scale <= 0 {
+		scale = 1.0
+	}
+
+	toLogical := func(v int32) int {
+		return int(math.Round(float64(v) / scale))
+	}
+	workX = toLogical(info.Work.Left)
+	workY = toLogical(info.Work.Top)
+	workW = toLogical(info.Work.Right - info.Work.Left)
+	workH = toLogical(info.Work.Bottom - info.Work.Top)
+	curX = toLogical(pt.X)
+	curY = toLogical(pt.Y)
+	return workX, workY, workW, workH, curX, curY, info.Monitor, scale, true
+}
+
+// computeTrayPopoverPosition calculates logical screen coordinates anchored near the cursor / system tray.
+func computeTrayPopoverPosition(winW, winH int, windowTitle string) (x, y int, ok bool) {
+	var pt winPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return 0, 0, false
+	}
+	workX, workY, workW, workH, curX, curY, mon, scale, ok := monitorLogicalWorkArea(pt, windowTitle)
+	if !ok || workW <= 0 || workH <= 0 {
+		return 0, 0, false
+	}
+
+	const margin = 6
+	monTop := int(math.Round(float64(mon.Top) / scale))
+	monLeft := int(math.Round(float64(mon.Left) / scale))
+
+	// Center horizontally on cursor, then clamp to work area.
+	x = curX - winW/2
+	if workX > monLeft && curX < workX+48 {
+		// Left-docked taskbar
+		x = workX + margin
+		y = curY - winH/2
+	} else if workY > monTop && curY < workY+48 {
+		// Top-docked taskbar
+		y = workY + margin
+	} else {
+		// Standard bottom-docked (or right-docked / auto-hide) taskbar: place right above bottom work edge
+		y = workY + workH - winH - margin
+	}
+
+	x, y = clampBox(x, y, winW, winH, workX, workY, workW, workH, margin)
+	return x, y, true
+}
+
+// clampWindowToWorkArea keeps an expanded window (e.g. 292x72 -> 380x560) strictly inside the monitor's work area.
+func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, windowTitle string) (x, y int) {
+	var pt winPoint
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	// Project logical origin back to physical monitor lookup using cursor monitor scale as initial estimate.
+	_, _, _, _, _, _, _, estScale, ok := monitorLogicalWorkArea(pt, windowTitle)
+	if !ok || estScale <= 0 {
+		estScale = 1.0
+	}
+	probe := winPoint{
+		X: int32(math.Round(float64(curLogicalX+16) * estScale)),
+		Y: int32(math.Round(float64(curLogicalY+16) * estScale)),
+	}
+	workX, workY, workW, workH, _, _, _, _, ok := monitorLogicalWorkArea(probe, windowTitle)
+	if !ok || workW <= 0 || workH <= 0 {
+		return curLogicalX, curLogicalY
+	}
+	return clampBox(curLogicalX, curLogicalY, winW, winH, workX, workY, workW, workH, 6)
+}
+
+func clampBox(x, y, w, h, workX, workY, workW, workH, margin int) (int, int) {
+	if x+w > workX+workW-margin {
+		x = workX + workW - w - margin
+	}
+	if y+h > workY+workH-margin {
+		y = workY + workH - h - margin
+	}
+	if x < workX+margin {
+		x = workX + margin
+	}
+	if y < workY+margin {
+		y = workY + margin
+	}
+	return x, y
+}

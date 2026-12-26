@@ -36,6 +36,14 @@ const (
 	LendingModeExpiringOnly      LendingMode = "expiring_only"
 )
 
+type ThemeMode string
+
+const (
+	ThemeModeSystem ThemeMode = "system"
+	ThemeModeLight  ThemeMode = "light"
+	ThemeModeDark   ThemeMode = "dark"
+)
+
 // LocalContributionStats tracks strictly zero-payload local counters (never prompts/code).
 type LocalContributionStats struct {
 	StatsDate               string `json:"stats_date,omitempty"`
@@ -48,6 +56,7 @@ type LocalContributionStats struct {
 type Config struct {
 	LocalGatewayPort           int                    `json:"local_gateway_port"`
 	LocalGatewayAPIKey         string                 `json:"local_gateway_api_key,omitempty"`
+	ThemeMode                  ThemeMode              `json:"theme_mode,omitempty"`
 	OwnerLabel                 string                 `json:"owner_label,omitempty"`
 	RoutingMode                RoutingMode            `json:"routing_mode"`
 	TargetNodeID               string                 `json:"target_node_id,omitempty"`
@@ -72,6 +81,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		LocalGatewayPort:     DefaultLocalGatewayPort,
+		ThemeMode:            ThemeModeSystem,
 		RoutingMode:          RoutingModeManual,
 		LendingMode:          LendingModeLocked,
 		ReservePrimaryPct:    DefaultReservePrimaryPct,
@@ -88,6 +98,13 @@ func (c *Config) Normalize() {
 	}
 	if c.LocalGatewayPort <= 0 || c.LocalGatewayPort > 65535 {
 		c.LocalGatewayPort = DefaultLocalGatewayPort
+	}
+	normTheme := ThemeMode(strings.ToLower(strings.TrimSpace(string(c.ThemeMode))))
+	switch normTheme {
+	case ThemeModeSystem, ThemeModeLight, ThemeModeDark:
+		c.ThemeMode = normTheme
+	default:
+		c.ThemeMode = ThemeModeSystem
 	}
 	switch c.RoutingMode {
 	case RoutingModeManual, RoutingModeFailover, RoutingModeSmartBurn:

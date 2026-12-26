@@ -1,9 +1,9 @@
 # EmberMesh 源码级接入技术规格与工程避坑手册（Tech Spec v1.0）
 
-> **文档版本**：v1.0  
-> **更新日期**：2026-12-24  
-> **适用架构**：`Go 1.27.5`（要求 `1.26+`）+ `tailscale.com/tsnet`（`v1.106.8`）+ `github.com/router-for-me/CLIProxyAPI/v8`（`v8.1.37` SDK 免 Fork 内嵌）+ `Wails v3`（`v3.2.0` + React + TypeScript + Tailwind CSS 单进程单二进制）  
-> **配套产品文档**：[PRD.md](./PRD.md)
+> **文档版本**：v1.1（桌面端已由 Wails v3 切换为 Viva v0.7.1 GPU 原生架构）  
+> **更新日期**：2026-12-26  
+> **适用架构**：`Go 1.27.4+`（要求 `1.26+`）+ `tailscale.com/tsnet`（`v1.106.8`）+ `github.com/router-for-me/CLIProxyAPI/v8`（`v8.1.37` SDK 免 Fork 内嵌）+ `github.com/vivaui/viva`（`v0.7.1` GPU 原生单进程单二进制，支持浅色 / 深色 / 跟随系统主题）  
+> **配套产品文档**：[PRD.md](./PRD.md) · [PRD_VIVA_MIGRATION.md](./PRD_VIVA_MIGRATION.md) · [PLAN_VIVA_MIGRATION.md](./PLAN_VIVA_MIGRATION.md)
 
 ---
 
@@ -13,16 +13,15 @@
 
 ```text
 embermesh/
-├── main.go                     # Wails v3 应用入口：装配托盘、悬浮窗、Go 绑定服务与后台核心
+├── main.go                     # Viva 应用入口：单实例唤醒锁、AppService 装配、系统托盘与无边框窗口
 ├── go.mod
 ├── go.sum
-├── build/                      # Wails v3 平台打包资源（macOS plist / Windows manifest / 图标）
-├── frontend/                   # React + TypeScript + Tailwind CSS 托盘面板前端（//go:embed 打包）
-│   ├── package.json
-│   └── src/
+├── build/                      # 三端打包资源（Windows icon.ico + patchres + NSIS / macOS plist / Linux）
 └── internal/
-    ├── app/                    # Wails 绑定服务层（AppService：状态聚合、事件推送、配置读写）
-    ├── config/                 # EmberMesh 本地配置持久化（路由模式、出借守卫、双代理、黑名单）
+    ├── ui/                     # Viva GPU 原生桌面 UI 层（深浅双主题、28 个编译期矢量图标、主看板、Mini HUD、三大二级视图）
+    ├── mcpserver/              # 内置 :17890/mcp 服务与独立 SEP-1865 侧边栏单文件面板（panel.html）
+    ├── app/                    # 纯 Go 业务协调层（AppService：状态聚合、强类型事件回调、配置读写）
+    ├── config/                 # EmberMesh 本地配置持久化（外观主题、路由模式、出借守卫、双代理、黑名单）
     ├── mesh/                   # tsnet 生命周期、tshttpproxy 隔离、节点发现、Ping 探测、WhoIs/HMAC 鉴权
     ├── cpa/                    # CLIProxyAPI/v8 SDK 内嵌装配器 & 本机 /v8/management 回环客户端
     ├── quota/                  # 内存被动信号读取 + 低频主动查询 + QuotaNormalizer 动态窗口归一化
@@ -34,19 +33,19 @@ embermesh/
 
 > [!IMPORTANT]
 > **`go.mod` 版本兼容性红线（本机已核验锁定）**：
-> 1. 本地已安装 **`Go 1.27.5`**（满足 `github.com/router-for-me/CLIProxyAPI/v8 v8.1.37` 的 `Go 1.26+` 要求，同时兼容 `tailscale.com v1.106.8` 与 `Wails v3.2.0`）。
-> 2. 跨团队/CI 环境仍需避免拉取未发版的 `@main` 分支，固定使用 `go.mod` 中锁定的正式 Release Tag（`tailscale.com v1.106.8`、`CLIProxyAPI/v8 v8.1.37`、`wails/v3 v3.2.0`）。
+> 1. 本地已安装 **`Go 1.27.4+`**（满足 `github.com/router-for-me/CLIProxyAPI/v8 v8.1.37` 与 `github.com/vivaui/viva v0.7.1` 的 `Go 1.26+` 要求，同时兼容 `tailscale.com v1.106.8`）。
+> 2. 跨团队/CI 环境仍需避免拉取未发版的 `@main` 分支，固定使用 `go.mod` 中锁定的正式 Release Tag（`tailscale.com v1.106.8`、`CLIProxyAPI/v8 v8.1.37`、`vivaui/viva v0.7.1`）。
 
-为彻底阻断 `tsnet` 默认向官方 `log.tailscale.com` 上传后台日志，并显著压缩单二进制产物体积，所有 `go build` 与 `wails3 build` 命令必须固定附带以下官方特性裁剪 Tags：
+为彻底阻断 `tsnet` 默认向官方 `log.tailscale.com` 上传后台日志，并显著压缩单二进制产物体积，所有 `go build` 命令必须固定附带以下官方特性裁剪 Tags：
 
 ```bash
-# 生产与联调统一构建 Tags
+# 生产与联调统一构建 Tags（Windows/Linux 均可 CGO_ENABLED=0 纯 Go 编译）
 go build -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" ./...
 ```
 
 - `ts_omit_logtail`：编译期关闭 `buildfeatures.HasLogTail`，从代码路径上物理禁止创建 `logtail` 上报客户端与 `tailscaled.log.conf`。
 - `ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient`：裁剪 AWS SDK、Kubernetes、Tailscale SSH、Taildrive 及内嵌 WebClient 等无关模块，通常可缩减数 MB 二进制体积。
-- `tsnet` 仅使用用户态 `gVisor netstack` + `wireguard-go`，不会链接 `fyne.io/systray`，与 `Wails v3` 原生托盘零 CGO 符号冲突。
+- `tsnet` 仅使用用户态 `gVisor netstack` + `wireguard-go`，不会链接 `fyne.io/systray`，与 `Viva` 原生托盘零符号冲突。
 
 ---
 
@@ -464,93 +463,26 @@ flowchart LR
 
 ---
 
-## 5. `Wails v3` 原生托盘悬浮窗挂载模板
+## 5. `Viva v0.7.1` GPU 原生托盘与无边框悬浮窗挂载规范
 
-基于 `github.com/wailsapp/wails/v3/pkg/application`，通过 `AttachWindow` 实现零浏览器依赖的跨平台菜单栏/托盘悬浮窗（左键点击居中弹出、失焦自动隐藏、右键菜单退出）：
+桌面端基于 `github.com/vivaui/viva/app`、`ui`、`ui/desktop`、`app/singleinstance` 与 `app/iconpng` 实现零 WebView2 / 零浏览器引擎的单进程原生 UI（完整实现见 `main.go` 与 `internal/ui/`）：
 
-```go
-package main
-
-import (
-	"embed"
-	"log"
-	"runtime"
-	"time"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
-)
-
-//go:embed all:frontend/dist
-var assets embed.FS
-
-//go:embed build/tray_icon.png
-var trayIcon []byte
-
-func main() {
-	app := application.New(application.Options{
-		Name: "EmberMesh",
-		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
-		},
-		Mac: application.MacOptions{
-			// 仅常驻菜单栏，不在 macOS Dock 栏显示应用图标
-			ActivationPolicy: application.ActivationPolicyAccessory,
-		},
-		Services: []application.Service{
-			application.NewService(NewAppService()), // 绑定 Go 方法供 React 直接调用
-		},
-	})
-
-	popover := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:         "EmberMesh",
-		Width:         370,
-		Height:        560,
-		Frameless:     true,
-		AlwaysOnTop:   true,
-		Hidden:        true,
-		DisableResize: true,
-		Mac: application.MacWindow{
-			InvisibleTitleBar: true,
-		},
-		Windows: application.WindowsWindow{
-			HiddenOnTaskbar: true, // Windows 弹窗时不产生底部任务栏图标
-		},
-		URL: "/",
-	})
-
-	systray := app.SystemTray.New()
-	if runtime.GOOS == "darwin" {
-		systray.SetTemplateIcon(trayIcon)
-		systray.SetLabel(" 🏠 82%") // 随额度事件动态刷新菜单栏文字
-	} else {
-		systray.SetIcon(trayIcon)
-	}
-
-	// 将无边框小窗锚定到托盘图标，自动计算多屏坐标与失焦隐藏
-	systray.AttachWindow(popover).
-		WindowOffset(5).
-		WindowDebounce(200 * time.Millisecond)
-
-	menu := app.NewMenu()
-	menu.Add("打开面板").OnClick(func(_ *application.Context) { popover.Show() })
-	menu.AddSeparator()
-	menu.Add("退出 EmberMesh").OnClick(func(_ *application.Context) { app.Quit() })
-	systray.SetMenu(menu)
-
-	if err := app.Run(); err != nil {
-		log.Fatal(err)
-	}
-}
-```
+1. **单实例前置抢占**：在 `main()` 最顶部（初始化 `tsnet` 与 `CLIProxyAPI` 之前）调用 `singleinstance.SingleInstanceWithOptions("io.embermesh.app", ...)`，重复启动时唤醒已有窗口并在 50ms 内退出。
+2. **零闲置开销与跨协程安全投递**：
+   - 开启 `D3D11LowMemoryUploads: true` 并设置 `Theme.Transition = gfx.Motion{}`，确保隐藏或静止时 **0.0% CPU、0 后台帧提交**；
+   - 后台协程推送快照与更新托盘图标统一通过 `Delivery.PostLatest(slot, fn)` 投递至窗口事件循环线程执行。
+3. **跨平台无任务栏/无 Dock 干扰与深浅双主题**：
+   - Windows 通过纯 Go `user32.dll` (`WS_EX_TOOLWINDOW`) + `dwmapi.dll` (`DWMWA_WINDOW_CORNER_PREFERENCE`) 隐藏任务栏占位并启用原生圆角阴影；macOS 通过 `NSApplicationActivationPolicyAccessory` + `Info.plist` `LSUIElement` 隐藏 Dock 图标；
+   - 支持 `system` / `light` / `dark` 三档外观，通过 `app.SystemAppearance()` 与 `app.WatchSystemAppearance` 实时响应操作系统日夜主题切换。
 
 ---
 
 ## 6. 编码与联调红线核对表（8 项必检 Checklist）
 
 > [!TIP]
-> 在 Milestone 1 核心代码提交与跨机联调前，逐项核对以下 8 条源码级红线：
+> 在核心代码提交与跨机联调前，逐项核对以下 8 条源码级红线：
 
-- [ ] **Go 版本与依赖 Tag**：确认本地与 CI 工具链为 `Go 1.27.5`（最低 `1.26+`），`go.mod` 锁定正式版 `tailscale.com v1.106.8`、`CLIProxyAPI/v8 v8.1.37`、`wails/v3 v3.2.0`。
+- [ ] **Go 版本与依赖 Tag**：确认本地与 CI 工具链为 `Go 1.27.4+`（最低 `1.26+`），`go.mod` 锁定正式版 `tailscale.com v1.106.8`、`CLIProxyAPI/v8 v8.1.37`、`vivaui/viva v0.7.1`。
 - [ ] **禁止 Tailscale 日志外传**：构建脚本已包含 `-tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"`，且 `tsnet.Server.Logf = logger.Discard`。
 - [ ] **双通道代理物理隔离**：`tshttpproxy.SetProxyFunc` 在 `tsnet.Start()` 前完成注册，验证家里 Windows 开启系统 Clash 代理时，`tsnet` 仍走国内直连不绕道海外；同时 CPA SDK 的 `ProxyURL` 独立走本地 SOCKS5/HTTP 出海。
 - [ ] **GUI 非阻塞组网**：未在主线程调用阻塞式 `srv.Up(ctx)`，而是由 `LocalClient` + `WatchIPNBus` 异步推送登录 URL 并监听 `ipn.Running`。
