@@ -67,7 +67,7 @@ var IconBrandAcp = gfx.Icon{
 // icon-brand-antigravity is a compiled vector icon.
 var IconBrandAntigravity = gfx.Icon{
 	ViewBox: 24.0,
-	Stroke:  2.0,
+	Stroke:  0.0,
 	Cap:     gfx.CapRound,
 	Join:    gfx.JoinRound,
 	Commands: []gfx.PathCommand{
@@ -85,7 +85,7 @@ var IconBrandAntigravity = gfx.Icon{
 // icon-brand-claude is a compiled vector icon.
 var IconBrandClaude = gfx.Icon{
 	ViewBox: 24.0,
-	Stroke:  2.0,
+	Stroke:  0.0,
 	Cap:     gfx.CapRound,
 	Join:    gfx.JoinRound,
 	Commands: []gfx.PathCommand{
@@ -254,7 +254,7 @@ var IconBrandClaude = gfx.Icon{
 // icon-brand-openai is a compiled vector icon.
 var IconBrandOpenai = gfx.Icon{
 	ViewBox: 24.0,
-	Stroke:  2.0,
+	Stroke:  0.0,
 	Cap:     gfx.CapRound,
 	Join:    gfx.JoinRound,
 	Commands: []gfx.PathCommand{
@@ -666,7 +666,7 @@ var IconShieldAlert = gfx.Icon{
 // icon-stop is a compiled vector icon.
 var IconStop = gfx.Icon{
 	ViewBox: 24.0,
-	Stroke:  2.0,
+	Stroke:  0.0,
 	Cap:     gfx.CapRound,
 	Join:    gfx.JoinRound,
 	Commands: []gfx.PathCommand{
