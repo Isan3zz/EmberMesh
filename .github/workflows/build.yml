@@ -25,7 +25,7 @@ jobs:
       - name: Run Go tests (core + headless Viva UI) with Tailscale pruning tags
         env:
           CGO_ENABLED: "0"
-        run: go test -v -tags "${{ env.TS_PRUNE_TAGS }}" ./internal/...
+        run: go test -v -tags "${{ env.TS_PRUNE_TAGS }}" ./internal/... ./build/windows/patchres/...
 
   build:
     name: Build (${{ matrix.os }})

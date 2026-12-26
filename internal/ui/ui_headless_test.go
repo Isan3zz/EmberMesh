@@ -274,6 +274,15 @@ func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
 func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
 
+	// Start in shared_with_reserve mode so KillBorrowedStreams performs a real state transition to locked.
+	initialMode := string(config.LendingModeSharedWithReserve)
+	if err := svc.PatchHostPolicy(emapp.HostPolicyPatch{LendingMode: &initialMode}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.Config.LendingMode == config.LendingModeSharedWithReserve
+	}, "initial shared_with_reserve state reflected on UI")
+
 	now := time.Now().Unix()
 	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
 		GatewayAddr:    "127.0.0.1:17890",
@@ -326,6 +335,14 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 		t.Fatal("expected recent outbound attribution row after expanding log")
 	}
 
+	// Click emergency disconnect on borrowed stream while synthetic ActiveStreams is active -> locks lending mode
+	clickHitByLabel(t, driver, "断开")
+	waitCondition(t, driver, func() bool {
+		return svc.GetConfig().LendingMode == config.LendingModeLocked &&
+			ctrl.state.Config.LendingMode == config.LendingModeLocked &&
+			ctrl.state.Snapshot != nil && len(ctrl.state.Snapshot.ActiveStreams) == 0
+	}, "KillBorrowedStreams locking lending mode")
+
 	// Expand inline lending policy tuner
 	clickHitByLabel(t, driver, "展开出借参数微调")
 	if !screenContainsText(driver, "5h 保留%") || !screenContainsText(driver, "并发上限") {
@@ -350,7 +367,7 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 	}
 
 	// Correct concurrency to "3" while concurrently toggling KeepAwake via AppService;
-	// after debounce completes, both fields must be preserved without rollback.
+	// after debounce completes, both fields and Locked lending mode must be preserved without rollback.
 	awake := true
 	if err := svc.PatchHostPolicy(emapp.HostPolicyPatch{KeepAwake: &awake}); err != nil {
 		t.Fatal(err)
@@ -367,21 +384,8 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 	}
 	waitCondition(t, driver, func() bool {
 		cfg := svc.GetConfig()
-		return cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake
-	}, "debounced policy tuner commit preserving concurrent KeepAwake")
-
-	// Re-attach synthetic active borrowed stream (since PatchHostPolicy emitted a live snapshot with 0 streams)
-	// and click emergency disconnect -> locks lending mode while preserving tuner changes.
-	snapWithBorrow := *ctrl.state.Snapshot
-	snapWithBorrow.ActiveStreams = []quota.ActiveStreamInfo{
-		{StreamID: "s1", CallerName: "Work-Laptop", Provider: "codex"},
-	}
-	ctrl.applySnapshotOnUI(&snapWithBorrow)
-	clickHitByLabel(t, driver, "断开")
-	waitCondition(t, driver, func() bool {
-		cfg := svc.GetConfig()
-		return cfg.LendingMode == config.LendingModeLocked && cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake
-	}, "KillBorrowedStreams locking lending mode")
+		return cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake && cfg.LendingMode == config.LendingModeLocked
+	}, "debounced policy tuner commit preserving concurrent KeepAwake and Locked mode")
 }
 
 func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
