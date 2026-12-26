@@ -61,11 +61,37 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 		ctx:     ctx,
 		cancel:  cancel,
 		drivers: map[harness.HarnessKind]harness.Driver{
-			harness.KindClaudeCode: harness.NewClaudeDriver(),
-			harness.KindCodex:      harness.NewCodexDriver(),
+			harness.KindClaudeCode:  harness.NewClaudeDriver(),
+			harness.KindCodex:       harness.NewCodexDriver(),
+			harness.KindAntigravity: harness.NewAntigravityDriver(),
 		},
 		diff:     wbui.NewDiffPanelState(),
 		sessions: make(map[string]harness.SessionHandle),
+	}
+
+	// Wire Phase 4 single-hunk revert (--reverse --check) and quick git actions onto the Diff panel.
+	svc.diff.OnRevertHunk = func(workDir, relPath string, hunkIndex int) error {
+		return worktree.RevertWorkingHunk(svc.ctx, workDir, relPath, hunkIndex)
+	}
+	svc.diff.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
+		switch action {
+		case "commit":
+			return worktree.QuickGitCommit(svc.ctx, workDir, commitMsg)
+		case "merge":
+			if svc.st == nil {
+				return errors.New("store unavailable")
+			}
+			for _, th := range svc.st.ListThreads("") {
+				if th.WorkDir == workDir {
+					if proj, ok := svc.st.GetProject(th.ProjectID); ok {
+						return worktree.QuickGitMergeBack(svc.ctx, proj.Path, th.WorkBranch, baseBranch)
+					}
+				}
+			}
+			return errors.New("未找到对应主仓库")
+		default:
+			return fmt.Errorf("unsupported git action: %s", action)
+		}
 	}
 
 	svc.term = wbui.NewTerminalPanelState(
@@ -317,6 +343,17 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 	}
 	drv := s.drivers[harness.HarnessKind(th.AgentKind)]
 	s.mu.Unlock()
+
+	// Dynamically resolve user-registered custom ACP agents ("acp:<id>").
+	if drv == nil && strings.HasPrefix(th.AgentKind, "acp:") && s.st != nil {
+		acpID := strings.TrimPrefix(th.AgentKind, "acp:")
+		for _, ag := range s.st.ListCustomAgents() {
+			if ag.ID == acpID {
+				drv = harness.NewCustomACPDriver(ag.Command, ag.Args, ag.Env)
+				break
+			}
+		}
+	}
 
 	if drv == nil {
 		return nil, fmt.Errorf("agent harness %q is not registered yet", th.AgentKind)

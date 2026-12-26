@@ -202,7 +202,8 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	forwardPath := prefix.ForwardPath
 
-	// 5. Peek small prefix for model detection before computing candidate order.
+	// 5. Peek small prefix for model detection (and expand up to 256 KiB when scanning JSON
+	//    requests that didn't expose top-level "model" within the first 4 KiB).
 	var prefixBuf []byte
 	var bodyRest io.Reader
 	bodyExhausted := false
@@ -216,8 +217,39 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			bodyRest = r.Body
 		}
+		// If JSON inference request didn't have top-level "model" in first 4 KiB, expand peek up to 256 KiB.
+		if !bodyExhausted && isJSONInferencePath(forwardPath) && extractTopLevelJSONModel(prefixBuf) == "" {
+			extra := make([]byte, maxVirtualModelPeekBytes-len(prefixBuf))
+			n2, err2 := io.ReadFull(bodyRest, extra)
+			if n2 > 0 {
+				combined := make([]byte, len(prefixBuf)+n2)
+				copy(combined, prefixBuf)
+				copy(combined[len(prefixBuf):], extra[:n2])
+				prefixBuf = combined
+			}
+			if err2 == io.EOF || err2 == io.ErrUnexpectedEOF {
+				bodyExhausted = true
+				bodyRest = nil
+			}
+		}
 	} else {
 		bodyExhausted = true
+	}
+
+	// 5b. Dual-carrier model@selector extraction & rewrite (TECH_SPEC_WORKBENCH §2.4):
+	//     Strip @selector BEFORE provider inference so hostname substrings never mislead provider classification.
+	virtualSelector := ""
+	virtualContentLenDelta := 0
+	if rewrittenPath, cleanModel, sel, ok := rewriteGeminiPathVirtualModel(forwardPath); ok {
+		forwardPath = rewrittenPath
+		virtualSelector = sel
+		_ = cleanModel
+	} else if isJSONInferencePath(forwardPath) && len(prefixBuf) > 0 {
+		if rewrittenBuf, _, sel, deltaRemoved, ok := rewriteTopLevelJSONVirtualModel(prefixBuf); ok {
+			prefixBuf = rewrittenBuf
+			virtualSelector = sel
+			virtualContentLenDelta = deltaRemoved
+		}
 	}
 
 	meta := DetectRequestMeta(r.Method, forwardPath, prefixBuf)
@@ -228,7 +260,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	peers := s.deps.GetPeers()
 
 	// 6. Compute request-scoped effective routing config without mutating global config.
-	effCfg := buildEffectiveRouteConfig(cfg, prefix, sessionPolicy, selfStatus, peers)
+	effCfg := buildEffectiveRouteConfig(cfg, prefix, sessionPolicy, virtualSelector, selfStatus, peers)
 
 	// Explicit manual remote compliance check (returns 403 compliance_confirm_required).
 	if nodeID, needsConfirm := CheckExplicitTargetCompliance(effCfg, selfStatus, peers, meta); needsConfirm {
@@ -324,6 +356,12 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			bodyReader = singleShotBody
 			contentLen = r.ContentLength
+			if contentLen > 0 && virtualContentLenDelta != 0 {
+				contentLen -= int64(virtualContentLenDelta)
+				if contentLen < 0 {
+					contentLen = 0
+				}
+			}
 		}
 
 		if s.deps.OnOutboundStart != nil {
@@ -435,6 +473,7 @@ func buildEffectiveRouteConfig(
 	cfg config.Config,
 	prefix routePrefixInfo,
 	sessionPolicy SessionRoutePolicy,
+	virtualSelector string,
 	selfStatus quota.NodeStatus,
 	peers []quota.PeerNode,
 ) config.Config {
@@ -472,6 +511,20 @@ func buildEffectiveRouteConfig(
 		} else {
 			eff.RoutingMode = config.RoutingModeManual
 			resolved, _ := resolveSelectorTarget(prefix.NodeSelector, cfg, selfStatus, peers)
+			eff.TargetNodeID = resolved
+		}
+		return eff
+	}
+
+	// Priority 3: Virtual model suffix (model@<selector> in JSON body or Gemini URL path).
+	if sel := strings.TrimSpace(virtualSelector); sel != "" {
+		eff.ProviderRoutes = nil
+		if isSmartBurnSelector(sel) {
+			eff.RoutingMode = config.RoutingModeSmartBurn
+			eff.TargetNodeID = ""
+		} else {
+			eff.RoutingMode = config.RoutingModeManual
+			resolved, _ := resolveSelectorTarget(sel, cfg, selfStatus, peers)
 			eff.TargetNodeID = resolved
 		}
 		return eff

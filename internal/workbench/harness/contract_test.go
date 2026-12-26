@@ -26,6 +26,10 @@ func TestMockHarnessHelper(t *testing.T) {
 		runMockClaudeCLI()
 	case "codex":
 		runMockCodexCLI()
+	case "antigravity":
+		runMockACPCLI(true)
+	case "acp":
+		runMockACPCLI(false)
 	}
 	os.Exit(0)
 }
@@ -376,6 +380,316 @@ func TestClaudeAndCodexDriverContracts(t *testing.T) {
 	runDriverContractSuite(t, "codex", codexDrv, map[string]string{
 		"EMBERMESH_MOCK_HARNESS": "codex",
 	}, "gpt-5.4")
+}
+
+func runMockACPCLI(expectAntigravityFlags bool) {
+	if expectAntigravityFlags {
+		var geminiDir string
+		var sawACP, sawProcPerSess, sawDisableTel bool
+		for i, a := range os.Args {
+			switch a {
+			case "--gemini-dir":
+				if i+1 < len(os.Args) {
+					geminiDir = os.Args[i+1]
+				}
+			case "acp":
+				sawACP = true
+			case "--process-per-session":
+				sawProcPerSess = true
+			case "--disable-telemetry":
+				sawDisableTel = true
+			}
+		}
+		if geminiDir == "" || !sawACP || !sawProcPerSess || !sawDisableTel {
+			os.Exit(20)
+		}
+		settingsRaw, err := os.ReadFile(filepath.Join(geminiDir, "antigravity-cli", "settings.json"))
+		if err != nil {
+			os.Exit(21)
+		}
+		var doc map[string]any
+		if json.Unmarshal(settingsRaw, &doc) != nil {
+			os.Exit(22)
+		}
+		if doc["modelProvider"] != "gemini" || doc["toolPermission"] == "" {
+			os.Exit(23)
+		}
+		if !strings.Contains(string(settingsRaw), "/_s/") {
+			os.Exit(24)
+		}
+	}
+
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = os.Stdout.Write(append(b, '\n'))
+	}
+
+	activeModel := "gemini-4-neon-high"
+	activeMode := ""
+	activeThought := ""
+	var pendingPromptID json.RawMessage
+	var escapedBlocked, inTreeReadOK bool
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var msg rpcMessage
+		if json.Unmarshal(scanner.Bytes(), &msg) != nil {
+			continue
+		}
+
+		// Handle responses from Studio back to Agent (fs/read_text_file & session/request_permission).
+		if len(msg.ID) > 0 && msg.Method == "" {
+			idStr := strings.Trim(string(msg.ID), `" `)
+			switch idStr {
+			case "fs_escape":
+				if msg.Error != nil && msg.Error.Code == -32001 {
+					escapedBlocked = true
+				}
+				// Next probe an allowed in-worktree file read.
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "fs_ok",
+					"method":  "fs/read_text_file",
+					"params":  map[string]any{"path": "inside.txt"},
+				})
+			case "fs_ok":
+				if msg.Error == nil && strings.Contains(string(msg.Result), "hello-worktree") {
+					inTreeReadOK = true
+				}
+				// Now trigger permission cancel + real permission request.
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "$/cancel_request",
+					"params":  map[string]any{"id": "perm_stale"},
+				})
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "perm_1",
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"toolCall": map[string]any{
+							"title":    "Bash",
+							"rawInput": map[string]any{"command": "go test ./..."},
+						},
+					},
+				})
+			case "perm_1":
+				replyText := fmt.Sprintf("done with %s mode=%s thought=%s fsGuard=%v/%v",
+					activeModel, activeMode, activeThought, escapedBlocked, inTreeReadOK)
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "msg_a1",
+							"content":       map[string]any{"type": "text", "text": replyText},
+						},
+					},
+				})
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      pendingPromptID,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"model":      activeModel,
+						"usage": map[string]any{
+							"inputTokens":  110,
+							"outputTokens": 42,
+						},
+					},
+				})
+				// Emit an outside-turn async update AFTER end_turn to verify OutsideTurn preservation.
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "bg-watcher-note"},
+						},
+					},
+				})
+			}
+			continue
+		}
+
+		var params map[string]any
+		_ = json.Unmarshal(msg.Params, &params)
+
+		switch msg.Method {
+		case "initialize":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
+		case "session/resume":
+			// Simulate -32002 not found to test automatic fallback to session/new!
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"error":   map[string]any{"code": -32002, "message": "session not found"},
+			})
+		case "session/new":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "acp-sess-001", "model": activeModel}})
+		case "session/set_mode":
+			if m, _ := params["modeId"].(string); m != "" {
+				activeMode = m
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_model":
+			if m, _ := params["modelId"].(string); m != "" {
+				activeModel = m
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_config_option":
+			if v, _ := params["value"].(string); v != "" {
+				activeThought = v
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/prompt":
+			pendingPromptID = append(json.RawMessage(nil), msg.ID...)
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"update": map[string]any{
+						"sessionUpdate": "agent_thought_chunk",
+						"content":       map[string]any{"type": "text", "text": "planning checks"},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "call_1",
+						"title":         "mcp__github__list_prs",
+						"rawInput":      map[string]any{"repo": "embermesh"},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"update": map[string]any{
+						"sessionUpdate": "tool_call_update",
+						"toolCallId":    "call_1",
+						"status":        "completed",
+						"content":       map[string]any{"type": "text", "text": "ok: 2 PRs"},
+					},
+				},
+			})
+			// Probe worktree escape guard first!
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "fs_escape",
+				"method":  "fs/read_text_file",
+				"params":  map[string]any{"path": "../outside.txt"},
+			})
+		}
+	}
+}
+
+func TestAntigravityAndCustomACPDriverContracts(t *testing.T) {
+	// 1. Standard cross-Driver contract suite for AntigravityDriver (isolated --gemini-dir)
+	//    and Custom ACPDriver.
+	agyDrv := &AntigravityDriver{
+		BinaryPath:   os.Args[0],
+		ExtraArgs:    []string{"-test.run=^TestMockHarnessHelper$", "--"},
+		ThoughtLevel: "high",
+	}
+	runDriverContractSuite(t, "antigravity", agyDrv, map[string]string{
+		"EMBERMESH_MOCK_HARNESS": "antigravity",
+	}, "gemini-4-neon-high")
+
+	acpDrv := NewCustomACPDriver(
+		os.Args[0],
+		[]string{"-test.run=^TestMockHarnessHelper$", "--"},
+		map[string]string{"EMBERMESH_MOCK_HARNESS": "acp"},
+	)
+	acpDrv.ThoughtLevel = "medium"
+	runDriverContractSuite(t, "custom_acp", acpDrv, nil, "gemini-4-carbon")
+
+	// 2. Deep ACP verification: resume -32002 fallback + mode/model/thought_level re-apply +
+	//    worktree escape sandbox + outside-turn event preservation + isolated dir cleanup.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "inside.txt"), []byte("hello-worktree"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+
+	sess, err := agyDrv.StartSession(ctx, StartOptions{
+		ThreadID:       "thr_agy_deep",
+		SessionID:      "sess_agy_deep",
+		WorkDir:        workDir,
+		GatewayBaseURL: "http://127.0.0.1:17890",
+		GatewayToken:   "tok-agy-deep",
+		Model:          "gemini-4-neon-high",
+		PermissionMode: PermAcceptEdits,
+		ResumeNativeID: "stale-native-id",
+		RuntimeDir:     runtimeDir,
+		ExtraEnv:       map[string]string{"EMBERMESH_MOCK_HARNESS": "antigravity"},
+	})
+	if err != nil {
+		t.Fatalf("Antigravity StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	isolatedDir := filepath.Join(runtimeDir, "sess_agy_deep-agy-dir")
+	if _, err := os.Stat(filepath.Join(isolatedDir, "antigravity-cli", "settings.json")); err != nil {
+		t.Fatalf("expected isolated settings.json to exist while session active: %v", err)
+	}
+
+	// Drain session_ready
+	ev := <-sess.Events()
+	if ev.Type != EventSessionReady || ev.NativeSessionID != "acp-sess-001" {
+		t.Fatalf("expected fallback session/new native ID acp-sess-001, got %+v", ev)
+	}
+
+	if err := sess.SendPrompt(ctx, PromptInput{TurnID: "turn_deep", Text: "check sandbox"}); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+
+	var completeText string
+	var gotOutsideTurn bool
+	deadline := time.After(5 * time.Second)
+	for completeText == "" || !gotOutsideTurn {
+		select {
+		case e, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("events closed early (completeText=%q outsideTurn=%v)", completeText, gotOutsideTurn)
+			}
+			switch e.Type {
+			case EventPermissionRequest:
+				_ = sess.RespondPermission(ctx, PermissionDecision{RequestID: e.RequestID, Allow: true})
+			case EventTurnComplete:
+				completeText = e.MergedText
+			case EventTextDelta:
+				if e.OutsideTurn && strings.Contains(e.Delta, "bg-watcher-note") {
+					gotOutsideTurn = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for turn_complete and outside-turn update (completeText=%q outsideTurn=%v)", completeText, gotOutsideTurn)
+		}
+	}
+
+	if !strings.Contains(completeText, "mode=accept-edits") ||
+		!strings.Contains(completeText, "thought=high") ||
+		!strings.Contains(completeText, "fsGuard=true/true") {
+		t.Fatalf("ACP re-apply or worktree sandbox check failed: %q", completeText)
+	}
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(isolatedDir); !os.IsNotExist(err) {
+		t.Fatalf("expected isolated --gemini-dir to be cleaned up on Close, stat err=%v", err)
+	}
 }
 
 func TestTurnAttributionAggregatorSettleBarrierAndTerminalExclusion(t *testing.T) {
