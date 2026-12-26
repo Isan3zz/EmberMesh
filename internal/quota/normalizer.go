@@ -1051,6 +1051,17 @@ func classifyAntigravityQuotaGroup(displayName, bucketFamily string) (poolID, la
 // AggregateProviders groups active credentials by canonical provider name, picking the
 // healthiest account snapshot for each provider while recording total account count.
 func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUsageSnapshot, now time.Time) []ProviderStatus {
+	return AggregateProvidersWithModels(auths, activeCache, nil, now)
+}
+
+// AggregateProvidersWithModels aggregates credentials and enriches each provider and
+// Antigravity sub-pool with its exact in-memory model IDs from CPA's GlobalModelRegistry.
+func AggregateProvidersWithModels(
+	auths []*coreauth.Auth,
+	activeCache map[string]*ActiveUsageSnapshot,
+	modelLookup func(clientID string) []string,
+	now time.Time,
+) []ProviderStatus {
 	if len(auths) == 0 {
 		return []ProviderStatus{}
 	}
@@ -1059,6 +1070,16 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 	}
 
 	grouped := make(map[string][]ProviderStatus)
+	providerModels := make(map[string]map[string]struct{})
+	poolModels := make(map[string]map[string]map[string]struct{}) // provider -> poolID -> model set
+
+	addModel := func(dst map[string]struct{}, id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			dst[trimmed] = struct{}{}
+		}
+	}
+
 	for _, a := range auths {
 		if a == nil || a.Disabled {
 			continue
@@ -1067,21 +1088,61 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 		if activeCache != nil {
 			snap = activeCache[a.ID]
 		}
+		var clientModels []string
+		if modelLookup != nil && strings.TrimSpace(a.ID) != "" {
+			clientModels = modelLookup(a.ID)
+		}
 		for _, st := range NormalizeAuthEntries(a, snap, now) {
 			if st.Provider == "" {
 				continue
+			}
+			if len(clientModels) > 0 {
+				if providerModels[st.Provider] == nil {
+					providerModels[st.Provider] = make(map[string]struct{}, len(clientModels))
+				}
+				for _, m := range clientModels {
+					addModel(providerModels[st.Provider], m)
+				}
+				if len(st.Pools) > 0 {
+					if poolModels[st.Provider] == nil {
+						poolModels[st.Provider] = make(map[string]map[string]struct{}, len(st.Pools))
+					}
+					for _, m := range clientModels {
+						pid := classifyAntigravityModelPool(m, st.Pools)
+						if pid == "" {
+							continue
+						}
+						if poolModels[st.Provider][pid] == nil {
+							poolModels[st.Provider][pid] = make(map[string]struct{})
+						}
+						addModel(poolModels[st.Provider][pid], m)
+					}
+				}
 			}
 			grouped[st.Provider] = append(grouped[st.Provider], st)
 		}
 	}
 
 	out := make([]ProviderStatus, 0, len(grouped))
-	for _, items := range grouped {
+	for prov, items := range grouped {
 		sort.Slice(items, func(i, j int) bool {
 			return providerHealthScore(items[i]) > providerHealthScore(items[j])
 		})
 		best := items[0]
 		best.AccountCount = len(items)
+		if set := providerModels[prov]; len(set) > 0 {
+			best.AvailableModels = sortedKeys(set)
+		}
+		if pMap := poolModels[prov]; len(pMap) > 0 && len(best.Pools) > 0 {
+			poolsCopy := make([]QuotaPool, len(best.Pools))
+			copy(poolsCopy, best.Pools)
+			for i := range poolsCopy {
+				if mset := pMap[poolsCopy[i].ID]; len(mset) > 0 {
+					poolsCopy[i].AvailableModels = sortedKeys(mset)
+				}
+			}
+			best.Pools = poolsCopy
+		}
 		out = append(out, best)
 	}
 
@@ -1102,6 +1163,54 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 		}
 		return out[i].Provider < out[j].Provider
 	})
+	return out
+}
+
+func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if lower == "" {
+		return ""
+	}
+	hasPool := func(id string) bool {
+		for _, p := range pools {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case strings.Contains(lower, "argon"):
+		if hasPool("gemini_argon") {
+			return "gemini_argon"
+		}
+	case strings.Contains(lower, "claude") ||
+		strings.Contains(lower, "gpt") ||
+		strings.Contains(lower, "codex") ||
+		strings.HasPrefix(lower, "o1") ||
+		strings.HasPrefix(lower, "o3") ||
+		strings.HasPrefix(lower, "o4") ||
+		strings.HasPrefix(lower, "anthropic/") ||
+		strings.HasPrefix(lower, "openai/"):
+		if hasPool("claude_gpt") {
+			return "claude_gpt"
+		}
+	}
+	if hasPool("gemini") {
+		return "gemini"
+	}
+	if len(pools) > 0 {
+		return pools[0].ID
+	}
+	return ""
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
 	return out
 }
 

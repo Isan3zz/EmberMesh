@@ -83,6 +83,7 @@ type Config struct {
 	TailscaleControlURL        string                         `json:"tailscale_control_url,omitempty"`
 	BlockedNodeIDs             []string                       `json:"blocked_node_ids,omitempty"`
 	ApprovedExternalNodeIDs    []string                       `json:"approved_external_node_ids,omitempty"`
+	NodeAliases                map[string]string              `json:"node_aliases,omitempty"`
 	SkippedAutoImportProviders []string                       `json:"skipped_auto_import_providers,omitempty"`
 	LocalStats                 LocalContributionStats         `json:"local_stats"`
 }
@@ -156,6 +157,24 @@ func (c *Config) Normalize() {
 	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)
 	c.ApprovedExternalNodeIDs = dedupeTrimStrings(c.ApprovedExternalNodeIDs)
 	c.SkippedAutoImportProviders = dedupeLowerStrings(c.SkippedAutoImportProviders)
+	if len(c.NodeAliases) > 0 {
+		cleanedAliases := make(map[string]string, len(c.NodeAliases))
+		for k, v := range c.NodeAliases {
+			nk := strings.TrimSpace(k)
+			nv := strings.TrimSpace(v)
+			if nk == "" || nv == "" {
+				continue
+			}
+			cleanedAliases[nk] = nv
+		}
+		if len(cleanedAliases) == 0 {
+			c.NodeAliases = nil
+		} else {
+			c.NodeAliases = cleanedAliases
+		}
+	} else {
+		c.NodeAliases = nil
+	}
 	if len(c.ProviderRoutes) > 0 {
 		keys := make([]string, 0, len(c.ProviderRoutes))
 		for k := range c.ProviderRoutes {
@@ -216,6 +235,9 @@ func (c Config) Clone() Config {
 	}
 	if c.ApprovedExternalNodeIDs != nil {
 		cp.ApprovedExternalNodeIDs = slices.Clone(c.ApprovedExternalNodeIDs)
+	}
+	if c.NodeAliases != nil {
+		cp.NodeAliases = maps.Clone(c.NodeAliases)
 	}
 	if c.SkippedAutoImportProviders != nil {
 		cp.SkippedAutoImportProviders = slices.Clone(c.SkippedAutoImportProviders)
@@ -321,6 +343,79 @@ func (c *Config) ApproveExternalNode(nodeID string) {
 	if !slices.Contains(c.ApprovedExternalNodeIDs, id) {
 		c.ApprovedExternalNodeIDs = append(c.ApprovedExternalNodeIDs, id)
 	}
+}
+
+func (c *Config) ApproveExternalNodes(nodeIDs ...string) {
+	for _, id := range nodeIDs {
+		c.ApproveExternalNode(id)
+	}
+}
+
+// MigrateApprovedExternalNode replaces a legacy hostname-based approval entry with the canonical NodeID.
+func (c *Config) MigrateApprovedExternalNode(legacyKey, canonicalNodeID string) bool {
+	oldKey := strings.TrimSpace(legacyKey)
+	newID := strings.TrimSpace(canonicalNodeID)
+	if oldKey == "" || newID == "" || oldKey == newID {
+		return false
+	}
+	idx := slices.Index(c.ApprovedExternalNodeIDs, oldKey)
+	if idx < 0 {
+		return false
+	}
+	c.ApprovedExternalNodeIDs = slices.Delete(c.ApprovedExternalNodeIDs, idx, idx+1)
+	c.ApproveExternalNode(newID)
+	return true
+}
+
+// SetNodeAlias sets or clears a local display alias for a nodeID (or "self").
+func (c *Config) SetNodeAlias(nodeID, alias string) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(alias)
+	if trimmed == "" {
+		if len(c.NodeAliases) > 0 {
+			delete(c.NodeAliases, id)
+			if len(c.NodeAliases) == 0 {
+				c.NodeAliases = nil
+			}
+		}
+		return
+	}
+	if c.NodeAliases == nil {
+		c.NodeAliases = make(map[string]string)
+	}
+	c.NodeAliases[id] = trimmed
+}
+
+// GetNodeAlias returns the configured local alias for nodeID, or empty string if unset.
+func (c Config) GetNodeAlias(nodeID string) string {
+	id := strings.TrimSpace(nodeID)
+	if id == "" || len(c.NodeAliases) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(c.NodeAliases[id])
+}
+
+// ResolveNodeAlias looks up a nodeID by case-insensitive local alias value.
+func (c Config) ResolveNodeAlias(selector string) (string, bool) {
+	sel := strings.TrimSpace(selector)
+	if sel == "" || len(c.NodeAliases) == 0 {
+		return "", false
+	}
+	// Deterministic resolution order when multiple entries exist.
+	keys := make([]string, 0, len(c.NodeAliases))
+	for k := range c.NodeAliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if strings.EqualFold(strings.TrimSpace(c.NodeAliases[k]), sel) {
+			return k, true
+		}
+	}
+	return "", false
 }
 
 func (c *Config) IsAutoImportSkipped(provider string) bool {

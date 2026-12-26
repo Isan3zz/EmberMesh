@@ -1165,6 +1165,8 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 				}
 				rec := quota.OutboundRecord{
 					ID:            fmt.Sprintf("req-%d", id),
+					SessionID:     meta.SessionID,
+					Source:        meta.Source,
 					TimestampUnix: time.Now().Unix(),
 					NodeID:        cand.NodeID,
 					NodeName:      cand.Hostname,

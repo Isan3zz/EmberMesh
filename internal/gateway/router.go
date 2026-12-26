@@ -22,8 +22,99 @@ type RouteCandidate struct {
 	ShortWindow    *quota.QuotaWindow
 }
 
+// isPeerApproved checks whether a remote peer has been explicitly approved by the user
+// (matching canonical NodeID or legacy Hostname entries).
+func isPeerApproved(cfg config.Config, p quota.PeerNode) bool {
+	if cfg.IsExternalNodeApproved(p.NodeID) {
+		return true
+	}
+	if p.Hostname != "" && cfg.IsExternalNodeApproved(p.Hostname) {
+		return true
+	}
+	return false
+}
+
+// findMatchingPeer resolves target against peers using NodeID > local NodeAliases > Hostname.
+func findMatchingPeer(cfg config.Config, target string, peers []quota.PeerNode) (*quota.PeerNode, bool) {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return nil, false
+	}
+	for i := range peers {
+		if peers[i].NodeID == t {
+			return &peers[i], true
+		}
+	}
+	if mappedID, ok := cfg.ResolveNodeAlias(t); ok {
+		for i := range peers {
+			if peers[i].NodeID == mappedID {
+				return &peers[i], true
+			}
+		}
+	}
+	for i := range peers {
+		if peers[i].Hostname != "" && strings.EqualFold(peers[i].Hostname, t) {
+			return &peers[i], true
+		}
+	}
+	return nil, false
+}
+
+func isSelfTarget(cfg config.Config, target string, selfStatus quota.NodeStatus) bool {
+	t := strings.TrimSpace(target)
+	selfID := strings.TrimSpace(selfStatus.NodeID)
+	if selfID == "" {
+		selfID = "self"
+	}
+	if t == "" || strings.EqualFold(t, "self") || t == selfID {
+		return true
+	}
+	if selfStatus.Hostname != "" && strings.EqualFold(t, selfStatus.Hostname) {
+		return true
+	}
+	if mapped, ok := cfg.ResolveNodeAlias(t); ok {
+		if strings.EqualFold(mapped, "self") || mapped == selfID {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckExplicitTargetCompliance verifies whether an explicit manual remote route target
+// is blocked or has not yet received user confidentiality approval (PRD U-03 / TECH_SPEC §2.4).
+// Returns (resolvedNodeID, true) when the gateway must reject with 403 compliance_confirm_required.
+func CheckExplicitTargetCompliance(cfg config.Config, selfStatus quota.NodeStatus, peers []quota.PeerNode, meta RequestMeta) (string, bool) {
+	routingMode, targetNodeID, _ := cfg.EffectiveRoutingForProvider(meta.PreferredProvider)
+	if routingMode != config.RoutingModeManual {
+		return "", false
+	}
+	target := strings.TrimSpace(targetNodeID)
+	if isSelfTarget(cfg, target, selfStatus) {
+		return "", false
+	}
+	if peer, found := findMatchingPeer(cfg, target, peers); found {
+		if peer.IsBlocked || cfg.IsNodeBlocked(peer.NodeID) || !isPeerApproved(cfg, *peer) {
+			return peer.NodeID, true
+		}
+		return "", false
+	}
+	// Unknown / offline explicit remote node: still check blocklist & approval list.
+	resolved := target
+	if mapped, ok := cfg.ResolveNodeAlias(target); ok {
+		resolved = mapped
+	}
+	if cfg.IsNodeBlocked(resolved) || !cfg.IsExternalNodeApproved(resolved) {
+		return resolved, true
+	}
+	return "", false
+}
+
 // SelectCandidates computes the ordered candidate route list according to manual,
 // failover, or smart_burn routing policies.
+//
+// Security & correctness guarantees (TECH_SPEC_WORKBENCH §2.4):
+//   - Manual mode targeting an external node NEVER silently falls back to self when offline/unavailable.
+//   - Failover and smart_burn modes strictly skip external nodes not present in ApprovedExternalNodeIDs.
 func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []quota.PeerNode, meta RequestMeta, now time.Time) []RouteCandidate {
 	if now.IsZero() {
 		now = time.Now()
@@ -39,7 +130,7 @@ func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []qu
 	// 1. Manual mode: strictly route to configured target node without silent switch.
 	if routingMode == config.RoutingModeManual {
 		target := strings.TrimSpace(targetNodeID)
-		if target == "" || target == "self" || target == selfID || target == selfStatus.Hostname {
+		if isSelfTarget(cfg, target, selfStatus) {
 			return []RouteCandidate{{
 				NodeID:         selfID,
 				Hostname:       selfStatus.Hostname,
@@ -48,47 +139,37 @@ func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []qu
 				ConnectionMode: "local",
 			}}
 		}
-		for _, p := range peers {
-			if p.NodeID == target || p.Hostname == target {
-				if p.IsBlocked || p.TailscaleIP == "" {
-					return nil
-				}
-				var provs []quota.ProviderStatus
-				if p.Status != nil {
-					provs = p.Status.Providers
-				}
-				return []RouteCandidate{{
-					NodeID:         p.NodeID,
-					Hostname:       p.Hostname,
-					TailscaleIP:    p.TailscaleIP,
-					TargetProvider: resolveProviderOnNode(provs, meta, false, cfg.AllowCrossProtocolFallback),
-					IsSelf:         false,
-					IsPartner:      p.IsPartner,
-					ConnectionMode: p.ConnectionMode,
-					LatencyMs:      p.LatencyMs,
-				}}
-			}
+		peer, found := findMatchingPeer(cfg, target, peers)
+		if !found || !peer.Online || peer.IsBlocked || cfg.IsNodeBlocked(peer.NodeID) || peer.TailscaleIP == "" || !isPeerApproved(cfg, *peer) {
+			// Strict manual: do NOT silently burn local quota when pinned remote target is unavailable or unapproved.
+			return nil
 		}
-		// Fallback to self if target disappeared.
+		var provs []quota.ProviderStatus
+		if peer.Status != nil {
+			provs = peer.Status.Providers
+		}
 		return []RouteCandidate{{
-			NodeID:         selfID,
-			Hostname:       selfStatus.Hostname,
-			TargetProvider: meta.PreferredProvider,
-			IsSelf:         true,
-			ConnectionMode: "local",
+			NodeID:         peer.NodeID,
+			Hostname:       peer.Hostname,
+			TailscaleIP:    peer.TailscaleIP,
+			TargetProvider: resolveProviderOnNode(provs, meta, false, cfg.AllowCrossProtocolFallback),
+			IsSelf:         false,
+			IsPartner:      peer.IsPartner,
+			ConnectionMode: peer.ConnectionMode,
+			LatencyMs:      peer.LatencyMs,
 		}}
 	}
 
-	// 2. Collect native-matching candidates across self + eligible online peers.
-	candidates := collectEligibleCandidates(selfID, selfStatus, peers, meta, false)
+	// 2. Collect native-matching candidates across self + eligible approved online peers.
+	candidates := collectEligibleCandidates(cfg, selfID, selfStatus, peers, meta, false)
 
 	// Optional cross-protocol fallback when no native provider node has quota.
 	if len(candidates) == 0 && cfg.AllowCrossProtocolFallback {
-		candidates = collectEligibleCandidates(selfID, selfStatus, peers, meta, true)
+		candidates = collectEligibleCandidates(cfg, selfID, selfStatus, peers, meta, true)
 	}
 
 	if len(candidates) == 0 {
-		// Last-resort fallback: try configured target or self so client gets a concrete upstream response.
+		// Last-resort fallback: try self so client gets a concrete upstream response.
 		return []RouteCandidate{{
 			NodeID:         selfID,
 			Hostname:       selfStatus.Hostname,
@@ -102,11 +183,12 @@ func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []qu
 	case config.RoutingModeSmartBurn:
 		return sortSmartBurn(candidates, now)
 	default: // RoutingModeFailover
-		return sortFailover(candidates, targetNodeID, selfID)
+		prefTarget, _ := resolveSelectorTarget(targetNodeID, cfg, selfStatus, peers)
+		return sortFailover(candidates, prefTarget, selfID)
 	}
 }
 
-func collectEligibleCandidates(selfID string, selfStatus quota.NodeStatus, peers []quota.PeerNode, meta RequestMeta, crossProtocol bool) []RouteCandidate {
+func collectEligibleCandidates(cfg config.Config, selfID string, selfStatus quota.NodeStatus, peers []quota.PeerNode, meta RequestMeta, crossProtocol bool) []RouteCandidate {
 	var out []RouteCandidate
 
 	if prov, ok := matchProvider(selfStatus.Providers, meta, true, crossProtocol); ok {
@@ -123,7 +205,12 @@ func collectEligibleCandidates(selfID string, selfStatus quota.NodeStatus, peers
 	}
 
 	for _, p := range peers {
-		if !p.Online || p.IsBlocked || p.TailscaleIP == "" || p.Status == nil {
+		if !p.Online || p.IsBlocked || cfg.IsNodeBlocked(p.NodeID) || p.TailscaleIP == "" || p.Status == nil {
+			continue
+		}
+		// Compliance guard across ALL automatic routing modes (failover & smart_burn):
+		// never silently route traffic to an external node not explicitly approved by the user.
+		if !isPeerApproved(cfg, p) {
 			continue
 		}
 		if prov, ok := matchProvider(p.Status.Providers, meta, false, crossProtocol); ok {
@@ -281,7 +368,7 @@ func isPreferredNode(c RouteCandidate, pref, selfID string) bool {
 	if pref == "" || pref == "self" {
 		return c.IsSelf
 	}
-	return c.NodeID == pref || c.Hostname == pref || (c.IsSelf && pref == selfID)
+	return c.NodeID == pref || strings.EqualFold(c.Hostname, pref) || (c.IsSelf && pref == selfID)
 }
 
 func connRank(c RouteCandidate) int {

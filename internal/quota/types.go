@@ -42,6 +42,7 @@ type QuotaPool struct {
 	Label              string        `json:"label"`
 	AvailableForCaller bool          `json:"available_for_caller"`
 	SupportedProtocols []string      `json:"supported_protocols,omitempty"`
+	AvailableModels    []string      `json:"available_models,omitempty"`
 	Windows            []QuotaWindow `json:"windows"`
 }
 
@@ -51,6 +52,7 @@ type ProviderStatus struct {
 	PlanType           string        `json:"plan_type"`
 	AvailableForCaller bool          `json:"available_for_caller"`
 	SupportedProtocols []string      `json:"supported_protocols"`
+	AvailableModels    []string      `json:"available_models,omitempty"`
 	Windows            []QuotaWindow `json:"windows"`
 	Pools              []QuotaPool   `json:"pools,omitempty"`
 	TelemetrySource    string        `json:"telemetry_source"`
@@ -81,10 +83,12 @@ type NodeStatus struct {
 type PeerNode struct {
 	NodeID         string      `json:"node_id"`
 	Hostname       string      `json:"hostname"`
+	Alias          string      `json:"alias,omitempty"`
 	TailscaleIP    string      `json:"tailscale_ip,omitempty"`
 	IsSelf         bool        `json:"is_self"`
 	IsPartner      bool        `json:"is_partner"`
 	IsBlocked      bool        `json:"is_blocked"`
+	IsApproved     bool        `json:"is_approved"`
 	Online         bool        `json:"online"`
 	ConnectionMode string      `json:"connection_mode"` // "local" | "p2p" | "derp" | "offline"
 	DERPRegion     string      `json:"derp_region,omitempty"`
@@ -104,6 +108,7 @@ type ActiveStreamInfo struct {
 }
 
 type FailoverEvent struct {
+	SessionID     string `json:"session_id,omitempty"`
 	FromNode      string `json:"from_node"`
 	ToNode        string `json:"to_node"`
 	Provider      string `json:"provider"`
@@ -126,6 +131,8 @@ type NextRoutePreview struct {
 // can see immediately whether local quota or a remote peer's quota was consumed.
 type OutboundRecord struct {
 	ID            string  `json:"id"`
+	SessionID     string  `json:"session_id,omitempty"`
+	Source        string  `json:"source,omitempty"` // "agent" | "terminal"
 	TimestampUnix int64   `json:"timestamp_unix"`
 	NodeID        string  `json:"node_id"`
 	NodeName      string  `json:"node_name"`

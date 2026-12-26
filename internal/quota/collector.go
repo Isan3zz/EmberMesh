@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
 	"embermesh/internal/config"
@@ -26,8 +27,9 @@ const (
 // Collector combines Track 1 (zero-overhead in-memory passive CPA signals) and
 // Track 2 (low-frequency jittered active usage polling via CPA's /v8/management/requests/api-call).
 type Collector struct {
-	engine     *cpa.EmbeddedEngine
-	appVersion string
+	engine      *cpa.EmbeddedEngine
+	appVersion  string
+	modelLookup func(clientID string) []string
 
 	mu          sync.RWMutex
 	activeCache map[string]*ActiveUsageSnapshot
@@ -40,11 +42,36 @@ func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func(
 	return &Collector{
 		engine:      engine,
 		appVersion:  appVersion,
+		modelLookup: defaultRegistryModelLookup,
 		activeCache: make(map[string]*ActiveUsageSnapshot),
 		nextPollAt:  make(map[string]time.Time),
 		healthy:     true,
 		onChanged:   onChanged,
 	}
+}
+
+func defaultRegistryModelLookup(clientID string) []string {
+	if strings.TrimSpace(clientID) == "" {
+		return nil
+	}
+	reg := cliproxy.GlobalModelRegistry()
+	if reg == nil {
+		return nil
+	}
+	infos := reg.GetModelsForClient(clientID)
+	if len(infos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if info == nil {
+			continue
+		}
+		if id := strings.TrimSpace(info.ID); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Start runs the background Track 2 active usage polling loop until ctx is canceled.
@@ -352,7 +379,7 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 	healthy := c.healthy
 	c.mu.RUnlock()
 
-	providers := AggregateProviders(auths, cacheCopy, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
 	for i := range providers {
 		if len(providers[i].Pools) > 0 {
 			anyAllowed := false
@@ -415,6 +442,7 @@ func PoolAsProviderStatus(p *ProviderStatus, poolID string) (*ProviderStatus, bo
 			PlanType:           p.PlanType,
 			AvailableForCaller: pool.AvailableForCaller,
 			SupportedProtocols: protocols,
+			AvailableModels:    pool.AvailableModels,
 			Windows:            pool.Windows,
 			TelemetrySource:    p.TelemetrySource,
 			UpdatedAtUnix:      p.UpdatedAtUnix,
@@ -442,7 +470,7 @@ func (c *Collector) FindProviderStatus(provider string, now time.Time) (*Provide
 	}
 	c.mu.RUnlock()
 
-	providers := AggregateProviders(auths, cacheCopy, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
 	for i := range providers {
 		if providers[i].Provider == target {
 			if target == "gemini" {

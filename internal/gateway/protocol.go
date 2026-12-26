@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"embermesh/internal/quota"
@@ -12,11 +15,15 @@ type RequestMeta struct {
 	PreferredProvider string
 	Model             string
 	IsModelsList      bool
+	SessionID         string
+	Source            string // "agent" | "terminal"
 }
 
-// DetectRequestMeta infers protocol family and preferred AI provider from path and optional JSON body prefix.
+// DetectRequestMeta infers protocol family, model ID, and preferred AI provider
+// from the stripped forwardPath and optional JSON body prefix.
 func DetectRequestMeta(method, path string, bodyPrefix []byte) RequestMeta {
-	p := strings.ToLower(strings.TrimSpace(path))
+	rawPath := strings.TrimSpace(path)
+	p := strings.ToLower(rawPath)
 	meta := RequestMeta{
 		Protocol: quota.ProtocolOpenAIChat,
 	}
@@ -36,26 +43,53 @@ func DetectRequestMeta(method, path string, bodyPrefix []byte) RequestMeta {
 	case strings.HasPrefix(p, "/v1beta/"):
 		meta.Protocol = quota.ProtocolGemini
 		meta.PreferredProvider = "gemini"
+		if m := extractGeminiPathModel(rawPath); m != "" {
+			meta.Model = m
+		}
 	case strings.HasPrefix(p, "/v1/chat/completions"):
 		meta.Protocol = quota.ProtocolOpenAIChat
 	}
 
-	if len(bodyPrefix) > 0 {
-		var peek struct {
-			Model string `json:"model"`
-		}
-		if err := json.Unmarshal(bodyPrefix, &peek); err == nil {
-			meta.Model = strings.TrimSpace(peek.Model)
-		} else {
-			// Lightweight prefix extraction when bodyPrefix is truncated mid-JSON.
-			meta.Model = extractModelFromPrefix(string(bodyPrefix))
-		}
+	if meta.Model == "" && len(bodyPrefix) > 0 {
+		meta.Model = extractTopLevelJSONModel(bodyPrefix)
 	}
 
 	if meta.PreferredProvider == "" && meta.Model != "" {
-		meta.PreferredProvider = inferProviderFromModel(meta.Model)
+		cleanModel, _ := splitVirtualModelSelector(meta.Model)
+		meta.PreferredProvider = inferProviderFromModel(cleanModel)
 	}
 	return meta
+}
+
+// extractGeminiPathModel parses /v1beta/models/<model>:<action> or /v1beta/models/<model>.
+func extractGeminiPathModel(rawPath string) string {
+	lower := strings.ToLower(rawPath)
+	const marker = "/v1beta/models/"
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := rawPath[idx+len(marker):]
+	if rest == "" {
+		return ""
+	}
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		rest = rest[:slash]
+	}
+	if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+		rest = rest[:colon]
+	}
+	return strings.TrimSpace(rest)
+}
+
+// splitVirtualModelSelector separates "<cleanModel>@<selector>" if a trailing @selector is present.
+func splitVirtualModelSelector(rawModel string) (cleanModel, selector string) {
+	trimmed := strings.TrimSpace(rawModel)
+	at := strings.LastIndexByte(trimmed, '@')
+	if at <= 0 || at >= len(trimmed)-1 {
+		return trimmed, ""
+	}
+	return strings.TrimSpace(trimmed[:at]), strings.TrimSpace(trimmed[at+1:])
 }
 
 func inferProviderFromModel(model string) string {
@@ -72,24 +106,74 @@ func inferProviderFromModel(model string) string {
 	}
 }
 
-func extractModelFromPrefix(s string) string {
-	idx := strings.Index(s, `"model"`)
-	if idx < 0 {
+// extractTopLevelJSONModel scans only depth-1 object keys using encoding/json.Decoder
+// so nested prompt/message content containing `"model":"..."` never corrupts model detection.
+// Works on both complete JSON payloads and truncated prefix chunks.
+func extractTopLevelJSONModel(prefix []byte) string {
+	trimmed := bytes.TrimSpace(prefix)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return ""
 	}
-	rest := s[idx+len(`"model"`):]
-	colon := strings.IndexByte(rest, ':')
-	if colon < 0 {
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
 		return ""
 	}
-	rest = strings.TrimSpace(rest[colon+1:])
-	if len(rest) == 0 || rest[0] != '"' {
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return ""
 	}
-	rest = rest[1:]
-	end := strings.IndexByte(rest, '"')
-	if end < 0 {
-		return ""
+
+	depth := 1
+	expectKey := true
+	lastKey := ""
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return ""
+			}
+			return ""
+		}
+
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{', '[':
+				if depth == 1 && !expectKey {
+					lastKey = ""
+					expectKey = true
+				}
+				depth++
+			case '}', ']':
+				depth--
+				if depth <= 0 {
+					return ""
+				}
+				if depth == 1 {
+					expectKey = true
+					lastKey = ""
+				}
+			}
+		case string:
+			if depth == 1 {
+				if expectKey {
+					lastKey = v
+					expectKey = false
+				} else {
+					if lastKey == "model" {
+						return strings.TrimSpace(v)
+					}
+					lastKey = ""
+					expectKey = true
+				}
+			}
+		default:
+			if depth == 1 && !expectKey {
+				lastKey = ""
+				expectKey = true
+			}
+		}
 	}
-	return strings.TrimSpace(rest[:end])
 }
