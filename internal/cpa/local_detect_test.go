@@ -159,3 +159,18 @@ func TestMaskEmailHint(t *testing.T) {
 		t.Fatalf("unexpected short mask: %q", got)
 	}
 }
+
+func TestDetectLocalCredentialsNeverLeaksRawTokens(t *testing.T) {
+	var eng *EmbeddedEngine
+	items := eng.DetectLocalCredentials(t.Context())
+	for _, item := range items {
+		for _, field := range []string{item.Provider, item.ClientName, item.Source, item.AccountHint} {
+			for _, bad := range []string{"ya29.", "1//", "sk-ant-", "eyJ"} {
+				if strings.Contains(field, bad) {
+					t.Fatalf("raw token prefix %q leaked in DetectedLocalAuth: %+v", bad, item)
+				}
+			}
+		}
+		t.Logf("detected provider=%s client=%q source=%q hint=%q", item.Provider, item.ClientName, item.Source, item.AccountHint)
+	}
+}
