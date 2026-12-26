@@ -9,14 +9,13 @@ EmberMesh incorporates and builds upon several open-source software components. 
 | **CLIProxyAPI (`v8`)** | https://github.com/router-for-me/CLIProxyAPI | MIT |
 | **Tailscale (`tsnet`)** | https://github.com/tailscale/tailscale | BSD-3-Clause |
 | **Viva (`v0.7.1`)** | https://github.com/vivaui/viva | Apache-2.0 |
-| **MCP Apps SDK (`@modelcontextprotocol/ext-apps`)** | https://github.com/modelcontextprotocol/ext-apps | MIT / Apache-2.0 |
 | **wireguard-go** | https://github.com/WireGuard/wireguard-go / https://github.com/tailscale/wireguard-go | MIT |
 | **gVisor (`netstack`)** | https://github.com/google/gvisor | Apache-2.0 |
 | **uTLS** | https://github.com/refraction-networking/utls | BSD-3-Clause |
 | **Go Extended Packages (`golang.org/x/*`)** | https://github.com/golang/crypto / https://github.com/golang/sys | BSD-3-Clause |
 | **Inter Font** | https://github.com/rsms/inter | SIL OFL-1.1 |
 
-*(For the complete dependency tree, see [`go.mod`](./go.mod) and [`internal/mcpserver/ui/package.json`](./internal/mcpserver/ui/package.json).)*
+*(For the complete dependency tree, see [`go.mod`](./go.mod).)*
 
 ---
 
@@ -113,42 +112,7 @@ limitations under the License.
 
 ---
 
-## 4. MCP Apps SDK (`@modelcontextprotocol/ext-apps`)
-
-- **Repository**: https://github.com/modelcontextprotocol/ext-apps
-- **License**: MIT / Apache-2.0
-
-```text
-The MCP project is undergoing a licensing transition from the MIT License to
-the Apache License, Version 2.0 ("Apache-2.0"). All new code and specification
-contributions to the project are licensed under Apache-2.0.
-
-MIT License
-
-Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
----
-
-## 5. WireGuard (`wireguard-go`)
+## 4. WireGuard (`wireguard-go`)
 
 - **Repository**: https://github.com/WireGuard/wireguard-go (forked at https://github.com/tailscale/wireguard-go)
 - **License**: MIT
@@ -177,7 +141,7 @@ SOFTWARE.
 
 ---
 
-## 6. gVisor (`gvisor.dev/gvisor`)
+## 5. gVisor (`gvisor.dev/gvisor`)
 
 - **Repository**: https://github.com/google/gvisor
 - **License**: Apache-2.0
@@ -200,7 +164,7 @@ limitations under the License.
 
 ---
 
-## 7. uTLS & Go Extended Standard Libraries (`golang.org/x/*`)
+## 6. uTLS & Go Extended Standard Libraries (`golang.org/x/*`)
 
 - **Repositories**:
   - https://github.com/refraction-networking/utls
@@ -242,6 +206,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 8. Inter Font
+## 7. Inter Font
 
 - **Inter Font**: https://github.com/rsms/inter — SIL Open Font License, Version 1.1 (`Copyright 2020 The Inter Project Authors`). Full license text is included in [`internal/ui/assets/Inter Font License.txt`](./internal/ui/assets/Inter%20Font%20License.txt).

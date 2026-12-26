@@ -7,6 +7,9 @@
 
 ---
 
+> [!NOTE]
+> 本文中关于 `internal/mcpserver`、Antigravity 侧边栏插件与 MCP 面板构建链路的内容为历史记录：该能力已在 `refactor(mcp): remove Antigravity plugin, built-in MCP server, and JS toolchain` 中整体移除。
+
 ## 1. 背景、现状痛点与迁移收益
 
 ### 1.1 现网实测资源瓶颈（Why Migrate）

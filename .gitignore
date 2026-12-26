@@ -3,5 +3,3 @@ bin/
 *.exe
 *.syso
 *.bak
-internal/mcpserver/ui/node_modules/
-integrations/antigravity/bridge_config.json

@@ -8,6 +8,9 @@
 
 ---
 
+> [!NOTE]
+> 本文中关于 `internal/mcpserver`、Antigravity 侧边栏插件与 MCP 面板构建链路的内容为历史记录：该能力已在 `refactor(mcp): remove Antigravity plugin, built-in MCP server, and JS toolchain` 中整体移除。
+
 ## 1. Viva v0.7.1 源码核验结论与关键技术映射
 
 在动手编码前，已对 `github.com/vivaui/viva@v0.7.1` 真实源码完成逐包核查，现有 Wails v3 能力与 Viva 原生 API 的精确映射及平台补丁点如下：

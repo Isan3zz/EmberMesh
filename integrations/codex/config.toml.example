@@ -1,7 +1,7 @@
 # ==============================================================================
 # EmberMesh + Codex Desktop App / Codex CLI (~/.codex/config.toml)
 # ==============================================================================
-# Mode A (Recommended): Route Codex requests through EmberMesh + enable MCP plugin
+# Route Codex requests through the local EmberMesh gateway.
 # Note: supports_websockets = false is required for stateless P2P hot-switching & failover.
 
 model_provider = "embermesh"
@@ -12,13 +12,3 @@ base_url = "http://127.0.0.1:17890/v1"
 wire_api = "responses"
 supports_websockets = false
 experimental_bearer_token = "embermesh-local"
-
-# Built-in EmberMesh MCP dashboard & routing control plugin
-[mcp_servers.embermesh]
-url = "http://127.0.0.1:17890/mcp"
-
-# ==============================================================================
-# Mode B (MCP plugin only — keep your existing OpenAI default model_provider):
-# Delete the model_provider / [model_providers.embermesh] lines above and keep
-# only [mcp_servers.embermesh].
-# ==============================================================================

@@ -424,7 +424,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 		t.Fatal("LocalGatewayAPIKey must be masked with .Secure() and never rendered in plaintext")
 	}
 
-	// Simulate a concurrent tray/MCP host policy change right before saving network settings;
+	// Simulate a concurrent tray host policy change right before saving network settings;
 	// atomic UpdateNetworkConfig must NOT clobber LendingMode or KeepAwake.
 	awake := true
 	mode := string(config.LendingModeSharedWithReserve)

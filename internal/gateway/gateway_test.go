@@ -35,6 +35,35 @@ func TestWebSocketDowngradeGuard(t *testing.T) {
 	}
 }
 
+func TestRemovedMCPPathAnsweredLocally(t *testing.T) {
+	var started int
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     config.Default,
+		GetSelfStatus: func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self"} },
+		GetPeers:      func() []quota.PeerNode { return nil },
+		OnOutboundStart: func(RouteCandidate, RequestMeta, bool) func(int, string, float64) {
+			started++
+			return func(int, string, float64) {}
+		},
+	})
+
+	for _, path := range []string{"/mcp", "/mcp/sse"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890"+path,
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		rec := httptest.NewRecorder()
+		local.ServeHTTP(rec, req)
+		if rec.Code != http.StatusGone {
+			t.Fatalf("%s: expected 410 Gone, got %d", path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "mcp_removed") {
+			t.Fatalf("%s: unexpected body %q", path, rec.Body.String())
+		}
+	}
+	if started != 0 {
+		t.Fatalf("stale /mcp traffic must not be forwarded upstream, outbound started %d times", started)
+	}
+}
+
 func TestScrubAndInjectCPAHeaders(t *testing.T) {
 	h := http.Header{}
 	h.Set("X-EM-Source-Node", "em-work")

@@ -239,7 +239,7 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 				agentBtn := ui.Row().Height(23).PadX(6).Items(ui.Center).Gap(3.5).Radius(5.5).
 					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
 					Hit(ui.ID(), "一键接入 Agent").
-					Tooltip("一键接入 Codex / Claude / AGY").
+					Tooltip("一键接入 Codex / Claude / Gemini").
 					Hover(ui.Look{}.Background(pal.SurfaceHover))
 				agentBtn.Children(func() {
 					ui.Icon(IconTerminal).Size(11.5, 11.5).Color(pal.TextSecondary)
