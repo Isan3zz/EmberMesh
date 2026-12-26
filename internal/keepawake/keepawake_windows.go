@@ -3,6 +3,7 @@
 package keepawake
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"syscall"
@@ -14,7 +15,7 @@ const (
 )
 
 var (
-	kernel32DLL                = syscall.NewLazyDLL("kernel32.dll")
+	kernel32DLL                 = syscall.NewLazyDLL("kernel32.dll")
 	procSetThreadExecutionState = kernel32DLL.NewProc("SetThreadExecutionState")
 )
 
@@ -47,7 +48,7 @@ func (d *windowsDriver) loop() {
 		if cmd.flags != 0 {
 			r1, _, callErr := procSetThreadExecutionState.Call(cmd.flags)
 			if r1 == 0 {
-				if callErr != nil && callErr != syscall.Errno(0) {
+				if callErr != nil && !errors.Is(callErr, syscall.Errno(0)) {
 					err = fmt.Errorf("SetThreadExecutionState: %w", callErr)
 				} else {
 					err = fmt.Errorf("SetThreadExecutionState returned 0")

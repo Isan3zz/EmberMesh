@@ -4,6 +4,7 @@ package cpa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -47,22 +48,23 @@ func readOSKeyringSecret(_ context.Context, service, account string) ([]byte, er
 		return nil, err
 	}
 
-	var credPtr uintptr
+	var cred *winCredential
 	r1, _, lastErr := procCredReadW.Call(
 		uintptr(unsafe.Pointer(targetPtr)),
 		uintptr(winCredTypeGeneric),
 		0,
-		uintptr(unsafe.Pointer(&credPtr)),
+		uintptr(unsafe.Pointer(&cred)),
 	)
 	if r1 == 0 {
-		if lastErr == winErrNotFound {
+		if errors.Is(lastErr, winErrNotFound) {
 			return nil, os.ErrNotExist
 		}
 		return nil, fmt.Errorf("wincred read %s: %w", target, lastErr)
 	}
-	defer procCredFree.Call(credPtr)
+	defer func() {
+		_, _, _ = procCredFree.Call(uintptr(unsafe.Pointer(cred)))
+	}()
 
-	cred := (*winCredential)(unsafe.Pointer(credPtr))
 	if cred == nil || cred.CredentialBlobSize == 0 || cred.CredentialBlob == nil {
 		return nil, os.ErrNotExist
 	}

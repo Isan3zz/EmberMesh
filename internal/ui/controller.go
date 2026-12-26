@@ -8,14 +8,15 @@ import (
 	"sync"
 	"time"
 
-	emapp "embermesh/internal/app"
-	"embermesh/internal/config"
-	"embermesh/internal/quota"
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/iconpng"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
+
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/quota"
 )
 
 const (
@@ -80,9 +81,7 @@ func NewController(svc *emapp.AppService, baseTrayIcon []byte, startSilent bool)
 
 // BindHooks wires AppService's RuntimeHooks onto this controller.
 func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
-	hooks.OpenURL = func(rawURL string) error {
-		return vapp.OpenURL(rawURL)
-	}
+	hooks.OpenURL = vapp.OpenURL
 	hooks.HideWindow = func() {
 		c.postUI(func() {
 			c.hidePanel(false)
@@ -402,7 +401,7 @@ func decodeTrayStatusIcon(pngBytes []byte, template bool) vapp.StatusIcon {
 	// Fallback 16x16 solid ember dot icon if PNG decode ever fails.
 	const sz = 16
 	rgba := make([]byte, sz*sz*4)
-	for i := 0; i < len(rgba); i += 4 {
+	for i := 0; i+3 < len(rgba); i += 4 {
 		rgba[i], rgba[i+1], rgba[i+2], rgba[i+3] = 255, 122, 24, 255
 	}
 	return vapp.StatusIcon{Size: sz, RGBA: rgba, Template: template}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -10,12 +11,13 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/vivaui/viva/app/singleinstance"
+
 	"embermesh/internal/app"
 	"embermesh/internal/config"
 	"embermesh/internal/cpa"
 	"embermesh/internal/mesh"
 	"embermesh/internal/ui"
-	"github.com/vivaui/viva/app/singleinstance"
 )
 
 // AppKit and Win32 window loops require locking the main OS thread.
@@ -27,6 +29,12 @@ func init() {
 var trayIcon []byte
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	var activeCtrl atomic.Pointer[ui.Controller]
 
 	// Claim per-user single-instance lock BEFORE touching cpa-config.yaml or tsnet state
@@ -42,7 +50,7 @@ func main() {
 		singleinstance.Options{AllowForeground: true},
 	)
 	if err == nil && !primary {
-		return
+		return nil
 	}
 	if claim != nil {
 		defer claim.Close()
@@ -50,7 +58,7 @@ func main() {
 
 	dataDir, err := config.AppDataDir()
 	if err != nil {
-		log.Fatalf("embermesh: resolve data dir: %v", err)
+		return fmt.Errorf("embermesh: resolve data dir: %w", err)
 	}
 	cfgPath := filepath.Join(dataDir, "config.json")
 	cfg, err := config.Load(cfgPath)
@@ -83,7 +91,5 @@ func main() {
 	ctrl.BindHooks(hooks)
 	activeCtrl.Store(ctrl)
 
-	if err := ctrl.Run(context.Background()); err != nil {
-		log.Fatal(err)
-	}
+	return ctrl.Run(context.Background())
 }

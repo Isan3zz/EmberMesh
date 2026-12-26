@@ -3,10 +3,11 @@ package ui
 import (
 	"time"
 
-	"embermesh/internal/agentcfg"
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"embermesh/internal/agentcfg"
 )
 
 func (c *Controller) loadAgentSnippetsAsync() {

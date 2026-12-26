@@ -243,3 +243,26 @@ func TestMCPBridgeStdioOfflineAndOnline(t *testing.T) {
 		t.Fatalf("expected proxied live structuredContent, got %+v", liveCall)
 	}
 }
+
+func TestAntigravityArtifactsInSync(t *testing.T) {
+	pairs := [][2]string{
+		{"mcp-bridge.mjs", filepath.Join("..", "..", "integrations", "antigravity", "mcp-bridge.mjs")},
+		{"panel.html", filepath.Join("..", "..", "integrations", "antigravity", "panel.html")},
+	}
+	for _, pair := range pairs {
+		src, err := os.ReadFile(pair[0])
+		if err != nil {
+			t.Fatalf("read %s: %v", pair[0], err)
+		}
+		dst, err := os.ReadFile(pair[1])
+		if err != nil {
+			t.Fatalf("read %s: %v", pair[1], err)
+		}
+		// Compare ignoring CRLF vs LF differences so Windows checkout never causes false failures.
+		normSrc := bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+		normDst := bytes.ReplaceAll(dst, []byte("\r\n"), []byte("\n"))
+		if !bytes.Equal(normSrc, normDst) {
+			t.Fatalf("artifact drift detected: %s and %s differ; run `task build:mcp` or sync mcp-bridge.mjs", pair[0], pair[1])
+		}
+	}
+}

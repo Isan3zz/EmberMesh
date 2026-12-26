@@ -710,7 +710,7 @@ func convertClaudeLocalJSON(raw []byte, claudeProfileRaw []byte) ([]byte, string
 		out["organization_name"] = orgName
 	}
 
-	filename := "claude-local.json"
+	var filename string
 	if email != "" {
 		safe := strings.NewReplacer("@", "-", ".", "-", "/", "-", "\\", "-", " ", "-").Replace(strings.ToLower(email))
 		filename = "claude-" + safe + ".json"

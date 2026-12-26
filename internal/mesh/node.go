@@ -15,20 +15,21 @@ import (
 	"sync"
 	"time"
 
-	"embermesh/internal/quota"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
+
+	"embermesh/internal/quota"
 )
 
 const (
-	meshDialTimeout         = 5 * time.Second
-	meshTTFBTimeout         = 180 * time.Second
-	peerDiscoveryInterval   = 12 * time.Second
-	peerPingTimeout         = 3 * time.Second
-	peerStatusFetchTimeout  = 4 * time.Second
+	meshDialTimeout        = 5 * time.Second
+	meshTTFBTimeout        = 180 * time.Second
+	peerDiscoveryInterval  = 12 * time.Second
+	peerPingTimeout        = 3 * time.Second
+	peerStatusFetchTimeout = 4 * time.Second
 )
 
 // Node owns the embedded user-space Tailscale tsnet server, non-blocking state machine,
@@ -222,7 +223,7 @@ func (n *Node) watchStateLoop(ctx context.Context, inboundHandler http.Handler) 
 	if err != nil {
 		return
 	}
-	defer watcher.Close()
+	defer func() { _ = watcher.Close() }()
 
 	var listenerStarted bool
 	for {
@@ -327,7 +328,7 @@ func (n *Node) serveInternalListener(ctx context.Context, inboundHandler http.Ha
 
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()

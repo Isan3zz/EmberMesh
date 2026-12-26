@@ -7,9 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"embermesh/internal/quota"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
+
+	"embermesh/internal/quota"
 )
 
 // WhoIsClient abstracts local.Client.WhoIs so AuthMiddleware can be unit tested cleanly.

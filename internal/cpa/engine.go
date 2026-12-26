@@ -189,15 +189,16 @@ func (e *EmbeddedEngine) WaitReady(ctx context.Context) error {
 }
 
 func pickFreeLoopbackPort(preferred int) (int, error) {
-	if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferred)); err == nil {
+	var lc net.ListenConfig
+	if ln, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("127.0.0.1:%d", preferred)); err == nil {
 		_ = ln.Close()
 		return preferred, nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 

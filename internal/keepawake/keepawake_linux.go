@@ -3,6 +3,7 @@
 package keepawake
 
 import (
+	"context"
 	"os/exec"
 )
 
@@ -21,9 +22,9 @@ func (d *linuxDriver) Enable() error {
 	path, err := exec.LookPath("systemd-inhibit")
 	if err != nil {
 		// Graceful no-op when systemd-inhibit is unavailable in minimal Linux environments.
-		return nil
+		return nil //nolint:nilerr // intentional graceful no-op when systemd-inhibit is absent
 	}
-	cmd := exec.Command(path,
+	cmd := exec.CommandContext(context.Background(), path,
 		"--what=idle:sleep",
 		"--who=EmberMesh",
 		"--why=EmberMesh lending active",

@@ -1,6 +1,7 @@
 package cpa
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"os"
@@ -110,7 +111,8 @@ func isProxyReachable(rawURL string) bool {
 			hostPort = net.JoinHostPort(u.Hostname(), "80")
 		}
 	}
-	conn, err := net.DialTimeout("tcp", hostPort, 150*time.Millisecond)
+	dialer := &net.Dialer{Timeout: 150 * time.Millisecond}
+	conn, err := dialer.DialContext(context.Background(), "tcp", hostPort)
 	if err != nil {
 		return false
 	}
