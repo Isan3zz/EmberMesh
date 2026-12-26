@@ -8,17 +8,15 @@ EmberMesh incorporates and builds upon several open-source software components. 
 | :--- | :--- | :--- |
 | **CLIProxyAPI (`v8`)** | https://github.com/router-for-me/CLIProxyAPI | MIT |
 | **Tailscale (`tsnet`)** | https://github.com/tailscale/tailscale | BSD-3-Clause |
-| **Wails (`v3`)** | https://github.com/wailsapp/wails | MIT |
+| **Viva (`v0.7.1`)** | https://github.com/vivaui/viva | Apache-2.0 |
 | **MCP Apps SDK (`@modelcontextprotocol/ext-apps`)** | https://github.com/modelcontextprotocol/ext-apps | MIT / Apache-2.0 |
 | **wireguard-go** | https://github.com/WireGuard/wireguard-go / https://github.com/tailscale/wireguard-go | MIT |
 | **gVisor (`netstack`)** | https://github.com/google/gvisor | Apache-2.0 |
 | **uTLS** | https://github.com/refraction-networking/utls | BSD-3-Clause |
 | **Go Extended Packages (`golang.org/x/*`)** | https://github.com/golang/crypto / https://github.com/golang/sys | BSD-3-Clause |
-| **React & React DOM** | https://github.com/facebook/react | MIT |
-| **Tailwind CSS** | https://github.com/tailwindlabs/tailwindcss | MIT |
 | **Inter Font** | https://github.com/rsms/inter | SIL OFL-1.1 |
 
-*(For the complete dependency tree, see [`go.mod`](./go.mod) and [`frontend/package.json`](./frontend/package.json).)*
+*(For the complete dependency tree, see [`go.mod`](./go.mod) and [`internal/mcpserver/ui/package.json`](./internal/mcpserver/ui/package.json).)*
 
 ---
 
@@ -92,33 +90,25 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 3. Wails (`github.com/wailsapp/wails/v3`)
+## 3. Viva (`github.com/vivaui/viva`)
 
-- **Repository**: https://github.com/wailsapp/wails
-- **License**: MIT
+- **Repository**: https://github.com/vivaui/viva
+- **License**: Apache-2.0
 
 ```text
-MIT License
+Copyright Viva Contributors.
 
-Copyright (c) 2018-Present Lea Anthony
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+    http://www.apache.org/licenses/LICENSE-2.0
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 ```
 
 ---
@@ -252,8 +242,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 8. React, Tailwind CSS & Inter Font
+## 8. Inter Font
 
-- **React**: https://github.com/facebook/react — MIT License (`Copyright (c) Meta Platforms, Inc. and affiliates.`)
-- **Tailwind CSS**: https://github.com/tailwindlabs/tailwindcss — MIT License (`Copyright (c) Tailwind Labs, Inc.`)
-- **Inter Font**: https://github.com/rsms/inter — SIL Open Font License, Version 1.1 (`Copyright 2020 The Inter Project Authors`). Full license text is included in [`frontend/Inter Font License.txt`](./frontend/Inter%20Font%20License.txt).
+- **Inter Font**: https://github.com/rsms/inter — SIL Open Font License, Version 1.1 (`Copyright 2020 The Inter Project Authors`). Full license text is included in [`internal/ui/assets/Inter Font License.txt`](./internal/ui/assets/Inter%20Font%20License.txt).

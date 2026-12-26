@@ -3,80 +3,87 @@ version: '3'
 vars:
   APP_NAME: "embermesh"
   BIN_DIR: "bin"
-  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "pnpm"}}'
-  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
   # Mandatory Tailscale pruning tags (TECH_SPEC §1.2): physically disable logtail and bloat.
-  EXTRA_TAGS: '{{.EXTRA_TAGS | default "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"}}'
-  # Target OS for build/package/run. Defaults to the host OS, and is overridden
-  # by `wails3 build GOOS=...` (or the GOOS env var) for cross-compilation.
+  TS_PRUNE_TAGS: '{{.EXTRA_TAGS | default "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"}}'
   GOOS: '{{.GOOS | default OS}}'
-
-includes:
-  common: ./build/Taskfile.yml
-  windows: ./build/windows/Taskfile.yml
-  darwin: ./build/darwin/Taskfile.yml
-  linux: ./build/linux/Taskfile.yml
-  ios: ./build/ios/Taskfile.yml
-  android: ./build/android/Taskfile.yml
+  GOARCH: '{{.GOARCH | default ARCH}}'
 
 tasks:
   build:
-    summary: Builds the application with Tailscale logtail pruning tags
+    summary: Builds the native GPU desktop application for the target OS
     cmds:
-      - task: "{{.GOOS}}:build"
-        vars:
-          EXTRA_TAGS: '{{.EXTRA_TAGS}}'
+      - task: "build:{{.GOOS}}"
 
-  package:
-    summary: Packages a production build of the application
+  build:windows:
+    summary: Builds standalone Windows single-binary .exe (CGO_ENABLED=0) and patches PE icon/version resources
     cmds:
-      - task: "{{.GOOS}}:package"
-        vars:
-          EXTRA_TAGS: '{{.EXTRA_TAGS}}'
+      - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
+        platforms: [windows]
+      - cmd: mkdir -p "{{.BIN_DIR}}"
+        platforms: [linux, darwin]
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe" .
+      - go run ./build/windows/patchres "{{.BIN_DIR}}/{{.APP_NAME}}.exe" build/windows/icon.ico
+    env:
+      GOOS: windows
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "0"
+
+  build:darwin:
+    summary: Builds macOS Metal/Cocoa native binary (CGO_ENABLED=1)
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+    env:
+      GOOS: darwin
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "1"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      CGO_CFLAGS: "-mmacosx-version-min=12.0"
+      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
+
+  build:linux:
+    summary: Builds Linux X11/Vulkan native binary (CGO_ENABLED=0)
+    cmds:
+      - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
+        platforms: [windows]
+      - cmd: mkdir -p "{{.BIN_DIR}}"
+        platforms: [linux, darwin]
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+    env:
+      GOOS: linux
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "0"
+
+  package:darwin:
+    summary: Packages macOS .app bundle with LSUIElement menu-bar accessory policy
+    deps:
+      - task: build:darwin
+    cmds:
+      - rm -rf "{{.BIN_DIR}}/{{.APP_NAME}}.app"
+      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS"
+      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources"
+      - cp build/darwin/icons.icns "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources/"
+      - cp build/darwin/Info.plist "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Info.plist"
+      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS/{{.APP_NAME}}"
 
   run:
-    summary: Runs the application
+    summary: Builds and runs EmberMesh natively
+    deps:
+      - task: build
     cmds:
-      - task: "{{.GOOS}}:run"
-
-  dev:
-    summary: Runs the application in development mode
-    cmds:
-      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+      - cmd: '{{.BIN_DIR}}\{{.APP_NAME}}.exe'
+        platforms: [windows]
+      - cmd: './{{.BIN_DIR}}/{{.APP_NAME}}'
+        platforms: [linux, darwin]
 
   test:
-    summary: Runs all Go unit and integration tests with mandatory pruning tags
+    summary: Runs all Go unit, integration, and headless Viva UI tests with mandatory pruning tags
     cmds:
-      - go test -v -tags "{{.EXTRA_TAGS}}" ./internal/...
+      - go test -v -tags "{{.TS_PRUNE_TAGS}}" ./internal/...
 
-  install:msix:tools:
-    summary: Installs tools required for Windows MSIX packaging
+  build:mcp:
+    summary: Rebuilds the standalone Antigravity SEP-1865 MCP App single-file HTML bundle (optional)
+    dir: internal/mcpserver/ui
     cmds:
-      - task: windows:install:msix:tools
-
-  setup:docker:
-    summary: Builds Docker image for cross-compilation (~800MB download)
-    cmds:
-      - task: common:setup:docker
-
-  build:server:
-    summary: Builds the application in server mode (no GUI, HTTP server only)
-    cmds:
-      - task: common:build:server
-        vars:
-          EXTRA_TAGS: '{{.EXTRA_TAGS}}'
-
-  run:server:
-    summary: Runs the application in server mode
-    cmds:
-      - task: common:run:server
-
-  build:docker:
-    summary: Builds a Docker image for server mode deployment
-    cmds:
-      - task: common:build:docker
-
-  run:docker:
-    summary: Builds and runs the Docker image
-    cmds:
-      - task: common:run:docker
+      - pnpm install
+      - pnpm run build
