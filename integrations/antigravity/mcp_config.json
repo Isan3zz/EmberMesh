@@ -2,9 +2,7 @@
   "mcpServers": {
     "mesh": {
       "command": "node",
-      "args": [
-        "${PLUGIN_ROOT}/mcp-bridge.mjs"
-      ]
+      "args": ["${PLUGIN_ROOT}/mcp-bridge.mjs"]
     }
   }
 }

@@ -6,7 +6,15 @@ import { build } from 'esbuild'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const entryFile = path.join(__dirname, 'main.ts')
 const outFile = path.resolve(__dirname, '..', 'panel.html')
-const agyOutFile = path.resolve(__dirname, '..', '..', '..', 'integrations', 'antigravity', 'panel.html')
+const agyOutFile = path.resolve(
+  __dirname,
+  '..',
+  '..',
+  '..',
+  'integrations',
+  'antigravity',
+  'panel.html',
+)
 
 const result = await build({
   entryPoints: [entryFile],
@@ -155,4 +163,6 @@ fs.mkdirSync(path.dirname(outFile), { recursive: true })
 fs.writeFileSync(outFile, html, 'utf8')
 fs.mkdirSync(path.dirname(agyOutFile), { recursive: true })
 fs.writeFileSync(agyOutFile, html, 'utf8')
-console.log(`Built MCP App bundle -> ${outFile} & ${agyOutFile} (${Buffer.byteLength(html, 'utf8')} bytes)`)
+console.log(
+  `Built MCP App bundle -> ${outFile} & ${agyOutFile} (${Buffer.byteLength(html, 'utf8')} bytes)`,
+)

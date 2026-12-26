@@ -1,9 +1,10 @@
 package ui
 
 import (
-	"embermesh/internal/config"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+
+	"embermesh/internal/config"
 )
 
 // EmberPalette holds paired dark & light semantic colors tuned for WCAG AA readability
@@ -242,20 +243,20 @@ func BuildTheme(isDark bool) (gfx.Theme, EmberPalette) {
 		PrimaryBtnBg:      gfx.RGB(24, 24, 27),
 		PrimaryBtnHoverBg: gfx.RGB(39, 39, 42),
 		PrimaryBtnFg:      gfx.RGB(250, 250, 250),
-		EmeraldText:       gfx.RGB(5, 150, 105),   // Emerald-600
-		EmeraldBar:        gfx.RGB(16, 185, 129),  // Emerald-500
+		EmeraldText:       gfx.RGB(5, 150, 105),  // Emerald-600
+		EmeraldBar:        gfx.RGB(16, 185, 129), // Emerald-500
 		EmeraldSoftBg:     gfx.RGBA(16, 185, 129, 0.10),
 		EmeraldBorder:     gfx.RGBA(5, 150, 105, 0.25),
-		AmberText:         gfx.RGB(180, 83, 9),    // Amber-700 for crisp legibility on white
-		AmberBar:          gfx.RGB(245, 158, 11),  // Amber-500
+		AmberText:         gfx.RGB(180, 83, 9),   // Amber-700 for crisp legibility on white
+		AmberBar:          gfx.RGB(245, 158, 11), // Amber-500
 		AmberSoftBg:       gfx.RGBA(245, 158, 11, 0.12),
 		AmberBorder:       gfx.RGBA(217, 119, 6, 0.28),
-		RoseText:          gfx.RGB(190, 18, 60),   // Rose-700
-		RoseBar:           gfx.RGB(244, 63, 94),   // Rose-500
+		RoseText:          gfx.RGB(190, 18, 60), // Rose-700
+		RoseBar:           gfx.RGB(244, 63, 94), // Rose-500
 		RoseSoftBg:        gfx.RGBA(225, 29, 72, 0.08),
 		RoseBorder:        gfx.RGBA(225, 29, 72, 0.24),
-		SkyDot:            gfx.RGB(2, 132, 199),   // Sky-600
-		VioletDot:         gfx.RGB(124, 58, 237),  // Violet-600
+		SkyDot:            gfx.RGB(2, 132, 199),  // Sky-600
+		VioletDot:         gfx.RGB(124, 58, 237), // Violet-600
 		ZincBar:           gfx.RGB(161, 161, 170),
 		BrandIcon:         IconBrandLight,
 	}

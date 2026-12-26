@@ -1,0 +1,99 @@
+version: "2"
+
+run:
+  timeout: 5m
+  # Mandatory Tailscale pruning tags (TECH_SPEC §1.2): physically disable logtail and bloat.
+  build-tags:
+    - ts_omit_logtail
+    - ts_omit_aws
+    - ts_omit_kube
+    - ts_omit_ssh
+    - ts_omit_drive
+    - ts_omit_webclient
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - errorlint
+    - ineffassign
+    - unused
+    - bodyclose
+    - noctx
+    - nilerr
+    - durationcheck
+    - gosec
+    - forbidigo
+    - gocritic
+    - misspell
+  settings:
+    staticcheck:
+      # Enable all SA/S/ST checks; skip QF* IDE quickfixes and ST1000 internal package doc comments.
+      checks:
+        - all
+        - -QF*
+        - -ST1000
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^http\.(Get|Post|PostForm|Head|DefaultClient)$'
+          msg: "Do not use http.DefaultClient or package-level http helpers; use an explicit *http.Client with proxy isolation and timeouts."
+        - pattern: '^\(\*tailscale\.com/tsnet\.Server\)\.Up$'
+          msg: "Do not call blocking tsnet.Server.Up on startup; drive state via LocalClient + WatchIPNBus (TECH_SPEC §2.2)."
+    errcheck:
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+        - (*net/http.Server).Close
+        - (io.Closer).Close
+    gosec:
+      excludes:
+        - G115 # integer overflow conversion on bounded status/port/UI values
+        - G204 # subprocess launch with vetted OS utilities (e.g., caffeinate, security, sqlite3, xdg-open)
+        - G304 # reading user-configured local auth/config files
+        - G702 # taint false-positive on fixed sqlite3 read-only queries
+        - G703 # taint false-positive on local user config/backup paths
+        - G704 # SSRF via intentionally configured local/mesh upstream URLs
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+        - singleCaseSwitch
+  exclusions:
+    generated: lax
+    rules:
+      - path: '_test\.go$'
+        linters:
+          - gosec
+          - errcheck
+          - noctx
+          - bodyclose
+          - forbidigo
+      # Win32 FFI (advapi32 CredReadW/CredFree, user32 window/tray) legitimately requires unsafe pointers.
+      - path: '^internal/(cpa/local_keyring|ui/platform)_windows\.go$'
+        text: 'G103:'
+        linters:
+          - gosec
+      # Antigravity plugin bundle assets (manifest, SVG, docs, executable bridge) are non-secret.
+      - path: '^internal/agentcfg/agentcfg\.go$'
+        text: 'G301:|G306:'
+        linters:
+          - gosec
+      # patchres writes a Windows PE executable (.exe).
+      - path: '^build/windows/patchres/main\.go$'
+        text: 'G306:'
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - embermesh
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

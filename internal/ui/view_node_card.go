@@ -5,9 +5,10 @@ import (
 	"math"
 	"time"
 
-	"embermesh/internal/quota"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"embermesh/internal/quota"
 )
 
 func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, isSelected bool, routingMode string) {

@@ -4,9 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "cd ../../.. && biome check",
+    "lint:fix": "cd ../../.. && biome check --write",
     "build": "node build-mcp-app.mjs"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@modelcontextprotocol/ext-apps": "^2.2.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.2.2"

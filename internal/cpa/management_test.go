@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
 func makeFakeJWT(t *testing.T, payload map[string]any) string {
@@ -179,6 +181,21 @@ func TestNewEmbeddedEngineColdStart(t *testing.T) {
 	info, err := os.Stat(eng.ConfigPath)
 	if err != nil || info.Size() == 0 {
 		t.Fatalf("expected non-empty cpa-config.yaml at %s, err=%v", eng.ConfigPath, err)
+	}
+	loadedCfg, err := sdkconfig.LoadConfig(eng.ConfigPath)
+	if err != nil {
+		t.Fatalf("load generated cpa-config.yaml: %v", err)
+	}
+	if loadedCfg.Host != "127.0.0.1" {
+		t.Fatalf("expected loopback host 127.0.0.1, got %q", loadedCfg.Host)
+	}
+	if loadedCfg.LoggingToFile || loadedCfg.RequestLog || !loadedCfg.CommercialMode {
+		t.Fatalf("privacy invariant violated: logging_to_file=%v request_log=%v commercial_mode=%v",
+			loadedCfg.LoggingToFile, loadedCfg.RequestLog, loadedCfg.CommercialMode)
+	}
+	if loadedCfg.RemoteManagement.AllowRemote || !loadedCfg.RemoteManagement.DisableControlPanel {
+		t.Fatalf("management invariant violated: allow_remote=%v disable_control_panel=%v",
+			loadedCfg.RemoteManagement.AllowRemote, loadedCfg.RemoteManagement.DisableControlPanel)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

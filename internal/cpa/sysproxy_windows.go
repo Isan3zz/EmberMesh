@@ -17,7 +17,7 @@ func detectPlatformSystemProxy() string {
 	if err != nil {
 		return ""
 	}
-	defer k.Close()
+	defer func() { _ = k.Close() }()
 
 	enabled, _, err := k.GetIntegerValue("ProxyEnable")
 	if err != nil || enabled == 0 {

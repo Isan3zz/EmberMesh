@@ -79,7 +79,7 @@ func VerifyRequest(r *http.Request, pairingSecret string, now time.Time) error {
 	}
 	tsUnix, err := strconv.ParseInt(tsStr, 10, 64)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTimestampSkew, err)
+		return fmt.Errorf("%w: %w", ErrTimestampSkew, err)
 	}
 	if now.IsZero() {
 		now = time.Now()

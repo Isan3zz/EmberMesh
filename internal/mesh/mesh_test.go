@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"embermesh/internal/quota"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
+
+	"embermesh/internal/quota"
 )
 
 func TestSanitizeHostname(t *testing.T) {

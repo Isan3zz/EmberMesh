@@ -10,10 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"embermesh/internal/config"
-	"embermesh/internal/cpa"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+
+	"embermesh/internal/config"
+	"embermesh/internal/cpa"
 )
 
 const (
@@ -168,7 +169,7 @@ func (c *Collector) isPollDue(a *coreauth.Auth, now time.Time) bool {
 }
 
 func nextJitteredPollTime(now time.Time) time.Time {
-	jitter := time.Duration(rand.Int63n(int64(activePollJitterMax)))
+	jitter := time.Duration(rand.Int63n(int64(activePollJitterMax))) //nolint:gosec // non-cryptographic polling jitter
 	return now.Add(activePollBaseInterval + jitter)
 }
 

@@ -94,7 +94,18 @@ TS_TAGS="ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_o
 ### 运行全部单元测试（含无头 Viva UI 测试）
 
 ```bash
-go test -v -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" ./internal/...
+go test -v -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" ./internal/... ./build/windows/patchres/...
+```
+
+### 运行代码静态检查（Lint）
+
+```bash
+# 一键运行全套检查（golangci-lint + 跨平台 go vet + MCP UI/bridge Biome & tsc + 产物同步校验）
+task lint
+
+# 或分步执行
+CGO_ENABLED=0 golangci-lint run ./...
+pnpm --dir internal/mcpserver/ui run typecheck && pnpm --dir internal/mcpserver/ui run lint
 ```
 
 ### 构建生产单二进制

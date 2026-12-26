@@ -24,14 +24,14 @@ type activeStreamEntry struct {
 }
 
 type InboundDeps struct {
-	GetConfig        func() config.Config
-	GetSelfIdentity  func() (nodeID string, hostname string)
-	GetSelfStatus    func(activeStreams int) quota.NodeStatus
-	FindProvider     func(provider string) (*quota.ProviderStatus, bool)
-	CPABaseURL       func() string
-	CPAInternalKey   func() string
-	OnActiveChanged  func([]quota.ActiveStreamInfo)
-	OnRequestServed  func(durationMs int64)
+	GetConfig       func() config.Config
+	GetSelfIdentity func() (nodeID string, hostname string)
+	GetSelfStatus   func(activeStreams int) quota.NodeStatus
+	FindProvider    func(provider string) (*quota.ProviderStatus, bool)
+	CPABaseURL      func() string
+	CPAInternalKey  func() string
+	OnActiveChanged func([]quota.ActiveStreamInfo)
+	OnRequestServed func(durationMs int64)
 }
 
 // InboundHandler serves tsnet :80 endpoints (/internal/v1/status and /internal/v1/proxy/*)

@@ -332,9 +332,9 @@ func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time,
 	byID := make(map[string]QuotaWindow, 2)
 
 	type slotSpec struct {
-		prefix          string
-		fallbackID      string
-		fallbackLabel   string
+		prefix        string
+		fallbackID    string
+		fallbackLabel string
 	}
 	slots := []slotSpec{
 		{prefix: "X-Codex-Primary-", fallbackID: WindowID5h, fallbackLabel: "5h 窗口"},

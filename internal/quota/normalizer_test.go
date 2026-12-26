@@ -5,8 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"embermesh/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+
+	"embermesh/internal/config"
 )
 
 func TestCodexSwappedWindowMinutesClassification(t *testing.T) {
@@ -18,13 +19,13 @@ func TestCodexSwappedWindowMinutesClassification(t *testing.T) {
 		Quota: coreauth.QuotaState{
 			ObservedAt: now,
 			Signals: map[string]string{
-				"X-Codex-Plan-Type":               "pro",
-				"X-Codex-Primary-Used-Percent":    "16.5",
-				"X-Codex-Primary-Window-Minutes":  "10080",
-				"X-Codex-Primary-Reset-At":        "1766880000",
-				"X-Codex-Secondary-Used-Percent":  "18.0",
+				"X-Codex-Plan-Type":                "pro",
+				"X-Codex-Primary-Used-Percent":     "16.5",
+				"X-Codex-Primary-Window-Minutes":   "10080",
+				"X-Codex-Primary-Reset-At":         "1766880000",
+				"X-Codex-Secondary-Used-Percent":   "18.0",
 				"X-Codex-Secondary-Window-Minutes": "300",
-				"X-Codex-Secondary-Reset-At":      "1766566800",
+				"X-Codex-Secondary-Reset-At":       "1766566800",
 			},
 		},
 	}

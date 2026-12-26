@@ -9,14 +9,15 @@ import (
 	"testing"
 	"time"
 
-	emapp "embermesh/internal/app"
-	"embermesh/internal/config"
-	"embermesh/internal/cpa"
-	"embermesh/internal/quota"
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
+
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/cpa"
+	"embermesh/internal/quota"
 )
 
 func makeTestTrayPNG(t *testing.T) []byte {
