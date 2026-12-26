@@ -30,7 +30,7 @@ jobs:
 
       - name: Check Go formatting
         run: |
-          unformatted=$(gofmt -l main.go internal build)
+          unformatted=$(gofmt -l cmd internal build)
           if [ -n "$unformatted" ]; then
             echo "Unformatted Go files:"
             echo "$unformatted"
@@ -51,7 +51,7 @@ jobs:
           echo ">>> go vet GOOS=darwin (pure-Go packages)"
           CGO_ENABLED=0 GOOS=darwin go vet -tags "${{ env.TS_PRUNE_TAGS }}" \
             ./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway \
-            ./internal/keepawake ./internal/mesh ./internal/quota ./build/windows/patchres
+            ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets ./build/windows/patchres
 
       - name: Verify shell scripts and example JSONs
         run: |
@@ -90,15 +90,22 @@ jobs:
           - os: windows-latest
             goos: windows
             goarch: amd64
-            artifact: bin/embermesh.exe
+            artifacts: |
+              bin/embermesh-node.exe
+              bin/embermesh.exe
+              bin/embermesh-studio.exe
           - os: macos-latest
             goos: darwin
             goarch: arm64
-            artifact: bin/embermesh
+            artifacts: |
+              bin/embermesh-node
+              bin/embermesh-studio
           - os: ubuntu-latest
             goos: linux
             goarch: amd64
-            artifact: bin/embermesh
+            artifacts: |
+              bin/embermesh-node
+              bin/embermesh-studio
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -106,19 +113,24 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Build Windows GPU-native single binary (CGO_ENABLED=0)
+      - name: Build Windows GPU-native dual binaries (CGO_ENABLED=0)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           CGO_ENABLED: "0"
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh.exe .
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh-node.exe ./cmd/embermesh-node
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./build/windows/patchres bin/embermesh.exe build/windows/icon.ico
+          go run ./build/windows/patchres bin/embermesh-node.exe build/windows/icon.ico
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Force bin/embermesh-node.exe bin/embermesh.exe
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh-studio.exe ./cmd/embermesh-studio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run ./build/windows/patchres bin/embermesh-studio.exe build/windows/icon.ico
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build macOS Metal-native single binary
+      - name: Build macOS Metal-native dual binaries
         if: runner.os == 'macOS'
         env:
           CGO_ENABLED: "1"
@@ -127,18 +139,20 @@ jobs:
           CGO_LDFLAGS: "-mmacosx-version-min=12.0"
         run: |
           mkdir -p bin
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh .
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-node ./cmd/embermesh-node
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-studio ./cmd/embermesh-studio
 
-      - name: Build Linux Vulkan/X11-native single binary (CGO_ENABLED=0)
+      - name: Build Linux Vulkan/X11-native dual binaries (CGO_ENABLED=0)
         if: runner.os == 'Linux'
         env:
           CGO_ENABLED: "0"
         run: |
           mkdir -p bin
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh .
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-node ./cmd/embermesh-node
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-studio ./cmd/embermesh-studio
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: embermesh-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ matrix.artifact }}
+          path: ${{ matrix.artifacts }}

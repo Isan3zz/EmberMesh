@@ -1,7 +1,9 @@
 version: '3'
 
 vars:
-  APP_NAME: "embermesh"
+  NODE_APP_NAME: "embermesh-node"
+  STUDIO_APP_NAME: "embermesh-studio"
+  COMPAT_APP_NAME: "embermesh"
   BIN_DIR: "bin"
   # Mandatory Tailscale pruning tags (TECH_SPEC §1.2): physically disable logtail and bloat.
   TS_PRUNE_TAGS: '{{.EXTRA_TAGS | default "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"}}'
@@ -10,29 +12,82 @@ vars:
 
 tasks:
   build:
-    summary: Builds the native GPU desktop application for the target OS
+    summary: Builds both EmberMesh Node (tray) and EmberMesh Studio for the target OS
     cmds:
       - task: "build:{{.GOOS}}"
 
+  build:node:
+    summary: Builds minimalist tray node binary for the target OS
+    cmds:
+      - task: "build:node:{{.GOOS}}"
+
+  build:studio:
+    summary: Builds EmberMesh Studio workbench binary for the target OS
+    cmds:
+      - task: "build:studio:{{.GOOS}}"
+
   build:windows:
-    summary: Builds standalone Windows single-binary .exe (CGO_ENABLED=0) and patches PE icon/version resources
+    summary: Builds Windows single-binary node & studio executables (CGO_ENABLED=0) with PE icon resources
+    cmds:
+      - task: build:node:windows
+      - task: build:studio:windows
+
+  build:node:windows:
+    summary: Builds Windows tray node binary (embermesh-node.exe + embermesh.exe compat copy)
     cmds:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
         platforms: [windows]
       - cmd: mkdir -p "{{.BIN_DIR}}"
         platforms: [linux, darwin]
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe" .
-      - go run ./build/windows/patchres "{{.BIN_DIR}}/{{.APP_NAME}}.exe" build/windows/icon.ico
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.NODE_APP_NAME}}.exe" ./cmd/embermesh-node
+      - go run ./build/windows/patchres "{{.BIN_DIR}}/{{.NODE_APP_NAME}}.exe" build/windows/icon.ico
+      - cmd: powershell -NoProfile -Command "Copy-Item -Force '{{.BIN_DIR}}/{{.NODE_APP_NAME}}.exe' '{{.BIN_DIR}}/{{.COMPAT_APP_NAME}}.exe'"
+        platforms: [windows]
+      - cmd: cp "{{.BIN_DIR}}/{{.NODE_APP_NAME}}.exe" "{{.BIN_DIR}}/{{.COMPAT_APP_NAME}}.exe"
+        platforms: [linux, darwin]
+    env:
+      GOOS: windows
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "0"
+
+  build:studio:windows:
+    summary: Builds Windows EmberMesh Studio binary (CGO_ENABLED=0)
+    cmds:
+      - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
+        platforms: [windows]
+      - cmd: mkdir -p "{{.BIN_DIR}}"
+        platforms: [linux, darwin]
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}.exe" ./cmd/embermesh-studio
+      - go run ./build/windows/patchres "{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}.exe" build/windows/icon.ico
     env:
       GOOS: windows
       GOARCH: '{{.GOARCH}}'
       CGO_ENABLED: "0"
 
   build:darwin:
-    summary: Builds macOS Metal/Cocoa native binary (CGO_ENABLED=1)
+    summary: Builds macOS Metal/Cocoa binaries (CGO_ENABLED=1)
+    cmds:
+      - task: build:node:darwin
+      - task: build:studio:darwin
+
+  build:node:darwin:
+    summary: Builds macOS tray node binary (CGO_ENABLED=1)
     cmds:
       - mkdir -p "{{.BIN_DIR}}"
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.NODE_APP_NAME}}" ./cmd/embermesh-node
+    env:
+      GOOS: darwin
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "1"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      CGO_CFLAGS: "-mmacosx-version-min=12.0"
+      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
+
+  build:studio:darwin:
+    summary: Builds macOS EmberMesh Studio binary (CGO_ENABLED=1)
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}" ./cmd/embermesh-studio
     env:
       GOOS: darwin
       GOARCH: '{{.GOARCH}}'
@@ -42,38 +97,85 @@ tasks:
       CGO_LDFLAGS: "-mmacosx-version-min=12.0"
 
   build:linux:
-    summary: Builds Linux X11/Vulkan native binary (CGO_ENABLED=0)
+    summary: Builds Linux X11/Vulkan binaries (CGO_ENABLED=0)
+    cmds:
+      - task: build:node:linux
+      - task: build:studio:linux
+
+  build:node:linux:
+    summary: Builds Linux tray node binary (CGO_ENABLED=0)
     cmds:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
         platforms: [windows]
       - cmd: mkdir -p "{{.BIN_DIR}}"
         platforms: [linux, darwin]
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.NODE_APP_NAME}}" ./cmd/embermesh-node
+    env:
+      GOOS: linux
+      GOARCH: '{{.GOARCH}}'
+      CGO_ENABLED: "0"
+
+  build:studio:linux:
+    summary: Builds Linux EmberMesh Studio binary (CGO_ENABLED=0)
+    cmds:
+      - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
+        platforms: [windows]
+      - cmd: mkdir -p "{{.BIN_DIR}}"
+        platforms: [linux, darwin]
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}" ./cmd/embermesh-studio
     env:
       GOOS: linux
       GOARCH: '{{.GOARCH}}'
       CGO_ENABLED: "0"
 
   package:darwin:
-    summary: Packages macOS .app bundle with LSUIElement menu-bar accessory policy
-    deps:
-      - task: build:darwin
+    summary: Packages both macOS .app bundles (EmberMesh menu-bar node + EmberMesh Studio desktop app)
     cmds:
-      - rm -rf "{{.BIN_DIR}}/{{.APP_NAME}}.app"
-      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS"
-      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources"
-      - cp build/darwin/icons.icns "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources/"
-      - cp build/darwin/Info.plist "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Info.plist"
-      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS/{{.APP_NAME}}"
+      - task: package:darwin:node
+      - task: package:darwin:studio
+
+  package:darwin:node:
+    summary: Packages macOS EmberMesh.app bundle with LSUIElement menu-bar accessory policy
+    deps:
+      - task: build:node:darwin
+    cmds:
+      - rm -rf "{{.BIN_DIR}}/EmberMesh.app"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh.app/Contents/MacOS"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh.app/Contents/Resources"
+      - cp build/darwin/icons.icns "{{.BIN_DIR}}/EmberMesh.app/Contents/Resources/"
+      - cp build/darwin/Info.plist "{{.BIN_DIR}}/EmberMesh.app/Contents/Info.plist"
+      - cp "{{.BIN_DIR}}/{{.NODE_APP_NAME}}" "{{.BIN_DIR}}/EmberMesh.app/Contents/MacOS/{{.NODE_APP_NAME}}"
+
+  package:darwin:studio:
+    summary: Packages macOS EmberMesh Studio.app standard Dock desktop bundle (without LSUIElement)
+    deps:
+      - task: build:studio:darwin
+    cmds:
+      - rm -rf "{{.BIN_DIR}}/EmberMesh Studio.app"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh Studio.app/Contents/MacOS"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh Studio.app/Contents/Resources"
+      - cp build/darwin/icons.icns "{{.BIN_DIR}}/EmberMesh Studio.app/Contents/Resources/"
+      - cp build/darwin/Info-studio.plist "{{.BIN_DIR}}/EmberMesh Studio.app/Contents/Info.plist"
+      - cp "{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}" "{{.BIN_DIR}}/EmberMesh Studio.app/Contents/MacOS/{{.STUDIO_APP_NAME}}"
 
   run:
-    summary: Builds and runs EmberMesh natively
+    summary: Builds and runs EmberMesh Node natively
     deps:
-      - task: build
+      - task: build:node
     cmds:
-      - cmd: '{{.BIN_DIR}}\{{.APP_NAME}}.exe'
+      - cmd: '{{.BIN_DIR}}\{{.NODE_APP_NAME}}.exe'
         platforms: [windows]
-      - cmd: './{{.BIN_DIR}}/{{.APP_NAME}}'
+      - cmd: './{{.BIN_DIR}}/{{.NODE_APP_NAME}}'
+        platforms: [linux, darwin]
+
+  run:studio:
+    summary: Builds and runs EmberMesh Studio natively
+    deps:
+      - task: build:studio
+    cmds:
+      - cmd: '{{.BIN_DIR}}\{{.STUDIO_APP_NAME}}.exe'
+        platforms: [windows]
+      - cmd: './{{.BIN_DIR}}/{{.STUDIO_APP_NAME}}'
         platforms: [linux, darwin]
 
   test:
@@ -98,7 +200,7 @@ tasks:
   lint:go:cross-vet:
     summary: Runs cross-OS go vet (CGO_ENABLED=0) covering Windows, Linux, and macOS pure-Go packages
     vars:
-      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./build/windows/patchres"
+      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets ./build/windows/patchres"
     cmds:
       - CGO_ENABLED=0 GOOS=windows go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
       - CGO_ENABLED=0 GOOS=linux go vet -tags "{{.TS_PRUNE_TAGS}}" ./...

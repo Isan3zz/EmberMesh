@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"log"
 	"os"
@@ -18,15 +17,13 @@ import (
 	"embermesh/internal/cpa"
 	"embermesh/internal/mesh"
 	"embermesh/internal/ui"
+	"embermesh/internal/ui/assets"
 )
 
 // AppKit and Win32 window loops require locking the main OS thread.
 func init() {
 	runtime.LockOSThread()
 }
-
-//go:embed build/trayicon.png
-var trayIcon []byte
 
 func main() {
 	if err := run(); err != nil {
@@ -37,8 +34,8 @@ func main() {
 func run() error {
 	var activeCtrl atomic.Pointer[ui.Controller]
 
-	// Claim per-user single-instance lock BEFORE touching cpa-config.yaml or tsnet state
-	// so duplicate launches wake the running panel and exit immediately in <50ms.
+	// Retain legacy lock ID "io.embermesh.app" so upgrading from v0.1 embermesh.exe
+	// wakes any already-running minimalist tray instance instead of colliding on :17890 / tsnet.
 	claim, primary, err := singleinstance.SingleInstanceWithOptions(
 		"io.embermesh.app",
 		os.Args[1:],
@@ -58,19 +55,19 @@ func run() error {
 
 	dataDir, err := config.AppDataDir()
 	if err != nil {
-		return fmt.Errorf("embermesh: resolve data dir: %w", err)
+		return fmt.Errorf("embermesh-node: resolve data dir: %w", err)
 	}
 	cfgPath := filepath.Join(dataDir, "config.json")
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		log.Printf("embermesh: load config fallback to default: %v", err)
+		log.Printf("embermesh-node: load config fallback to default: %v", err)
 		cfg = config.Default()
 	}
 
 	hooks := &app.RuntimeHooks{
 		InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
 			if err := mesh.InitMeshProxyIsolation(cfg.EnterpriseMeshProxyURL); err != nil {
-				log.Printf("embermesh: init mesh proxy isolation: %v", err)
+				log.Printf("embermesh-node: init mesh proxy isolation: %v", err)
 			}
 			node, err := mesh.NewNode(dataDir, "", cfg.TailscaleAuthKey, cfg.TailscaleControlURL)
 			if err != nil {
@@ -84,10 +81,10 @@ func run() error {
 		},
 	}
 
-	appService := app.NewAppService(cfg, dataDir, nil, nil, trayIcon, hooks)
+	appService := app.NewAppService(cfg, dataDir, nil, nil, assets.TrayIconPNG, hooks)
 	startSilent := slices.Contains(os.Args[1:], "--silent") || slices.Contains(os.Args[1:], "--minimized")
 
-	ctrl := ui.NewController(appService, trayIcon, startSilent)
+	ctrl := ui.NewController(appService, assets.TrayIconPNG, startSilent)
 	ctrl.BindHooks(hooks)
 	activeCtrl.Store(ctrl)
 

@@ -6,7 +6,7 @@
         <key>CFBundleName</key>
             <string>EmberMesh</string>
         <key>CFBundleExecutable</key>
-            <string>embermesh</string>
+            <string>embermesh-node</string>
         <key>CFBundleIdentifier</key>
             <string>io.embermesh.app</string>
         <key>CFBundleVersion</key>
