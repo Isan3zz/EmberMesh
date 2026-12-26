@@ -14,6 +14,8 @@ EmberMesh incorporates and builds upon several open-source software components. 
 | **uTLS** | https://github.com/refraction-networking/utls | BSD-3-Clause |
 | **Go Extended Packages (`golang.org/x/*`)** | https://github.com/golang/crypto / https://github.com/golang/sys | BSD-3-Clause |
 | **Chroma (`chroma/v2`)** | https://github.com/alecthomas/chroma | MIT |
+| **go-pty (`github.com/aymanbagabas/go-pty`)** | https://github.com/aymanbagabas/go-pty | MIT |
+| **Charm VT (`charm.land/cvt`)** | https://charm.land/cvt | MIT |
 | **Inter Font** | https://github.com/rsms/inter | SIL OFL-1.1 |
 
 *(For the complete dependency tree, see [`go.mod`](./go.mod).)*

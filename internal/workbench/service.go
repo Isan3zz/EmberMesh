@@ -11,46 +11,76 @@ import (
 
 	"embermesh/internal/gateway"
 	"embermesh/internal/quota"
+	emui "embermesh/internal/ui"
 	"embermesh/internal/workbench/bridge"
 	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/highlight"
 	"embermesh/internal/workbench/procutil"
 	"embermesh/internal/workbench/store"
 	wbui "embermesh/internal/workbench/ui"
+	"embermesh/internal/workbench/worktree"
 )
 
 // StudioService orchestrates the pure-Go EmberMesh Studio runtime:
-// Bridge (Attach-or-Embed) + Local Store + Harness Drivers + Turn Attribution Aggregator + UI Hooks.
+// Bridge (Attach-or-Embed) + Local Store + Harness Drivers + Turn Attribution Aggregator +
+// Git Worktree/Diff/Watcher + Pure-Go GPU Terminal + UI Hooks.
 type StudioService struct {
 	br      bridge.Bridge
 	st      *store.Store
+	dataDir string
 	drivers map[harness.HarnessKind]harness.Driver
 	attr    *harness.TurnAttributionAggregator
+	diff    *wbui.DiffPanelState
+	term    *wbui.TerminalPanelState
 	ctx     context.Context
 	cancel  context.CancelFunc
 
 	mu          sync.Mutex
 	ctrl        *wbui.StudioController
 	sessions    map[string]harness.SessionHandle // threadID -> live handle
+	watcher     *worktree.DirWatcher
+	watchDir    string
 	unsubBridge func()
 }
 
-// NewStudioService wires the bridge, local store, built-in harness drivers, and attribution aggregator.
+// NewStudioService wires the bridge, local store, built-in harness drivers, worktree/diff/terminal engines,
+// and attribution aggregator.
 func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 	procutil.EnsureSelfFallbackJob()
 	ctx, cancel := context.WithCancel(context.Background())
 
+	dataDir := ""
+	if st != nil {
+		dataDir = st.RootDir()
+	}
+
 	svc := &StudioService{
-		br:     br,
-		st:     st,
-		ctx:    ctx,
-		cancel: cancel,
+		br:      br,
+		st:      st,
+		dataDir: dataDir,
+		ctx:     ctx,
+		cancel:  cancel,
 		drivers: map[harness.HarnessKind]harness.Driver{
 			harness.KindClaudeCode: harness.NewClaudeDriver(),
 			harness.KindCodex:      harness.NewCodexDriver(),
 		},
+		diff:     wbui.NewDiffPanelState(),
 		sessions: make(map[string]harness.SessionHandle),
 	}
+
+	svc.term = wbui.NewTerminalPanelState(
+		func() string {
+			if svc.br != nil {
+				return svc.br.GatewayBaseURL()
+			}
+			return "http://127.0.0.1:17890"
+		},
+		func() {
+			svc.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {})
+			})
+		},
+	)
 
 	svc.attr = harness.NewTurnAttributionAggregator(func(sessionID string, attr harness.TurnAttribution) {
 		svc.pushLiveAttribution(sessionID, attr)
@@ -65,6 +95,11 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 				svc.attr.OnFailover(ev)
 			},
 		})
+	}
+
+	// Drain any previously locked worktree directories queued in pending_cleanup.
+	if st != nil {
+		go worktree.DrainPendingCleanup(ctx, st)
 	}
 	return svc
 }
@@ -89,19 +124,44 @@ func (s *StudioService) AttachController(ctrl *wbui.StudioController) {
 // Hooks returns the StudioHooks table wired into wbui.NewStudioController.
 func (s *StudioService) Hooks() wbui.StudioHooks {
 	return wbui.StudioHooks{
-		HighlightCode:      highlight.MarkdownHighlighter(),
-		MaterializeAndSend: s.materializeAndSend,
-		SendPrompt:         s.sendPrompt,
-		SwitchModel:        s.switchModel,
-		RespondPermission:  s.respondPermission,
-		InterruptThread:    s.interruptThread,
-		DeleteThreadWorkspace: func(th store.ThreadMeta) error {
-			return s.closeThreadSession(th.ID)
+		ListBranches: func(projectPath string) []string {
+			return worktree.ListBranches(s.ctx, projectPath)
+		},
+		CreateOrImportProject: worktree.CreateOrImportProject,
+		HighlightCode:         highlight.MarkdownHighlighter(),
+		MaterializeAndSend:    s.materializeAndSend,
+		SendPrompt:            s.sendPrompt,
+		SwitchModel:           s.switchModel,
+		RespondPermission:     s.respondPermission,
+		InterruptThread:       s.interruptThread,
+		DeleteThreadWorkspace: s.deleteThreadWorkspace,
+		OpenInIDE: func(workDir string) error {
+			return worktree.OpenInEditor("", workDir, "", 0)
+		},
+		OnThreadSelected: s.onThreadSelected,
+		RenderDiffPane: func(pal emui.EmberPalette, th *store.ThreadMeta) {
+			s.diff.Render(pal, th, func() {
+				s.withCtrl(func(c *wbui.StudioController) {
+					c.PostLatestStream(func() {})
+				})
+			})
+		},
+		RenderTerminalPane: func(pal emui.EmberPalette, th *store.ThreadMeta) {
+			s.term.Render(pal, th, func() {
+				s.withCtrl(func(c *wbui.StudioController) {
+					c.State().TerminalOpen = false
+				})
+			})
 		},
 	}
 }
 
-// Close shuts down all running agent subprocess trees and unsubscribes from bridge events.
+// DiffPanel returns the DiffPanelState for attaching Phase 4 hunk-revert and git callbacks.
+func (s *StudioService) DiffPanel() *wbui.DiffPanelState {
+	return s.diff
+}
+
+// Close shuts down all running agent subprocess trees, watchers, PTYs, and unsubscribes from bridge events.
 func (s *StudioService) Close() {
 	if s.cancel != nil {
 		s.cancel()
@@ -109,6 +169,9 @@ func (s *StudioService) Close() {
 	s.mu.Lock()
 	unsub := s.unsubBridge
 	s.unsubBridge = nil
+	watcher := s.watcher
+	s.watcher = nil
+	s.watchDir = ""
 	handles := make([]harness.SessionHandle, 0, len(s.sessions))
 	for k, h := range s.sessions {
 		handles = append(handles, h)
@@ -119,9 +182,84 @@ func (s *StudioService) Close() {
 	if unsub != nil {
 		unsub()
 	}
+	if watcher != nil {
+		_ = watcher.Close()
+	}
+	if s.term != nil {
+		s.term.CloseAll()
+	}
 	for _, h := range handles {
 		_ = h.Close()
 	}
+}
+
+func (s *StudioService) onThreadSelected(th *store.ThreadMeta) {
+	s.diff.SetThread(th, func() {
+		s.withCtrl(func(c *wbui.StudioController) {
+			c.PostLatestStream(func() {})
+		})
+	})
+
+	nextDir := ""
+	if th != nil {
+		nextDir = th.WorkDir
+	}
+	s.mu.Lock()
+	if s.watchDir == nextDir {
+		s.mu.Unlock()
+		return
+	}
+	old := s.watcher
+	s.watcher = nil
+	s.watchDir = nextDir
+	s.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+	if nextDir == "" {
+		return
+	}
+	w, err := worktree.StartDirWatcher(nextDir, 250*time.Millisecond, func() {
+		s.diff.RefreshAsync(func() {
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {})
+			})
+		})
+	})
+	if err == nil {
+		s.mu.Lock()
+		if s.watchDir == nextDir {
+			s.watcher = w
+		} else {
+			_ = w.Close()
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
+	_ = s.closeThreadSession(th.ID)
+	if s.term != nil {
+		s.term.CloseThread(th.ID)
+	}
+	if th.WorkspaceMode != store.WorkspaceModeWorktree || th.WorkDir == "" || s.st == nil {
+		return nil
+	}
+	proj, ok := s.st.GetProject(th.ProjectID)
+	if !ok || proj.Path == "" || th.WorkDir == proj.Path {
+		return nil
+	}
+	if err := worktree.RemoveWorktree(s.ctx, proj.Path, th.WorkDir, true); err != nil {
+		// Windows handle lock resilience: queue into pending_cleanup instead of blocking deletion.
+		_ = s.st.AddPendingCleanup(store.PendingCleanupEntry{
+			RepoRoot:     proj.Path,
+			WorktreeDir:  th.WorkDir,
+			WorkBranch:   th.WorkBranch,
+			LastErrorMsg: err.Error(),
+		})
+	}
+	return nil
 }
 
 func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string) (*store.ThreadMeta, error) {
@@ -137,18 +275,23 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	if r := []rune(title); len(r) > 28 {
 		title = string(r[:28]) + "…"
 	}
-	workBranch := draft.BaseBranch
-	if draft.WorkspaceMode == store.WorkspaceModeWorktree {
-		workBranch = "ember/" + store.NewID("wt")[3:7]
+	threadID := store.NewID("thr")
+	prefs := s.st.Preferences()
+	workDir, workBranch, err := worktree.MaterializeWorkspace(
+		s.ctx, proj, threadID, title, draft.BaseBranch, draft.WorkspaceMode, prefs.DefaultWorktreeRoot, s.dataDir,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	th, err := s.st.UpsertThread(store.ThreadMeta{
+		ID:             threadID,
 		ProjectID:      draft.ProjectID,
 		AgentKind:      agentKind,
 		Title:          title,
 		BaseBranch:     draft.BaseBranch,
 		WorkBranch:     workBranch,
-		WorkDir:        proj.Path,
+		WorkDir:        workDir,
 		WorkspaceMode:  draft.WorkspaceMode,
 		Model:          draft.Model,
 		PermissionMode: draft.PermissionMode,
@@ -159,6 +302,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		return nil, err
 	}
 
+	s.onThreadSelected(&th)
 	if err := s.sendPrompt(th, text); err != nil {
 		return &th, err
 	}

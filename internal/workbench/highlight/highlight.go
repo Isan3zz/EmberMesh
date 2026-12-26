@@ -79,6 +79,48 @@ func MarkdownHighlighter() func(language, line string, dst []markdown.CodeRun) [
 	}
 }
 
+// CodeDiffHighlighter returns a chroma/v2 highlighter callback matching Viva's
+// components.CodeDiffSnapshot.Highlight signature (`func(language, line string, dst []components.CodeEditorRun)`).
+func CodeDiffHighlighter(pal emui.EmberPalette) func(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
+	return func(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
+		if line == "" {
+			return dst
+		}
+		lexer := lookupLexer(language)
+		if lexer == nil {
+			return dst
+		}
+		it, err := lexer.Tokenise(nil, line)
+		if err != nil {
+			return dst
+		}
+		offset := 0
+		for tok := it(); tok != chroma.EOF; tok = it() {
+			n := len(tok.Value)
+			if n == 0 {
+				continue
+			}
+			end := offset + n
+			if end > len(line) {
+				end = len(line)
+			}
+			if col, italic, ok := mapEditorTokenStyle(pal, tok.Type); ok && end > offset {
+				dst = append(dst, components.CodeEditorRun{
+					Start:  offset,
+					End:    end,
+					Color:  col,
+					Italic: italic,
+				})
+			}
+			offset = end
+			if offset >= len(line) {
+				break
+			}
+		}
+		return dst
+	}
+}
+
 // CodeEditorHighlighter returns a chroma/v2 highlighter callback compatible with
 // Viva's components.CodeDiff / CodeEditor line highlighters, adapting to dark & light palettes.
 func CodeEditorHighlighter(pal emui.EmberPalette, fileOrLang string) func(line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
