@@ -477,3 +477,148 @@ func TestAntigravitySubPoolRouting(t *testing.T) {
 		t.Fatalf("expected fallback to self when gemini sub-pool is exhausted, got %+v", gemCands)
 	}
 }
+
+func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeManual
+	cfg.TargetNodeID = "self"
+	// Antigravity (gemini) -> self, Codex -> peer-codex, Claude -> peer-claude
+	cfg.SetProviderRoute("gemini", config.RoutingModeManual, "self")
+	cfg.SetProviderRoute("codex", config.RoutingModeManual, "peer-codex")
+	cfg.SetProviderRoute("claude", config.RoutingModeManual, "peer-claude")
+
+	selfStatus := quota.NodeStatus{
+		NodeID:   "self",
+		Hostname: "em-local",
+		Providers: []quota.ProviderStatus{
+			{
+				Provider:           "gemini",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolGemini},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 90, ResetAtUnix: now.Add(2 * time.Hour).Unix()}},
+			},
+		},
+	}
+
+	var hitLocal, hitCodexPeer, hitClaudePeer int
+	localCPA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitLocal++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"served":"self-antigravity"}`))
+	}))
+	defer localCPA.Close()
+
+	codexPeerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCodexPeer++
+		w.Header().Set(mesh.HeaderServedProvider, "codex")
+		w.Header().Set(mesh.HeaderPrimaryRemaining, "85")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"served":"peer-codex"}`))
+	}))
+	defer codexPeerSrv.Close()
+
+	claudePeerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitClaudePeer++
+		w.Header().Set(mesh.HeaderServedProvider, "claude")
+		w.Header().Set(mesh.HeaderPrimaryRemaining, "72")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"served":"peer-claude"}`))
+	}))
+	defer claudePeerSrv.Close()
+
+	peers := []quota.PeerNode{
+		{
+			NodeID:         "peer-codex",
+			Hostname:       "Codex-Box",
+			TailscaleIP:    "100.64.0.2",
+			Online:         true,
+			ConnectionMode: "p2p",
+			LatencyMs:      10,
+			Status: &quota.NodeStatus{
+				NodeID:   "peer-codex",
+				Hostname: "Codex-Box",
+				Providers: []quota.ProviderStatus{{
+					Provider:           "codex",
+					AvailableForCaller: true,
+					SupportedProtocols: []string{quota.ProtocolResponses, quota.ProtocolOpenAIChat},
+					Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 85, ResetAtUnix: now.Add(90 * time.Minute).Unix()}},
+				}},
+			},
+		},
+		{
+			NodeID:         "peer-claude",
+			Hostname:       "Claude-Box",
+			TailscaleIP:    "100.64.0.3",
+			Online:         true,
+			IsPartner:      true,
+			ConnectionMode: "p2p",
+			LatencyMs:      18,
+			Status: &quota.NodeStatus{
+				NodeID:   "peer-claude",
+				Hostname: "Claude-Box",
+				Providers: []quota.ProviderStatus{{
+					Provider:           "claude",
+					AvailableForCaller: true,
+					SupportedProtocols: []string{quota.ProtocolClaudeMessages},
+					Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 72, ResetAtUnix: now.Add(40 * time.Minute).Unix()}},
+				}},
+			},
+		},
+	}
+
+	gw := NewLocalServer(LocalGatewayDeps{
+		GetConfig:      cfg.Clone,
+		GetSelfStatus:  func() quota.NodeStatus { return selfStatus },
+		GetPeers:       func() []quota.PeerNode { return peers },
+		CPABaseURL:     func() string { return localCPA.URL },
+		CPAInternalKey: func() string { return "internal-cpa" },
+		PeerBaseURL: func(c RouteCandidate) string {
+			if c.NodeID == "peer-codex" {
+				return codexPeerSrv.URL
+			}
+			return claudePeerSrv.URL
+		},
+	})
+
+	// 1. Gemini/Antigravity request -> routed to self
+	recGem := httptest.NewRecorder()
+	reqGem := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+	gw.ServeHTTP(recGem, reqGem)
+	if recGem.Code != http.StatusOK || recGem.Header().Get("X-EmberMesh-Node") != "em-local" || hitLocal != 1 {
+		t.Fatalf("expected gemini routed to self, got code=%d node=%q hitLocal=%d", recGem.Code, recGem.Header().Get("X-EmberMesh-Node"), hitLocal)
+	}
+
+	// 2. Codex request -> routed to peer-codex
+	recCodex := httptest.NewRecorder()
+	reqCodex := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+	gw.ServeHTTP(recCodex, reqCodex)
+	if recCodex.Code != http.StatusOK || recCodex.Header().Get("X-EmberMesh-Node") != "Codex-Box" || hitCodexPeer != 1 {
+		t.Fatalf("expected codex routed to Codex-Box, got code=%d node=%q hitCodex=%d", recCodex.Code, recCodex.Header().Get("X-EmberMesh-Node"), hitCodexPeer)
+	}
+
+	// 3. Claude Code request -> routed to peer-claude
+	recClaude := httptest.NewRecorder()
+	reqClaude := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
+	gw.ServeHTTP(recClaude, reqClaude)
+	if recClaude.Code != http.StatusOK || recClaude.Header().Get("X-EmberMesh-Node") != "Claude-Box" || hitClaudePeer != 1 {
+		t.Fatalf("expected claude routed to Claude-Box, got code=%d node=%q hitClaude=%d", recClaude.Code, recClaude.Header().Get("X-EmberMesh-Node"), hitClaudePeer)
+	}
+
+	// 4. Verify independent mixed routing modes (e.g. claude switched to smart_burn while codex stays manual)
+	cfg.SetProviderRoute("claude", config.RoutingModeSmartBurn, "")
+	claudeCands := SelectCandidates(cfg, selfStatus, peers, RequestMeta{
+		Protocol:          quota.ProtocolClaudeMessages,
+		PreferredProvider: "claude",
+	}, now)
+	if len(claudeCands) == 0 || claudeCands[0].NodeID != "peer-claude" {
+		t.Fatalf("expected smart_burn for claude to pick active expiring peer-claude, got %+v", claudeCands)
+	}
+	codexCands := SelectCandidates(cfg, selfStatus, peers, RequestMeta{
+		Protocol:          quota.ProtocolResponses,
+		PreferredProvider: "codex",
+	}, now)
+	if len(codexCands) != 1 || codexCands[0].NodeID != "peer-codex" {
+		t.Fatalf("expected codex to remain manual on peer-codex, got %+v", codexCands)
+	}
+}

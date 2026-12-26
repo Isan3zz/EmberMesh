@@ -347,3 +347,92 @@ func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
 		t.Fatalf("expected dark charcoal flame on light taskbar, got %+v", lightPx)
 	}
 }
+
+func TestAppServicePerProviderRoutingComplianceAndUnify(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	var lastTooltip string
+	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
+		UpdateTray: func(_, tooltip string, _ []byte) {
+			lastTooltip = tooltip
+		},
+	})
+	defer func() { _ = svc.Shutdown() }()
+
+	// Unapproved external peer for a single provider must demand compliance confirmation first (PRD U-03).
+	if err := svc.SetProviderRoutingPolicy("codex", "manual", "node-codex-b", false); err == nil || err.Error() != ErrComplianceConfirmRequired {
+		t.Fatalf("expected %s, got %v", ErrComplianceConfirmRequired, err)
+	}
+	if _, _, has := svc.GetConfig().EffectiveRoutingForProvider("codex"); has {
+		t.Fatal("unconfirmed per-provider switch must not mutate config")
+	}
+
+	// Confirm codex -> node-codex-b, claude -> failover node-claude-c, antigravity -> self.
+	if err := svc.SetProviderRoutingPolicy("codex", "manual", "node-codex-b", true); err != nil {
+		t.Fatalf("SetProviderRoutingPolicy codex failed: %v", err)
+	}
+	if err := svc.SetProviderRoutingPolicy("claude", "failover", "node-claude-c", true); err != nil {
+		t.Fatalf("SetProviderRoutingPolicy claude failed: %v", err)
+	}
+	if err := svc.SetProviderRoutingPolicy("antigravity", "manual", "self", false); err != nil {
+		t.Fatalf("SetProviderRoutingPolicy antigravity failed: %v", err)
+	}
+
+	loaded, err := config.Load(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.IsExternalNodeApproved("node-codex-b") || !loaded.IsExternalNodeApproved("node-claude-c") {
+		t.Fatalf("expected both external nodes approved, got %+v", loaded.ApprovedExternalNodeIDs)
+	}
+	if loaded.TargetNodeID != "" {
+		t.Fatalf("expected global TargetNodeID untouched, got %q", loaded.TargetNodeID)
+	}
+	if m, tgt, ok := loaded.EffectiveRoutingForProvider("codex"); !ok || m != config.RoutingModeManual || tgt != "node-codex-b" {
+		t.Fatalf("unexpected codex route: %q %q %v", m, tgt, ok)
+	}
+	if m, tgt, ok := loaded.EffectiveRoutingForProvider("claude"); !ok || m != config.RoutingModeFailover || tgt != "node-claude-c" {
+		t.Fatalf("unexpected claude route: %q %q %v", m, tgt, ok)
+	}
+	if m, tgt, ok := loaded.EffectiveRoutingForProvider("gemini"); !ok || m != config.RoutingModeManual || tgt != "self" {
+		t.Fatalf("unexpected gemini(antigravity) route: %q %q %v", m, tgt, ok)
+	}
+
+	snap, err := svc.GetMeshSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.ProviderRoutes) != 3 {
+		t.Fatalf("expected 3 provider routes in snapshot, got %+v", snap.ProviderRoutes)
+	}
+	if !bytes.Contains([]byte(lastTooltip), []byte("分流")) || !bytes.Contains([]byte(lastTooltip), []byte("Antigravity:本机")) {
+		t.Fatalf("expected tray tooltip to show split summary, got %q", lastTooltip)
+	}
+
+	// Verify GetConfig() returns an isolated deep copy.
+	cfgCopy := svc.GetConfig()
+	cfgCopy.SetProviderRoute("codex", config.RoutingModeSmartBurn, "tampered")
+	if _, tgt, _ := svc.GetConfig().EffectiveRoutingForProvider("codex"); tgt != "node-codex-b" {
+		t.Fatalf("GetConfig() shared ProviderRoutes map with service state: got %q", tgt)
+	}
+
+	// Clear single provider override keeps others intact.
+	if err := svc.ClearProviderRoutingPolicy("claude"); err != nil {
+		t.Fatalf("ClearProviderRoutingPolicy failed: %v", err)
+	}
+	if _, _, has := svc.GetConfig().EffectiveRoutingForProvider("claude"); has {
+		t.Fatal("expected claude override cleared")
+	}
+	if _, _, has := svc.GetConfig().EffectiveRoutingForProvider("codex"); !has {
+		t.Fatal("expected codex override preserved")
+	}
+
+	// SetUnifiedRoutingPolicy atomically unifies and clears all overrides.
+	if err := svc.SetUnifiedRoutingPolicy("smart_burn", "self", true); err != nil {
+		t.Fatalf("SetUnifiedRoutingPolicy failed: %v", err)
+	}
+	afterUnify := svc.GetConfig()
+	if afterUnify.RoutingMode != config.RoutingModeSmartBurn || len(afterUnify.ProviderRoutes) != 0 {
+		t.Fatalf("expected unified smart_burn with cleared provider routes, got %+v", afterUnify)
+	}
+}

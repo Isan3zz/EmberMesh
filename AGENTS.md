@@ -30,6 +30,7 @@
 ## 项目硬性约束
 
 - **技术栈**：纯 Go 单 `go.mod`，UI 使用 `github.com/vivaui/viva`；不引入 WebView / Electron / Node.js 运行时依赖。
+- **双形态共享内核（极简托盘 ↔ Studio 工作台）**：本仓库采用“一核双形态”架构——极简托盘模式（`embermesh` / `embermesh-node`）与多 Agent 工作台（`embermesh-studio`，见 `docs/PRD_WORKBENCH.md`、`docs/TECH_SPEC_WORKBENCH.md`）并非完全独立，两者共享 `internal/config`、`internal/gateway`、`internal/app`、`internal/quota`、`internal/mesh`、`internal/cpa` 及 `internal/ui` 共享组件。开发或修改任一形态的底层配置、路由优先级、鉴权、控制面或共享 UI 组件时，必须评估是否需要同时支持或兼容另一形态（如配置向后兼容、路由覆盖优先级、Attach 附着共存），避免改一端影响另一端。
 - **CGO**：Windows / Linux 保持 `CGO_ENABLED=0` 可构建；不引入需要 CGO 的依赖。
 - **Tailscale 裁剪标签**（构建与测试必须携带）：
   ```bash

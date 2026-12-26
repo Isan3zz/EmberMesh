@@ -34,9 +34,11 @@ func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []qu
 		selfID = "self"
 	}
 
+	routingMode, targetNodeID, _ := cfg.EffectiveRoutingForProvider(meta.PreferredProvider)
+
 	// 1. Manual mode: strictly route to configured target node without silent switch.
-	if cfg.RoutingMode == config.RoutingModeManual {
-		target := strings.TrimSpace(cfg.TargetNodeID)
+	if routingMode == config.RoutingModeManual {
+		target := strings.TrimSpace(targetNodeID)
 		if target == "" || target == "self" || target == selfID || target == selfStatus.Hostname {
 			return []RouteCandidate{{
 				NodeID:         selfID,
@@ -96,11 +98,11 @@ func SelectCandidates(cfg config.Config, selfStatus quota.NodeStatus, peers []qu
 		}}
 	}
 
-	switch cfg.RoutingMode {
+	switch routingMode {
 	case config.RoutingModeSmartBurn:
 		return sortSmartBurn(candidates, now)
 	default: // RoutingModeFailover
-		return sortFailover(candidates, cfg.TargetNodeID, selfID)
+		return sortFailover(candidates, targetNodeID, selfID)
 	}
 }
 

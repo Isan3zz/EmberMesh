@@ -12,9 +12,16 @@ import (
 func (c *Controller) renderMiniHUD(pal EmberPalette) {
 	snap := c.state.Snapshot
 	attr := resolveRouteAttribution(snap, pal)
+	effCfg := effectiveRoutingConfig(snap, c.state.Config)
+	meshProviders := collectMeshProviders(snap, effCfg)
+	hasSplit := len(effCfg.ProviderRoutes) > 0 && len(meshProviders) > 0
 
 	title := "本机 · 未配置凭证"
-	if attr.IsSelf {
+	dotCol := attr.DotColor
+	if !attr.InFlight && hasSplit {
+		title = formatMiniSplitTitle(meshProviders, snap, effCfg, pal)
+		dotCol = pal.SkyDot
+	} else if attr.IsSelf {
 		if attr.HasCreds {
 			title = "本机自有额度"
 		}
@@ -49,7 +56,7 @@ func (c *Controller) renderMiniHUD(pal EmberPalette) {
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 				ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
 					ui.Icon(pal.BrandIcon).Size(15, 15).Shrink(0)
-					StatusDot(6, attr.DotColor)
+					StatusDot(6, dotCol)
 					ui.Text(title).Grow(1).FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary).Ellipsis()
 				})
 

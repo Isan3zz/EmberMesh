@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 
 	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
 	"embermesh/internal/quota"
 )
 
@@ -312,4 +314,284 @@ func resolveRouteAttribution(snap *emapp.MeshSnapshot, pal EmberPalette) routeAt
 		RemainingPct:   remPct,
 		HasRemaining:   hasRem,
 	}
+}
+
+func providerTabLabel(provider string) string {
+	switch config.NormalizeProviderKey(provider) {
+	case "":
+		return "全部"
+	case "claude":
+		return "Claude"
+	case "codex":
+		return "Codex"
+	case "gemini":
+		return "Antigravity"
+	case "copilot":
+		return "Copilot"
+	default:
+		return provider
+	}
+}
+
+func providerCompactLabel(provider string) string {
+	switch config.NormalizeProviderKey(provider) {
+	case "gemini":
+		return "AGY"
+	default:
+		return providerTabLabel(provider)
+	}
+}
+
+// effectiveRoutingConfig overlays live snapshot routing state onto cfg so both production
+// snapshots and synthetic headless test snapshots render consistently.
+func effectiveRoutingConfig(snap *emapp.MeshSnapshot, cfg config.Config) config.Config {
+	eff := cfg.Clone()
+	if snap == nil {
+		return eff
+	}
+	if snap.RoutingMode != "" {
+		eff.RoutingMode = config.RoutingMode(snap.RoutingMode)
+	}
+	if snap.TargetNodeID != "" {
+		eff.TargetNodeID = snap.TargetNodeID
+	}
+	if len(snap.ProviderRoutes) > 0 {
+		eff.ProviderRoutes = make(map[string]config.ProviderRoutePolicy, len(snap.ProviderRoutes))
+		for k, v := range snap.ProviderRoutes {
+			eff.ProviderRoutes[k] = v
+		}
+	}
+	return eff
+}
+
+func collectMeshProviders(snap *emapp.MeshSnapshot, effCfg config.Config) []string {
+	present := make(map[string]struct{}, 4)
+	addNode := func(node quota.PeerNode) {
+		if node.Status == nil {
+			return
+		}
+		for _, p := range node.Status.Providers {
+			if k := config.NormalizeProviderKey(p.Provider); k != "" {
+				present[k] = struct{}{}
+			}
+		}
+	}
+	if snap != nil {
+		addNode(snap.Self)
+		for _, peer := range snap.Peers {
+			addNode(peer)
+		}
+	}
+	for k := range effCfg.ProviderRoutes {
+		if nk := config.NormalizeProviderKey(k); nk != "" {
+			present[nk] = struct{}{}
+		}
+	}
+	if len(present) == 0 {
+		return nil
+	}
+
+	canonicalOrder := []string{"claude", "codex", "gemini", "copilot"}
+	out := make([]string, 0, len(present))
+	seen := make(map[string]struct{}, len(present))
+	for _, k := range canonicalOrder {
+		if _, ok := present[k]; ok {
+			out = append(out, k)
+			seen[k] = struct{}{}
+		}
+	}
+	var extras []string
+	for k := range present {
+		if _, ok := seen[k]; !ok {
+			extras = append(extras, k)
+		}
+	}
+	slices.Sort(extras)
+	return append(out, extras...)
+}
+
+func nodeMatchesTarget(target string, node quota.PeerNode) bool {
+	t := strings.TrimSpace(target)
+	if node.IsSelf {
+		return t == "" || t == "self" || (node.NodeID != "" && t == node.NodeID) || (node.Hostname != "" && t == node.Hostname)
+	}
+	if t == "" || t == "self" {
+		return false
+	}
+	return (node.NodeID != "" && t == node.NodeID) || (node.Hostname != "" && t == node.Hostname)
+}
+
+func dotColorForNode(node quota.PeerNode, pal EmberPalette) gfx.Color {
+	if node.IsSelf {
+		return pal.EmeraldBar
+	}
+	if node.IsPartner {
+		return pal.VioletDot
+	}
+	return pal.SkyDot
+}
+
+func primaryProtocolForProvider(canonicalProv string) string {
+	switch canonicalProv {
+	case "codex":
+		return quota.ProtocolResponses
+	case "claude":
+		return quota.ProtocolClaudeMessages
+	case "gemini":
+		return quota.ProtocolGemini
+	default:
+		return quota.ProtocolOpenAIChat
+	}
+}
+
+func providerMatchesScope(p quota.ProviderStatus, canonicalProv string, allowCrossProtocol bool) bool {
+	if config.NormalizeProviderKey(p.Provider) == canonicalProv {
+		return true
+	}
+	if !allowCrossProtocol {
+		return false
+	}
+	wantProto := primaryProtocolForProvider(canonicalProv)
+	if len(p.Pools) > 0 {
+		for _, pool := range p.Pools {
+			if slices.Contains(pool.SupportedProtocols, wantProto) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.Contains(p.SupportedProtocols, wantProto)
+}
+
+func nodeHasProvider(node quota.PeerNode, canonicalProv string, allowCrossProtocol bool) bool {
+	if node.Status == nil {
+		return false
+	}
+	for _, p := range node.Status.Providers {
+		if providerMatchesScope(p, canonicalProv, allowCrossProtocol) {
+			return true
+		}
+	}
+	return false
+}
+
+func providerAvailableOnNode(node quota.PeerNode, canonicalProv string, allowCrossProtocol bool) bool {
+	if node.Status == nil {
+		return false
+	}
+	for _, p := range node.Status.Providers {
+		if !providerMatchesScope(p, canonicalProv, allowCrossProtocol) {
+			continue
+		}
+		if node.IsSelf {
+			return true
+		}
+		if config.NormalizeProviderKey(p.Provider) == canonicalProv {
+			if p.AvailableForCaller {
+				return true
+			}
+			continue
+		}
+		// Cross-protocol match: check matching sub-pool availability when present.
+		wantProto := primaryProtocolForProvider(canonicalProv)
+		if len(p.Pools) > 0 {
+			for _, pool := range p.Pools {
+				if slices.Contains(pool.SupportedProtocols, wantProto) && pool.AvailableForCaller {
+					return true
+				}
+			}
+		} else if p.AvailableForCaller {
+			return true
+		}
+	}
+	return false
+}
+
+func routingModeLabel(mode config.RoutingMode) string {
+	switch mode {
+	case config.RoutingModeFailover:
+		return "自动转移"
+	case config.RoutingModeSmartBurn:
+		return "临期优先"
+	default:
+		return "手动指定"
+	}
+}
+
+func targetModeForExplicitPick(current config.RoutingMode) config.RoutingMode {
+	if current == config.RoutingModeFailover {
+		return config.RoutingModeFailover
+	}
+	return config.RoutingModeManual
+}
+
+type providerRouteSummary struct {
+	Provider    string
+	Label       string
+	Compact     string
+	Mode        config.RoutingMode
+	TargetID    string
+	NodeName    string
+	IsSelf      bool
+	IsPartner   bool
+	HasOverride bool
+	DotColor    gfx.Color
+}
+
+func resolveProviderRouteSummary(prov string, snap *emapp.MeshSnapshot, effCfg config.Config, pal EmberPalette) providerRouteSummary {
+	nk := config.NormalizeProviderKey(prov)
+	mode, target, hasOverride := effCfg.EffectiveRoutingForProvider(nk)
+	out := providerRouteSummary{
+		Provider:    nk,
+		Label:       providerTabLabel(nk),
+		Compact:     providerCompactLabel(nk),
+		Mode:        mode,
+		TargetID:    target,
+		HasOverride: hasOverride,
+	}
+
+	if mode == config.RoutingModeSmartBurn {
+		out.NodeName = "临期优先"
+		out.DotColor = pal.AmberBar
+		return out
+	}
+
+	if snap == nil || nodeMatchesTarget(target, snap.Self) {
+		out.IsSelf = true
+		out.NodeName = "本机"
+		out.DotColor = pal.EmeraldBar
+		return out
+	}
+
+	for _, p := range snap.Peers {
+		if nodeMatchesTarget(target, p) {
+			out.IsPartner = p.IsPartner
+			out.NodeName = p.Hostname
+			if out.NodeName == "" {
+				out.NodeName = p.NodeID
+			}
+			out.DotColor = dotColorForNode(p, pal)
+			return out
+		}
+	}
+
+	out.NodeName = target
+	out.DotColor = pal.SkyDot
+	return out
+}
+
+func formatMiniSplitTitle(providers []string, snap *emapp.MeshSnapshot, effCfg config.Config, pal EmberPalette) string {
+	if len(providers) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(providers))
+	for _, p := range providers {
+		s := resolveProviderRouteSummary(p, snap, effCfg, pal)
+		dest := s.NodeName
+		if s.Mode == config.RoutingModeSmartBurn {
+			dest = "临期"
+		}
+		parts = append(parts, s.Compact+":"+dest)
+	}
+	return "分流 · " + strings.Join(parts, " / ")
 }

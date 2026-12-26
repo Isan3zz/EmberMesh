@@ -61,8 +61,17 @@ func (c *Controller) refreshMeshAsync() {
 }
 
 func (c *Controller) setRoutingModeAsync(mode string) {
+	prov := c.state.SelectedProvider
+	effCfg := effectiveRoutingConfig(c.state.Snapshot, c.state.Config)
 	target := "self"
-	if c.state.Snapshot != nil {
+	if prov != "" {
+		_, provTarget, _ := effCfg.EffectiveRoutingForProvider(prov)
+		if provTarget != "" {
+			target = provTarget
+		} else if c.state.Snapshot != nil && c.state.Snapshot.Self.NodeID != "" {
+			target = c.state.Snapshot.Self.NodeID
+		}
+	} else if c.state.Snapshot != nil {
 		if c.state.Snapshot.TargetNodeID != "" {
 			target = c.state.Snapshot.TargetNodeID
 		} else if c.state.Snapshot.Self.NodeID != "" {
@@ -70,7 +79,12 @@ func (c *Controller) setRoutingModeAsync(mode string) {
 		}
 	}
 	go func() {
-		err := c.svc.SetRoutingPolicy(mode, target, true)
+		var err error
+		if prov != "" {
+			err = c.svc.SetProviderRoutingPolicy(prov, mode, target, true)
+		} else {
+			err = c.svc.SetRoutingPolicy(mode, target, true)
+		}
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			if err != nil {
@@ -83,17 +97,64 @@ func (c *Controller) setRoutingModeAsync(mode string) {
 	}()
 }
 
-func (c *Controller) switchNodeAsync(mode, targetID string, confirmExternal bool, node quota.PeerNode) {
+func (c *Controller) switchNodeAsync(mode, targetID string, confirmExternal bool, node quota.PeerNode, unify bool) {
 	go func() {
-		err := c.svc.SetRoutingPolicy(mode, targetID, confirmExternal)
+		var err error
+		if unify {
+			err = c.svc.SetUnifiedRoutingPolicy(mode, targetID, confirmExternal)
+		} else {
+			err = c.svc.SetRoutingPolicy(mode, targetID, confirmExternal)
+		}
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			if err != nil {
 				if strings.Contains(err.Error(), emapp.ErrComplianceConfirmRequired) {
-					c.state.PendingConfirm = &PendingConfirmState{Mode: mode, Node: node}
+					c.state.PendingConfirm = &PendingConfirmState{
+						ClearOverride: unify,
+						Mode:          mode,
+						Node:          node,
+					}
 				} else {
 					c.state.ErrorToast = err.Error()
 				}
+			} else if snap != nil {
+				c.applySnapshotOnUI(snap)
+			}
+			c.wake.Invalidate()
+		})
+	}()
+}
+
+func (c *Controller) switchProviderNodeAsync(provider, mode, targetID string, confirmExternal bool, node quota.PeerNode) {
+	go func() {
+		err := c.svc.SetProviderRoutingPolicy(provider, mode, targetID, confirmExternal)
+		snap, _ := c.svc.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				if strings.Contains(err.Error(), emapp.ErrComplianceConfirmRequired) {
+					c.state.PendingConfirm = &PendingConfirmState{
+						Provider: provider,
+						Mode:     mode,
+						Node:     node,
+					}
+				} else {
+					c.state.ErrorToast = err.Error()
+				}
+			} else if snap != nil {
+				c.applySnapshotOnUI(snap)
+			}
+			c.wake.Invalidate()
+		})
+	}()
+}
+
+func (c *Controller) clearProviderRouteAsync(provider string) {
+	go func() {
+		err := c.svc.ClearProviderRoutingPolicy(provider)
+		snap, _ := c.svc.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				c.state.ErrorToast = err.Error()
 			} else if snap != nil {
 				c.applySnapshotOnUI(snap)
 			}
@@ -190,7 +251,7 @@ func (c *Controller) renderDashboardView(pal EmberPalette) {
 
 	ui.Column().Fill().Children(func() {
 		c.renderTopBar(pal, snap, cfg)
-		c.renderHeroTelemetry(pal, snap)
+		c.renderHeroTelemetry(pal, snap, cfg)
 		c.renderOnboardingAndAlerts(pal, snap)
 		c.renderRoutingAndNodes(pal, snap, cfg)
 		c.renderLendingFooter(pal, snap, cfg)
@@ -293,8 +354,12 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 	ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
 }
 
-func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnapshot) {
+func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnapshot, cfg config.Config) {
 	attr := resolveRouteAttribution(snap, pal)
+	effCfg := effectiveRoutingConfig(snap, cfg)
+	meshProviders := collectMeshProviders(snap, effCfg)
+	hasSplit := len(effCfg.ProviderRoutes) > 0 && len(meshProviders) > 0
+
 	var selfCnt, remoteCnt int64
 	var records []quota.OutboundRecord
 	if snap != nil {
@@ -319,7 +384,15 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 		mainTitle = "远端 · " + attr.NodeName
 	}
 
-	ui.Column().FillWidth().PadX(14).PadTop(11).PadBottom(10).Gap(6).Children(func() {
+	padTop := float32(11)
+	padBot := float32(10)
+	gap := float32(6)
+	if !attr.InFlight && hasSplit {
+		padTop = 9
+		padBot = 8
+		gap = 5
+	}
+	ui.Column().FillWidth().PadX(14).PadTop(padTop).PadBottom(padBot).Gap(gap).Children(func() {
 		// Row 1: Eyebrow + Session attribution counters + Log toggle
 		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text(eyebrow).FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextMuted)
@@ -345,39 +418,79 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 			})
 		})
 
-		// Row 2: Active attribution source headline + In-flight pill or Setup shortcut
-		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
-			ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
-				StatusDot(8, attr.DotColor)
-				ui.Text(mainTitle).FontSize(14).Weight(gfx.WeightSemibold).Color(pal.TextPrimary).Ellipsis()
-				if attr.IsSelf && !attr.HasCreds {
-					ui.Text("未配置凭证").FontSize(11).Color(pal.AmberText).Shrink(0)
-				}
+		// Row 2: Active attribution source headline (or split-routing summary when idle) + In-flight pill or Setup shortcut
+		if !attr.InFlight && hasSplit {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+					StatusDot(8, pal.SkyDot)
+					ui.Text("多渠道独立路由").FontSize(13.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary).Ellipsis()
+				})
+				ui.Text(fmt.Sprintf("%d 渠道分流", len(effCfg.ProviderRoutes))).FontSize(10.5).Color(pal.TextMuted).Shrink(0)
 			})
 
-			if attr.InFlight {
-				inFlightTxt := "推理中"
-				if attr.ActiveProvider != "" {
-					inFlightTxt += " · " + attr.ActiveProvider
-				}
-				ui.Row().Shrink(0).PadX(8).PadY(3).Items(ui.Center).Gap(4).Radius(gfx.RadiusFull).
-					Background(pal.SurfaceHover).Border(1, pal.BorderActive).
-					Children(func() {
-						ui.Icon(IconBolt).Size(11, 11).Color(pal.AmberText)
-						ui.Text(inFlightTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+			// Compact per-provider destination chips (clicking jumps to that provider scope)
+			ui.Flow().FillWidth().Gap(5).Children(func() {
+				for _, prov := range meshProviders {
+					s := resolveProviderRouteSummary(prov, snap, effCfg, pal)
+					isActiveChip := c.state.SelectedProvider == s.Provider
+					chipBg := pal.SurfaceSubtle
+					chipBorder := pal.BorderSubtle
+					if isActiveChip {
+						chipBg = pal.SurfaceHover
+						chipBorder = pal.BorderActive
+					}
+					chip := ui.Row().PadX(6).PadY(2.5).Items(ui.Center).Gap(4).Radius(5).
+						Background(chipBg).Border(1, chipBorder).
+						Hit(ui.ID(), "查看分流 "+s.Label).
+						Tooltip(fmt.Sprintf("%s：%s · %s（点击切换至该渠道视图）", s.Label, routingModeLabel(s.Mode), s.NodeName)).
+						Hover(ui.Look{}.Background(pal.SurfaceHover).Border(pal.BorderActive))
+					chip.Children(func() {
+						StatusDot(5, s.DotColor)
+						ui.Text(s.Label + " · " + s.NodeName).FontSize(10).Color(pal.TextSecondary)
 					})
-			} else if attr.IsSelf && !attr.HasCreds {
-				cfgShortcut := ui.Row().Shrink(0).PadX(6).PadY(3).Items(ui.Center).Gap(3).Radius(5).
-					Hit(ui.ID(), "去配置订阅凭证").Hover(ui.Look{}.Background(pal.SurfaceHover))
-				cfgShortcut.Children(func() {
-					ui.Text("去配置").FontSize(11).Color(pal.TextSecondary)
-					ui.Icon(IconArrowRight).Size(11, 11).Color(pal.TextSecondary)
-				})
-				if cfgShortcut.Clicked() {
-					c.openDrawer(DrawerAccounts)
+					if chip.Clicked() {
+						if c.state.SelectedProvider == s.Provider {
+							c.state.SelectedProvider = ""
+						} else {
+							c.state.SelectedProvider = s.Provider
+						}
+					}
 				}
-			}
-		})
+			})
+		} else {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+					StatusDot(8, attr.DotColor)
+					ui.Text(mainTitle).FontSize(14).Weight(gfx.WeightSemibold).Color(pal.TextPrimary).Ellipsis()
+					if attr.IsSelf && !attr.HasCreds {
+						ui.Text("未配置凭证").FontSize(11).Color(pal.AmberText).Shrink(0)
+					}
+				})
+
+				if attr.InFlight {
+					inFlightTxt := "推理中"
+					if attr.ActiveProvider != "" {
+						inFlightTxt += " · " + attr.ActiveProvider
+					}
+					ui.Row().Shrink(0).PadX(8).PadY(3).Items(ui.Center).Gap(4).Radius(gfx.RadiusFull).
+						Background(pal.SurfaceHover).Border(1, pal.BorderActive).
+						Children(func() {
+							ui.Icon(IconBolt).Size(11, 11).Color(pal.AmberText)
+							ui.Text(inFlightTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+						})
+				} else if attr.IsSelf && !attr.HasCreds {
+					cfgShortcut := ui.Row().Shrink(0).PadX(6).PadY(3).Items(ui.Center).Gap(3).Radius(5).
+						Hit(ui.ID(), "去配置订阅凭证").Hover(ui.Look{}.Background(pal.SurfaceHover))
+					cfgShortcut.Children(func() {
+						ui.Text("去配置").FontSize(11).Color(pal.TextSecondary)
+						ui.Icon(IconArrowRight).Size(11, 11).Color(pal.TextSecondary)
+					})
+					if cfgShortcut.Clicked() {
+						c.openDrawer(DrawerAccounts)
+					}
+				}
+			})
+		}
 
 		// Expandable Recent Request Attribution History
 		if c.state.ShowRecentLog {
@@ -485,16 +598,30 @@ func (c *Controller) renderOnboardingAndAlerts(pal EmberPalette, snap *emapp.Mes
 }
 
 func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSnapshot, cfg config.Config) {
-	routingMode := string(cfg.RoutingMode)
-	selectedTarget := "self"
+	effCfg := effectiveRoutingConfig(snap, cfg)
+	meshProviders := collectMeshProviders(snap, effCfg)
+
+	// Clear stale selected provider if it disappeared from the mesh and overrides.
+	if c.state.SelectedProvider != "" {
+		found := false
+		for _, p := range meshProviders {
+			if p == c.state.SelectedProvider {
+				found = true
+				break
+			}
+		}
+		if !found {
+			c.state.SelectedProvider = ""
+		}
+	}
+
+	selectedProv := c.state.SelectedProvider
+	hasSplit := len(effCfg.ProviderRoutes) > 0
+	activeMode, _, selectedHasOverride := effCfg.EffectiveRoutingForProvider(selectedProv)
+	routingMode := string(activeMode)
+
 	var peers []quota.PeerNode
 	if snap != nil {
-		if snap.RoutingMode != "" {
-			routingMode = snap.RoutingMode
-		}
-		if snap.TargetNodeID != "" {
-			selectedTarget = snap.TargetNodeID
-		}
 		peers = snap.Peers
 	}
 
@@ -509,8 +636,107 @@ func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSna
 		}
 	}
 
-	// Routing strategy segmented bar
-	ui.Column().FillWidth().PadX(14).PadTop(10).Gap(8).Children(func() {
+	// Provider Scope Strip (Plan A) + Routing strategy segmented bar
+	ui.Column().FillWidth().PadX(14).PadTop(8).Gap(6).Children(func() {
+		if len(meshProviders) > 0 {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(4).Children(func() {
+				ui.Flow().Grow(1).Items(ui.Center).Gap(4).Children(func() {
+					// "All" scope pill
+					allActive := selectedProv == ""
+					allBg := pal.SurfaceSubtle
+					allBorder := pal.BorderSubtle
+					allFg := pal.TextMuted
+					allWeight := gfx.WeightRegular
+					if allActive {
+						allBg = pal.SegActiveBg
+						allBorder = pal.BorderActive
+						allFg = pal.TextPrimary
+						allWeight = gfx.WeightMedium
+					}
+					allPill := ui.Row().Height(22).PadX(7).Items(ui.Center).Radius(6).
+						Background(allBg).Border(1, allBorder).
+						Hit(ui.ID(), "筛选渠道 全部").
+						Tooltip("查看全部渠道与全局路由")
+					if !allActive {
+						allPill.Hover(ui.Look{}.Background(pal.SurfaceHover))
+					}
+					allPill.Children(func() {
+						t := ui.Text("全部").FontSize(10.5).Weight(allWeight).Color(allFg)
+						if !allActive {
+							t.StateFrom(allPill).Hover(ui.Look{}.Color(pal.TextPrimary))
+						}
+					})
+					if allPill.Clicked() && !allActive {
+						c.state.SelectedProvider = ""
+					}
+
+					// Per-provider scope pills
+					for _, prov := range meshProviders {
+						s := resolveProviderRouteSummary(prov, snap, effCfg, pal)
+						isActive := selectedProv == s.Provider
+						pBg := pal.SurfaceSubtle
+						pBorder := pal.BorderSubtle
+						pFg := pal.TextSecondary
+						pWeight := gfx.WeightRegular
+						if isActive {
+							pBg = pal.SegActiveBg
+							pBorder = pal.BorderActive
+							pFg = pal.TextPrimary
+							pWeight = gfx.WeightMedium
+						}
+						tip := fmt.Sprintf("%s：%s · %s", s.Label, routingModeLabel(s.Mode), s.NodeName)
+						if !s.HasOverride {
+							tip += "（跟随全局）"
+						}
+						pill := ui.Row().Height(22).PadX(7).Items(ui.Center).Gap(4).Radius(6).
+							Background(pBg).Border(1, pBorder).
+							Hit(ui.ID(), "筛选渠道 "+s.Label).
+							Tooltip(tip)
+						if !isActive {
+							pill.Hover(ui.Look{}.Background(pal.SurfaceHover))
+						}
+						pill.Children(func() {
+							StatusDot(5, s.DotColor)
+							t := ui.Text(s.Label).FontSize(10.5).Weight(pWeight).Color(pFg)
+							if !isActive {
+								t.StateFrom(pill).Hover(ui.Look{}.Color(pal.TextPrimary))
+							}
+						})
+						if pill.Clicked() && !isActive {
+							c.state.SelectedProvider = s.Provider
+						}
+					}
+				})
+
+				// Reset override link on right side when relevant
+				if selectedProv == "" && hasSplit {
+					resetBtn := ui.Row().Shrink(0).PadX(5).PadY(2).Items(ui.Center).Radius(4).
+						Hit(ui.ID(), "恢复统一").
+						Tooltip("清除各渠道独立设置，全部恢复跟随全局路由").
+						Hover(ui.Look{}.Background(pal.SurfaceHover))
+					resetBtn.Children(func() {
+						ui.Text("恢复统一").FontSize(10).Color(pal.TextMuted).
+							StateFrom(resetBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
+					})
+					if resetBtn.Clicked() {
+						c.clearProviderRouteAsync("")
+					}
+				} else if selectedProv != "" && selectedHasOverride {
+					followBtn := ui.Row().Shrink(0).PadX(5).PadY(2).Items(ui.Center).Radius(4).
+						Hit(ui.ID(), "跟随全局").
+						Tooltip("清除该渠道独立路由，恢复跟随全局默认").
+						Hover(ui.Look{}.Background(pal.SurfaceHover))
+					followBtn.Children(func() {
+						ui.Text("跟随全局").FontSize(10).Color(pal.TextMuted).
+							StateFrom(followBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
+					})
+					if followBtn.Clicked() {
+						c.clearProviderRouteAsync(selectedProv)
+					}
+				}
+			})
+		}
+
 		if nextMode, ok := SegmentedBar(pal, routingMode, []SegmentOption[string]{
 			{ID: "manual", Label: "手动指定"},
 			{ID: "failover", Label: "自动转移"},
@@ -521,7 +747,9 @@ func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSna
 
 		// Compute nodes section header
 		headerTxt := fmt.Sprintf("算力节点 · %d 在线", onlinePeers+1)
-		if partnerCount > 0 {
+		if selectedProv != "" {
+			headerTxt = fmt.Sprintf("%s 算力节点 · %d 在线", providerTabLabel(selectedProv), onlinePeers+1)
+		} else if partnerCount > 0 {
 			headerTxt += fmt.Sprintf(" (%d 搭子)", partnerCount)
 		}
 		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
@@ -552,17 +780,28 @@ func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSna
 	// Scrollable Node Cards list
 	ui.Scroll().Grow(1).FillWidth().Children(func() {
 		ui.Column().FillWidth().PadX(14).PadTop(4).PadBottom(10).Gap(8).Children(func() {
-			for _, peer := range peers {
-				p := peer
-				isSel := selectedTarget == p.NodeID || selectedTarget == p.Hostname
-				c.renderNodeCard(pal, p, isSel, routingMode)
-			}
+			orderedNodes := make([]quota.PeerNode, 0, len(peers)+1)
+			orderedNodes = append(orderedNodes, peers...)
 			if snap != nil {
-				selfSel := selectedTarget == "" ||
-					selectedTarget == "self" ||
-					selectedTarget == snap.Self.NodeID ||
-					selectedTarget == snap.Self.Hostname
-				c.renderNodeCard(pal, snap.Self, selfSel, routingMode)
+				orderedNodes = append(orderedNodes, snap.Self)
+			}
+			// When filtering by a single provider, surface nodes that actually hold that provider first.
+			if selectedProv != "" {
+				var withProv, withoutProv []quota.PeerNode
+				for _, n := range orderedNodes {
+					if nodeHasProvider(n, selectedProv, effCfg.AllowCrossProtocolFallback) {
+						withProv = append(withProv, n)
+					} else {
+						withoutProv = append(withoutProv, n)
+					}
+				}
+				orderedNodes = orderedNodes[:0]
+				orderedNodes = append(orderedNodes, withProv...)
+				orderedNodes = append(orderedNodes, withoutProv...)
+			}
+			for _, node := range orderedNodes {
+				n := node
+				c.renderNodeCard(pal, n, selectedProv, effCfg, hasSplit)
 			}
 		})
 	})

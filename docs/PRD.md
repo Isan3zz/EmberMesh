@@ -148,7 +148,7 @@ sequenceDiagram
 | 需求编号 | 功能名称 | 优先级 | 需求详细描述 |
 | :--- | :--- | :---: | :--- |
 | **R-01** | 全协议多 Agent 本地网关 | P0 | 默认监听 `127.0.0.1:17890`（支持可选本地校验 Key），全路径透明支持 OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Chat Completions（`/v1/chat/completions`）、Gemini（`/v1beta/*`）及 `/v1/models` 聚合列表；完整保留 SSE 零缓冲流与 Tool Calling。 |
-| **R-02** | Provider 感知路由与手动热切 | P0 | 自动根据下游请求路径/模型名匹配拥有对应可用渠道（如 Codex 或 Claude）的在线节点；用户在托盘点击任意可用节点即可原子热切换，本地正在运行的 CLI 会话无需重启。 |
+| **R-02** | Provider 感知路由与分渠道热切 | P0 | 自动根据下游请求路径/模型名匹配拥有对应可用渠道（如 Codex、Claude 或 Antigravity/Gemini）的在线节点；支持全局统一路由与**按渠道独立选节点/选策略**（例如 Antigravity 走本机、Codex 走 B 机、Claude Code 走 C 机），在托盘点击即可原子热切换，本地正在运行的 CLI 会话无需重启。 |
 | **R-03** | 有界缓冲自动故障转移（Failover） | P1 | 网关提供上限 `32MB` 的请求体重试缓冲（超限大包自动降级直通）；当目标节点连接超时（`>5s`）、触发出借底线拒绝或返回上游限流时，在**首字节吐出前**自动切至下一顺位有余量的同渠道节点无感重试；支持可选高级开关“同渠道全空时允许跨协议模型映射兜底”。 |
 | **R-04** | 临期额度优先（Smart Burn） | P1 | 严格区分 **“已激活倒计时窗口（`state = active`）”** 与 **“满额未激活休眠窗口（`state = idle_unstarted`，如 5h 周期尚未起算）”**；优先路由至“已激活且距重置剩余时间最短”的节点，绝不误唤醒满额休眠账号。 |
 | **R-05** | 多 Agent 接入一键配置助手 | P1 | 一键复制或自动写入主流 Agent 接入配置：包括 Codex CLI（`~/.codex/config.toml`）、Claude Code（`ANTHROPIC_BASE_URL`）、Gemini CLI 及通用 `OPENAI_BASE_URL` 环境变量。 |
@@ -292,7 +292,8 @@ sequenceDiagram
 采用 `Wails` 进程内 IPC 绑定，**不开启任何本地控制面 TCP 端口**（从物理层面杜绝本地端口冲突与网页跨站 CSRF 风险）：
 - **前端直调 Go 绑定方法（`AppService`）**：
   - `GetMeshSnapshot() (*MeshSnapshot, error)`：获取本机及所有已发现 Tailnet 节点的实时链路、延迟与多渠道动态额度快照。
-  - `SetRoutingPolicy(mode string, targetNodeID string) error`：原子切换路由策略（`manual` / `failover` / `smart_burn`）与目标节点。
+  - `SetRoutingPolicy(mode string, targetNodeID string, confirmExternal bool) error`：原子切换全局默认路由策略（`manual` / `failover` / `smart_burn`）与目标节点。
+  - `SetProviderRoutingPolicy(provider, mode, targetNodeID string, confirmExternal bool) error` / `ClearProviderRoutingPolicy(provider string) error` / `SetUnifiedRoutingPolicy(mode, targetNodeID string, confirmExternal bool) error`：按渠道独立设置、单渠道还原或一键恢复全局统一路由（均遵循外部节点首次保密合规确认）。
   - `UpdateHostPolicy(policy HostPolicyConfig) error`：修改本机三档出借主权模式（`locked` / `shared_with_reserve` / `expiring_only`）、保留底线与防休眠开关。
   - `UpdateNetworkConfig(cfg NetworkProxyConfig) error`：热更新 AI 上游出站代理（`socks5://` / `http://`）、企业组网代理及搭子配对密钥。
   - `StartProviderOAuth(provider string) error` / `ApplyAgentConfig(agentType string) error`：拉起渠道 OAuth 登录及一键写入本地 CLI 配置。
