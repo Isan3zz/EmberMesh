@@ -9,7 +9,6 @@ import (
 
 	"embermesh/internal/config"
 	emui "embermesh/internal/ui"
-	"embermesh/internal/workbench/bridge"
 )
 
 // renderTopBar renders the prototype 42px 3-zone titlebar:
@@ -38,9 +37,6 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 				ui.Text("/").FontSize(12).Color(sp.Ink4)
 				ui.Text(ag.Name).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 
-				if c.state.BridgeMode == bridge.ModeDegraded {
-					c.renderDegradedTakeoverPill(sp)
-				}
 				if snap != nil && len(snap.PendingComplianceNodeIDs) > 0 {
 					c.renderPendingCompliancePill(sp, snap.PendingComplianceNodeIDs)
 				}
@@ -49,10 +45,15 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 			// Center: Quiet Mesh Telemetry Pill (click -> Command Palette)
 			c.renderCenterMeshPill(sp)
 
-			// Right: Lending Sovereignty Capsule + 3 IDE Layout Toggles
+			// Right: Lending Sovereignty Capsule + Shell Switch + 3 IDE Layout Toggles
 			ui.Row().Items(ui.Center).Gap(4).Shrink(0).Children(func() {
 				c.renderLendingCapsule(sp)
 				ui.Row().Width(4)
+				if c.hooks.OnSwitchToDashboard != nil {
+					if studioGhostIconBtn(sp, emui.IconPip, 14.5, "切换至极简仪表盘", false).Clicked() {
+						c.hooks.OnSwitchToDashboard()
+					}
+				}
 				if studioGhostIconBtn(sp, IconPanelLeft, 15, "切换会话栏 (Ctrl+B)", c.state.SidebarOpen).Clicked() {
 					c.state.SidebarOpen = !c.state.SidebarOpen
 				}
@@ -85,17 +86,8 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 
 	dotCol := sp.AccEmerald
 	meta := ""
-	switch c.state.BridgeMode {
-	case bridge.ModeReconnecting:
-		dotCol = sp.AccAmber
-		meta = "重连中"
-	case bridge.ModeDegraded:
-		dotCol = sp.AccRose
-		meta = "已断开"
-	default:
-		if bestLatency > 0 {
-			meta = fmt.Sprintf("%dms", bestLatency)
-		}
+	if bestLatency > 0 {
+		meta = fmt.Sprintf("%dms", bestLatency)
 	}
 	kbd := "Ctrl+K"
 	if runtime.GOOS == "darwin" {
@@ -119,20 +111,6 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 	})
 	if btn.Clicked() {
 		c.openCommandPalette()
-	}
-}
-
-func (c *StudioController) renderDegradedTakeoverPill(sp StudioPalette) {
-	btn := ui.Row().Height(24).PadX(8).Radius(6).Items(ui.Center).Gap(5).
-		Background(sp.TintRose).Border(1, sp.AccRose).
-		Hit(ui.ID(), "进程内接管内核").
-		Hover(ui.Look{}.Background(sp.BgActive))
-	btn.Children(func() {
-		emui.StatusDot(5.5, sp.AccRose)
-		ui.Text("托盘已退出 · 接管内核").FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.AccRose)
-	})
-	if btn.Clicked() {
-		c.takeoverEmbeddedAsync()
 	}
 }
 

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +24,6 @@ type fakeBridge struct {
 	mu          sync.Mutex
 	cfg         config.Config
 	snap        *emapp.MeshSnapshot
-	mode        bridge.Mode
 	approvedIDs []string
 	aliases     map[string]string
 	sessions    map[string]gateway.SessionRoutePolicy
@@ -122,20 +120,14 @@ func newFakeBridge() *fakeBridge {
 	return &fakeBridge{
 		cfg:      cfg,
 		snap:     snap,
-		mode:     bridge.ModeAttached,
 		aliases:  map[string]string{"peer-home": "Home-PC"},
 		sessions: map[string]gateway.SessionRoutePolicy{},
 	}
 }
 
-func (f *fakeBridge) Mode() bridge.Mode              { return f.mode }
 func (f *fakeBridge) GatewayBaseURL() string         { return "http://127.0.0.1:17890" }
 func (f *fakeBridge) HasActiveBorrowedStreams() bool { return false }
-func (f *fakeBridge) TakeoverEmbedded(context.Context) error {
-	f.mode = bridge.ModeEmbedded
-	return nil
-}
-func (f *fakeBridge) Close() error { return nil }
+func (f *fakeBridge) Close() error                   { return nil }
 func (f *fakeBridge) GetConfig() config.Config {
 	f.mu.Lock()
 	defer f.mu.Unlock()

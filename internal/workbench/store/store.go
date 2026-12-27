@@ -82,6 +82,7 @@ type PendingCleanupEntry struct {
 
 // StudioPreferences stores purely local workbench layout & default preferences.
 type StudioPreferences struct {
+	PreferredShell      string  `json:"preferred_shell,omitempty"` // "studio" | "dashboard"
 	ActiveAgentKind     string  `json:"active_agent_kind,omitempty"`
 	ActiveThreadID      string  `json:"active_thread_id,omitempty"`
 	SidebarWidth        float32 `json:"sidebar_width,omitempty"`

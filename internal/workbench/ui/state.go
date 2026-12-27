@@ -11,7 +11,6 @@ import (
 	"embermesh/internal/config"
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
-	"embermesh/internal/workbench/bridge"
 	"embermesh/internal/workbench/store"
 )
 
@@ -184,13 +183,13 @@ type StudioHooks struct {
 	RenderDiffPane        func(pal emui.EmberPalette, thread *store.ThreadMeta)
 	RenderTerminalPane    func(pal emui.EmberPalette, thread *store.ThreadMeta)
 	OnThreadSelected      func(thread *store.ThreadMeta)
+	OnSwitchToDashboard   func()
 }
 
 // StudioState holds all window-thread UI state for EmberMesh Studio.
 type StudioState struct {
-	Snapshot   *emapp.MeshSnapshot
-	Config     config.Config
-	BridgeMode bridge.Mode
+	Snapshot *emapp.MeshSnapshot
+	Config   config.Config
 
 	ActiveAgentKind string
 	ActiveThreadID  string // empty => Direct New Chat Draft page

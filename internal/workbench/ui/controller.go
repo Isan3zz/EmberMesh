@@ -87,11 +87,9 @@ type StudioController struct {
 func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *StudioController {
 	cfg := config.Default()
 	var snap *emapp.MeshSnapshot
-	mode := bridge.ModeEmbedded
 	if br != nil {
 		cfg = br.GetConfig()
 		snap, _ = br.GetMeshSnapshot()
-		mode = br.Mode()
 	}
 
 	prefs := store.StudioPreferences{
@@ -130,7 +128,6 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		state: StudioState{
 			Snapshot:             snap,
 			Config:               cfg,
-			BridgeMode:           mode,
 			ActiveAgentKind:      prefs.ActiveAgentKind,
 			ActiveThreadID:       prefs.ActiveThreadID,
 			Projects:             projects,
@@ -191,11 +188,6 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 				cp := ev
 				c.postUI(func() {
 					c.state.FailoverToast = &cp
-				})
-			},
-			OnModeChanged: func(m bridge.Mode) {
-				c.postUI(func() {
-					c.state.BridgeMode = m
 				})
 			},
 		})
@@ -325,15 +317,6 @@ func (c *StudioController) postLatestSnapshot(fn func()) {
 	c.postUI(fn)
 }
 
-// WakeFromSecondInstance brings the running Studio window forward on duplicate launch.
-func (c *StudioController) WakeFromSecondInstance() {
-	c.postUI(func() {
-		if c.window != nil {
-			c.window.Show()
-		}
-	})
-}
-
 func (c *StudioController) recomputeTheme() {
 	mode := c.state.Config.ThemeMode
 	vapp.SetNativeAppearance(emui.NativeAppearanceFor(mode))
@@ -378,80 +361,106 @@ func (c *StudioController) RefreshStoreData() {
 	c.wake.Invalidate()
 }
 
-// Run opens the native Viva Studio window (WindowCustomTitlebar) and runs until exit.
-func (c *StudioController) Run(ctx context.Context) error {
+// AttachApplication opens the native Studio window (WindowCustomTitlebar) inside the
+// shared single-process Viva Application. Closing the Studio window hides it to the system
+// tray without shutting down the shared gateway or interrupting active peer streams.
+func (c *StudioController) AttachApplication(application *vapp.Application, showOnStart bool) error {
 	winIcon, _ := iconpng.Decode(assets.AppIconPNG)
-	return vapp.RunApplication(func(application *vapp.Application) error {
-		c.vivaApp = application
-		emui.InstallEmbeddedFonts()
+	c.vivaApp = application
+	emui.InstallEmbeddedFonts()
+	c.recomputeTheme()
+
+	winCfg := c.AttachWindowSync(vapp.Config{
+		Title:                 StudioWindowTitle,
+		Class:                 "embermesh-studio",
+		Icon:                  winIcon,
+		Width:                 StudioDefaultW,
+		Height:                StudioDefaultH,
+		MinWidth:              StudioMinW,
+		MinHeight:             StudioMinH,
+		WindowMode:            vapp.WindowCustomTitlebar,
+		TitlebarHeight:        StudioTitlebarH,
+		D3D11LowMemoryUploads: true,
+		ClearColor: vapp.Color{
+			Red:   float64(c.palette.BgCanvas.Red),
+			Green: float64(c.palette.BgCanvas.Green),
+			Blue:  float64(c.palette.BgCanvas.Blue),
+			Alpha: 1,
+		},
+		WindowControls: func() vapp.WindowControlsStyle {
+			return vapp.WindowControlsStyle{
+				Foreground:      c.palette.TextMuted,
+				Hover:           c.palette.SurfaceHover,
+				Pressed:         c.palette.SurfaceActive,
+				Close:           c.palette.RoseBar,
+				CloseForeground: c.palette.PrimaryBtnFg,
+			}
+		},
+		WindowBorderColor: func() vapp.Color {
+			b := c.palette.BorderCard
+			return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
+		},
+		OnCloseRequest: func(_ func()) {
+			c.persistLayoutPrefs()
+			if c.window != nil {
+				c.window.Hide()
+			}
+		},
+		OnClosed: func() {
+			c.Close()
+		},
+	})
+
+	win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
+	if err != nil {
+		return err
+	}
+	c.window = win
+	if !showOnStart {
+		win.Hide()
+	}
+	c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 		c.recomputeTheme()
+		c.wake.Invalidate()
+	})
+	return nil
+}
 
-		winCfg := c.AttachWindowSync(vapp.Config{
-			Title:                 StudioWindowTitle,
-			Class:                 "embermesh-studio",
-			Icon:                  winIcon,
-			Width:                 StudioDefaultW,
-			Height:                StudioDefaultH,
-			MinWidth:              StudioMinW,
-			MinHeight:             StudioMinH,
-			WindowMode:            vapp.WindowCustomTitlebar,
-			TitlebarHeight:        StudioTitlebarH,
-			D3D11LowMemoryUploads: true,
-			ClearColor: vapp.Color{
-				Red:   float64(c.palette.BgCanvas.Red),
-				Green: float64(c.palette.BgCanvas.Green),
-				Blue:  float64(c.palette.BgCanvas.Blue),
-				Alpha: 1,
-			},
-			WindowControls: func() vapp.WindowControlsStyle {
-				return vapp.WindowControlsStyle{
-					Foreground:      c.palette.TextMuted,
-					Hover:           c.palette.SurfaceHover,
-					Pressed:         c.palette.SurfaceActive,
-					Close:           c.palette.RoseBar,
-					CloseForeground: c.palette.PrimaryBtnFg,
-				}
-			},
-			WindowBorderColor: func() vapp.Color {
-				b := c.palette.BorderCard
-				return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
-			},
-			OnCloseRequest: func(allow func()) {
-				// TECH_SPEC_WORKBENCH §3.4: ONLY warn on close when running Embedded AND external peers have active streams.
-				if c.br != nil && c.br.Mode() == bridge.ModeEmbedded && c.br.HasActiveBorrowedStreams() {
-					c.pendingAllow = allow
-					c.state.ShowCloseConfirm = true
-					c.wake.Invalidate()
-					return
-				}
-				c.persistLayoutPrefs()
-				allow()
-			},
-			OnClosed: func() {
-				c.Close()
-			},
-		})
-
-		win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
-		if err != nil {
-			return err
+// ShowWindow reveals and focuses the Studio window from the tray or dashboard shell.
+func (c *StudioController) ShowWindow() {
+	c.postUI(func() {
+		if c.window != nil {
+			c.window.Show()
 		}
-		c.window = win
-		c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
-			c.recomputeTheme()
-			c.wake.Invalidate()
-		})
+	})
+}
 
-		// Respect context cancellation if triggered externally.
-		go func() {
-			<-ctx.Done()
-			c.postUI(func() {
-				if c.vivaApp != nil {
-					c.vivaApp.Quit()
-				}
-			})
-		}()
-		return nil
+// HideWindow hides the Studio window cleanly back to the system tray.
+func (c *StudioController) HideWindow() {
+	c.postUI(func() {
+		c.persistLayoutPrefs()
+		if c.window != nil {
+			c.window.Hide()
+		}
+	})
+}
+
+// RequestQuit prompts for confirmation if external peers currently hold active borrowed
+// streams; otherwise invokes doQuit immediately to shut down the unified process.
+func (c *StudioController) RequestQuit(doQuit func()) {
+	c.postUI(func() {
+		if c.br != nil && c.br.HasActiveBorrowedStreams() {
+			c.pendingAllow = doQuit
+			c.state.ShowCloseConfirm = true
+			if c.window != nil {
+				c.window.Show()
+			}
+			return
+		}
+		c.persistLayoutPrefs()
+		if doQuit != nil {
+			doQuit()
+		}
 	})
 }
 
@@ -1194,25 +1203,6 @@ func (c *StudioController) openSettingsModal(tab SettingsTab) {
 			c.settingsHost.SyncNetworkForm()
 		}
 	}
-}
-
-func (c *StudioController) takeoverEmbeddedAsync() {
-	if c.br == nil {
-		return
-	}
-	go func() {
-		err := c.br.TakeoverEmbedded(context.Background())
-		c.postUI(func() {
-			if err != nil {
-				c.state.ToastText = "进程内接管内核失败: " + err.Error()
-				c.state.ToastOK = false
-			} else {
-				c.state.BridgeMode = c.br.Mode()
-				c.state.ToastText = "已切换为进程内独立内核"
-				c.state.ToastOK = true
-			}
-		})
-	}()
 }
 
 // renderRoot paints the full Studio layout: 42px custom titlebar + (52px Agent rail | Sidebar | Workspace | Diff) + drawers/modals.

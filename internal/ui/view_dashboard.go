@@ -313,6 +313,13 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 
 				ui.Row().Width(1).Height(13).MarginX(1.5).Background(pal.BorderSubtle)
 
+				if c.shellHooks.OpenStudio != nil {
+					if ToolbarIconBtn(pal, IconTerminal, 13, "切换至 Studio 工作台", false, false).Clicked() {
+						c.hidePanel(false)
+						c.shellHooks.OpenStudio()
+					}
+				}
+
 				if ToolbarIconBtn(pal, IconKey, 13, "订阅凭证管理", false, false).Clicked() {
 					c.openDrawer(DrawerAccounts)
 				}
@@ -554,27 +561,15 @@ func (c *Controller) approvePendingNodesAsync(nodeIDs []string) {
 }
 
 func (c *Controller) renderOnboardingAndAlerts(pal EmberPalette, snap *emapp.MeshSnapshot) {
-	needMeshStrip := !c.state.StandbyMode && snap != nil && snap.MeshState != "Running"
-	hasStandby := c.state.StandbyMode
+	needMeshStrip := snap != nil && snap.MeshState != "Running"
 	hasPendingComp := snap != nil && len(snap.PendingComplianceNodeIDs) > 0
 	hasFailover := c.state.FailoverToast != nil
 	hasErr := c.state.ErrorToast != ""
-	if !needMeshStrip && !hasStandby && !hasPendingComp && !hasFailover && !hasErr {
+	if !needMeshStrip && !hasPendingComp && !hasFailover && !hasErr {
 		return
 	}
 
 	ui.Column().FillWidth().PadX(14).PadTop(8).Gap(6).Children(func() {
-		if hasStandby {
-			ui.Row().FillWidth().PadX(10).PadY(8).Items(ui.Center).Gap(8).Radius(10).
-				Background(pal.SurfaceCard).Border(1, pal.BorderActive).
-				Children(func() {
-					StatusDot(7, pal.SkyDot)
-					ui.Column().Grow(1).Gap(1).Children(func() {
-						ui.Text("内核正由 EmberMesh Studio 托管").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
-						ui.Text("当前轻量待命，关闭 Studio 后将自动接管后台出借").FontSize(10).Color(pal.TextMuted)
-					})
-				})
-		}
 		if hasPendingComp {
 			pendingIDs := snap.PendingComplianceNodeIDs
 			ui.Row().FillWidth().PadX(10).PadY(8).Items(ui.Center).Justify(ui.Between).Gap(8).Radius(10).
