@@ -423,9 +423,10 @@ func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp St
 			})
 		}) // end left 380px column
 
-		if showSubEffort {
+		if showSubEffort && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0 {
+			subFam := *c.state.ComputeEffortFamily
 			ui.Column().Width(1).Background(sp.LineSubtle)
-			c.renderComputeEffortSubPane(sp, *c.state.ComputeEffortFamily)
+			c.renderComputeEffortSubPane(sp, subFam)
 		}
 	})
 }

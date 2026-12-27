@@ -432,3 +432,36 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 		return ctrl.State().Draft.TargetNodeID == "peer-partner" && ctrl.State().Draft.Model == "claude-opus-4-7"
 	}, "compliance approval and route binding")
 }
+
+func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	studioClickHit(t, driver, "选择算力节点与模型")
+	// 1st click expands right-side Thinking Effort sub-list.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	if !ctrl.State().ShowComputePopover || !ctrl.State().ComputeEffortSubOpen {
+		t.Fatal("expected right-side effort sub-list expanded after 1st click")
+	}
+	if !studioHasText(driver, "思考强度") {
+		t.Fatal("expected 思考强度 sub-list visible in popover")
+	}
+
+	// 2nd click collapses right-side sub-list mid-frame without nil-pointer panic.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	if !ctrl.State().ShowComputePopover || ctrl.State().ComputeEffortSubOpen {
+		t.Fatal("expected right-side effort sub-list collapsed after 2nd click while popover remains open")
+	}
+
+	// 3rd click re-expands sub-list, then selecting an effort closes the popover cleanly.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	studioClickHit(t, driver, "思考强度 max")
+	if ctrl.State().ShowComputePopover || ctrl.State().Draft.Effort != "max" {
+		t.Fatalf("expected popover closed with Effort=max, got open=%v effort=%q", ctrl.State().ShowComputePopover, ctrl.State().Draft.Effort)
+	}
+}
