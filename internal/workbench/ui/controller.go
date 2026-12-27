@@ -1091,14 +1091,12 @@ func (c *StudioController) sendComposerMessage() {
 	}
 
 	// Direct New Chat Draft -> lazy materialization on first message!
-	if c.state.Draft.ProjectID == "" {
-		c.state.ToastText = "请先在顶部选择一个项目（或点击 + 新建项目）"
-		c.state.ToastOK = false
-		c.state.ComposerText = text
-		return
-	}
-
+	// Sending without selecting a project starts a General / Scratch chat seamlessly.
 	draftCopy := c.state.Draft
+	if strings.TrimSpace(draftCopy.ProjectID) == "" {
+		draftCopy.WorkspaceMode = store.WorkspaceModeDirect
+		draftCopy.BaseBranch = ""
+	}
 	agentKind := c.state.ActiveAgentKind
 
 	if c.hooks.MaterializeAndSend != nil {

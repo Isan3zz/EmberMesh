@@ -505,3 +505,30 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 		t.Fatalf("expected popover closed with Effort=max, got open=%v effort=%q", ctrl.State().ShowComputePopover, ctrl.State().Draft.Effort)
 	}
 }
+
+func TestStudioHeadlessSendWithoutProjectCreatesGeneralChat(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	if len(ctrl.State().Projects) != 0 || ctrl.State().Draft.ProjectID != "" {
+		t.Fatalf("expected clean state without projects, got projects=%d draftProj=%q", len(ctrl.State().Projects), ctrl.State().Draft.ProjectID)
+	}
+	ctrl.State().ComposerText = "你好"
+	studioClickHit(t, driver, "发送消息")
+
+	if ctrl.State().ActiveThreadID == "" {
+		t.Fatalf("expected general thread created without selecting a project, toast=%q", ctrl.State().ToastText)
+	}
+	th := ctrl.State().activeThread()
+	if th == nil || th.ProjectID != "" || th.WorkspaceMode != store.WorkspaceModeDirect {
+		t.Fatalf("unexpected general chat thread: %+v", th)
+	}
+	if !studioHasText(driver, "自由对话") {
+		t.Fatal("expected 自由对话 visible in workspace/sidebar")
+	}
+}

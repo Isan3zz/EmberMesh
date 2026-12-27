@@ -98,6 +98,10 @@ func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
 
 	ui.Row().Items(ui.Center).Gap(6).Children(func() {
 		c.renderDraftProjectPicker(sp, selectedProj, hasProj)
+		if !hasProj {
+			c.state.Draft.WorkspaceMode = store.WorkspaceModeDirect
+			return
+		}
 		ui.Text("/").FontSize(12).Color(sp.Ink4)
 		c.renderDraftBranchPicker(sp, selectedProj, hasProj)
 
@@ -132,7 +136,7 @@ func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
 }
 
 func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected store.Project, hasProj bool) {
-	projLabel := "选择项目"
+	projLabel := "自由对话"
 	if hasProj {
 		projLabel = selected.Name
 	}
@@ -163,6 +167,27 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 			ui.Scroll().FillWidth().MaxHeight(220).Children(func() {
 				ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+					freeSel := strings.TrimSpace(c.state.Draft.ProjectID) == ""
+					freeRow := ui.Row().FillWidth().PadX(10).PadY(7).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+						Hit(ui.ID(), "选用项目 自由对话").
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if freeSel {
+						freeRow.Background(sp.BgActive)
+					}
+					freeRow.Children(func() {
+						ui.Column().Grow(1).Gap(2).Children(func() {
+							ui.Text("自由对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+							ui.Text("不绑定本地项目目录，直接对话").FontSize(10.5).Color(sp.Ink3)
+						})
+						if freeSel {
+							emui.StatusDot(6, sp.AccEmerald)
+						}
+					})
+					if freeRow.Clicked() {
+						c.selectDraftProject("")
+						c.state.ShowProjectMenu = false
+					}
+
 					for _, p := range c.state.Projects {
 						proj := p
 						sel := proj.ID == c.state.Draft.ProjectID
@@ -294,6 +319,15 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 }
 
 func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store.ThreadMeta) {
+	if strings.TrimSpace(th.ProjectID) == "" {
+		ui.Row().Items(ui.Center).Gap(6).Children(func() {
+			ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).Children(func() {
+				emui.StatusDot(5.5, sp.AccSky)
+				ui.Text("自由对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+			})
+		})
+		return
+	}
 	projName := th.ProjectID
 	if p, ok := c.state.projectByID(th.ProjectID); ok {
 		projName = p.Name
@@ -335,7 +369,7 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 
 func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 	ag := c.state.activeAgent()
-	projName := "未选择项目"
+	projName := "自由对话"
 	isGit := false
 	if p, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
 		projName = p.Name

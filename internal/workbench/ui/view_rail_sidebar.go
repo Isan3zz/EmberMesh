@@ -187,12 +187,59 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 
 func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 	ui.Column().FillWidth().PadX(8).PadY(8).Gap(10).Children(func() {
+		generalThreads := c.state.threadsForProjectAndAgent("", c.state.ActiveAgentKind)
+		if len(generalThreads) > 0 {
+			const genKey = "__general__"
+			collapsed := c.state.CollapsedProjects[genKey]
+			ui.Column().FillWidth().Gap(3).Children(func() {
+				ui.Row().FillWidth().Height(26).PadX(6).Items(ui.Center).Justify(ui.Between).Gap(4).Radius(7).
+					Hover(ui.Look{}.Background(sp.BgHover)).
+					Children(func() {
+						hdrHit := ui.Row().Grow(1).Items(ui.Center).Gap(5).Hit(ui.ID(), "项目分组 自由对话")
+						hdrHit.Children(func() {
+							chev := emui.IconChevronDown
+							if collapsed {
+								chev = emui.IconChevronRight
+							}
+							ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+							ui.Text("自由对话").FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
+							ui.Text(fmt.Sprintf("%d", len(generalThreads))).FontSize(10).Mono().Color(sp.Ink3)
+						})
+						if hdrHit.Clicked() {
+							c.state.CollapsedProjects[genKey] = !collapsed
+						}
+						quickNew := ui.Row().Size(20, 20).Center().Radius(5).
+							Hit(ui.ID(), "在自由对话新建对话").
+							Tooltip("新建自由对话").
+							Hover(ui.Look{}.Background(sp.BgActive))
+						quickNew.Children(func() {
+							ui.Icon(IconPlus).Size(11, 11).Color(sp.Ink3)
+						})
+						if quickNew.Clicked() {
+							c.state.CollapsedProjects[genKey] = false
+							c.state.ActiveThreadID = ""
+							c.selectDraftProject("")
+							if c.hooks.OnThreadSelected != nil {
+								c.hooks.OnThreadSelected(nil)
+							}
+						}
+					})
+				if !collapsed {
+					ui.Column().FillWidth().PadLeft(4).Gap(2).Children(func() {
+						for _, t := range generalThreads {
+							c.renderThreadRow(sp, t)
+						}
+					})
+				}
+			})
+		}
+
 		if len(c.state.Projects) == 0 {
 			ui.Column().FillWidth().Pad(12).Gap(6).Radius(10).
 				Background(sp.BgPill).Border(1, sp.LineSubtle).
 				Children(func() {
-					ui.Text("尚未添加本地项目").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink2)
-					ui.Wrap("点击上方「新建项目」导入已有仓库或初始化新目录，即可按项目分组管理对话与 Worktree。").
+					ui.Text("本地项目（可选）").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink2)
+					ui.Wrap("无需项目即可直接对话；如需按代码仓库分组与隔离 Worktree，可点击上方「新建项目」。").
 						FontSize(11).LineHeight(16).Color(sp.Ink3)
 				})
 			return

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -292,22 +294,42 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	if s.st == nil {
 		return nil, errors.New("studio store unavailable")
 	}
-	proj, ok := s.st.GetProject(draft.ProjectID)
-	if !ok {
-		return nil, fmt.Errorf("project not found: %s", draft.ProjectID)
-	}
 
 	title := strings.TrimSpace(text)
 	if r := []rune(title); len(r) > 28 {
 		title = string(r[:28]) + "…"
 	}
 	threadID := store.NewID("thr")
-	prefs := s.st.Preferences()
-	workDir, workBranch, err := worktree.MaterializeWorkspace(
-		s.ctx, proj, threadID, title, draft.BaseBranch, draft.WorkspaceMode, prefs.DefaultWorktreeRoot, s.dataDir,
-	)
-	if err != nil {
-		return nil, err
+
+	var workDir, workBranch string
+	if strings.TrimSpace(draft.ProjectID) == "" {
+		// Project-free General / Scratch chat: run in a dedicated local scratch directory.
+		draft.ProjectID = ""
+		draft.BaseBranch = ""
+		draft.WorkspaceMode = store.WorkspaceModeDirect
+		if strings.TrimSpace(s.dataDir) != "" {
+			workDir = filepath.Join(s.dataDir, "studio", "scratch")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			workDir = home
+		} else {
+			workDir = os.TempDir()
+		}
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create scratch workspace: %w", err)
+		}
+	} else {
+		proj, ok := s.st.GetProject(draft.ProjectID)
+		if !ok {
+			return nil, fmt.Errorf("project not found: %s", draft.ProjectID)
+		}
+		prefs := s.st.Preferences()
+		var err error
+		workDir, workBranch, err = worktree.MaterializeWorkspace(
+			s.ctx, proj, threadID, title, draft.BaseBranch, draft.WorkspaceMode, prefs.DefaultWorktreeRoot, s.dataDir,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	th, err := s.st.UpsertThread(store.ThreadMeta{
