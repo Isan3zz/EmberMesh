@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	activePollBaseInterval = 10 * time.Minute
-	activePollJitterMax    = 120 * time.Second
-	activePollTickInterval = 60 * time.Second
+	activePollBaseInterval  = 10 * time.Minute
+	activePollJitterMax     = 120 * time.Second
+	activePollRetryInterval = 30 * time.Second
+	activePollTickInterval  = 30 * time.Second
 )
 
 // Collector combines Track 1 (zero-overhead in-memory passive CPA signals) and
@@ -160,13 +161,23 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 		cancel()
 
 		c.mu.Lock()
-		c.nextPollAt[a.ID] = nextJitteredPollTime(now)
 		if err == nil && snap != nil {
+			if prev := c.activeCache[a.ID]; prev != nil && len(snap.RecommendedModels) == 0 && len(prev.RecommendedModels) > 0 {
+				snap.RecommendedModels = prev.RecommendedModels
+			}
 			c.activeCache[a.ID] = snap
 			c.healthy = true
 			changed = true
-		} else if err != nil {
-			c.healthy = false
+			if len(snap.RecommendedModels) > 0 {
+				c.nextPollAt[a.ID] = nextJitteredPollTime(now)
+			} else {
+				c.nextPollAt[a.ID] = now.Add(activePollRetryInterval)
+			}
+		} else {
+			c.nextPollAt[a.ID] = now.Add(activePollRetryInterval)
+			if err != nil {
+				c.healthy = false
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -189,6 +200,10 @@ func (c *Collector) isPollDue(a *coreauth.Auth, now time.Time) bool {
 	}
 	if !nextAt.IsZero() && now.Before(nextAt) {
 		return false
+	}
+	// If official models haven't been fetched yet, do not skip retry due to passive headers.
+	if cached == nil || len(cached.RecommendedModels) == 0 {
+		return true
 	}
 	// If fresh passive response headers arrived within the last 10 minutes, skip redundant active poll.
 	if !a.Quota.ObservedAt.IsZero() && now.Sub(a.Quota.ObservedAt) < activePollBaseInterval {

@@ -216,9 +216,17 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 
 func (c *StudioController) initDraftDefaults() {
 	ag := c.state.activeAgent()
-	defModels := DefaultModelsForProvider(ag.ProviderKey)
-	if c.state.Draft.Model == "" && len(defModels) > 0 {
-		c.state.Draft.Model = defModels[0]
+	fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey)
+	if c.state.Draft.Model == "" {
+		if len(fams) > 0 {
+			c.state.Draft.Model = fams[0].DefaultModel
+			c.state.Draft.Effort = fams[0].DefaultEffort
+		} else if defModels := DefaultModelsForProvider(ag.ProviderKey); len(defModels) > 0 {
+			c.state.Draft.Model = defModels[0]
+		}
+	} else if c.state.Draft.Effort == "" && len(fams) > 0 {
+		_, eff, _, _ := ResolveModelAndEffort(fams, c.state.Draft.Model, "")
+		c.state.Draft.Effort = eff
 	}
 	if c.state.Draft.ProjectID == "" && len(c.state.Projects) > 0 {
 		c.selectDraftProject(c.state.Projects[0].ID)
@@ -431,6 +439,7 @@ func (c *StudioController) ShowWindow() {
 	c.postUI(func() {
 		if c.window != nil {
 			c.window.Show()
+			emui.FocusPlatformWindow(StudioWindowTitle)
 		}
 	})
 }
@@ -454,6 +463,7 @@ func (c *StudioController) RequestQuit(doQuit func()) {
 			c.state.ShowCloseConfirm = true
 			if c.window != nil {
 				c.window.Show()
+				emui.FocusPlatformWindow(StudioWindowTitle)
 			}
 			return
 		}
@@ -528,9 +538,10 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
+		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowEffortPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
 			c.state.ShowCommandPalette = false
 			c.state.ShowComputePopover = false
+			c.state.ShowEffortPopover = false
 			c.state.ShowProjectMenu = false
 			c.state.ShowBranchMenu = false
 			c.wake.Invalidate()
@@ -649,6 +660,10 @@ func (c *StudioController) selectEffort(effort, concreteModel string) {
 		}
 		if concreteModel != "" && concreteModel != prevModel && c.hooks.SwitchModel != nil {
 			go func() { _ = c.hooks.SwitchModel(thCopy, concreteModel) }()
+		}
+		if thCopy.AgentKind == "claude" && thCopy.NativeSessionID != "" {
+			c.state.ToastText = "已更新 Claude 思考强度（重连或新会话生效）"
+			c.state.ToastOK = true
 		}
 		return
 	}

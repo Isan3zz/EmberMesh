@@ -145,20 +145,30 @@ func run() error {
 	studioCtrl = wbui.NewStudioController(br, st, studioHooks)
 	studioSvc.AttachController(studioCtrl)
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	var quitOnce atomic.Bool
 	quitAll := func() {
 		studioCtrl.RequestQuit(func() {
 			if !quitOnce.CompareAndSwap(false, true) {
 				return
 			}
-			studioSvc.Close()
-			studioCtrl.Close()
-			dashCtrl.Quit()
+			dashCtrl.QuitWithCleanup(func() {
+				cancel()
+				studioSvc.Close()
+				studioCtrl.Close()
+			})
 		})
 	}
 	dashCtrl.SetShellHooks(emui.ShellHooks{
-		OpenStudio:  switchToStudio,
-		OnShowDash:  func() { saveShellPref("dashboard") },
+		OpenStudio: switchToStudio,
+		OnShowDash: func() {
+			saveShellPref("dashboard")
+			if studioCtrl != nil {
+				studioCtrl.HideWindow()
+			}
+		},
 		ActiveShell: func() string { v, _ := activeShell.Load().(string); return v },
 		OnQuit:      quitAll,
 	})
@@ -175,9 +185,6 @@ func run() error {
 		}
 	}
 	onWake.Store(&wakeFn)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	return vapp.RunApplication(func(application *vapp.Application) error {
 		if err := dashCtrl.AttachApplication(application, !startSilent && initialShell == "dashboard"); err != nil {

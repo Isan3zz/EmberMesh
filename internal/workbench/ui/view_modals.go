@@ -384,14 +384,14 @@ func (c *StudioController) renderCloseConfirmModal(pal emui.EmberPalette) {
 			Background(pal.BgModal).Border(1, pal.BorderActive).Shadow(gfx.ShadowLG).
 			Children(func() {
 				ui.Text("当前有外部搭子正在借用本机额度").FontSize(13.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-				ui.Wrap("Studio 当前运行于独立内核模式，关闭窗口将释放内核（若有后台托盘待命，约 1~3 秒接管期间在途请求会中断）。确认退出吗？").
+				ui.Wrap("退出 EmberMesh 将终止本地共享网关以及正在进行中的外部借出请求。确认完全退出吗？").
 					FontSize(11.5).LineHeight(17).Color(pal.TextSecondary)
 				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
 					if emui.SmallActionBtn(pal, "保持运行", false, false, false).Clicked() {
 						c.state.ShowCloseConfirm = false
 						c.pendingAllow = nil
 					}
-					if emui.SmallActionBtn(pal, "确认关闭", false, true, false).Clicked() {
+					if emui.SmallActionBtn(pal, "确认退出", false, true, false).Clicked() {
 						c.state.ShowCloseConfirm = false
 						allow := c.pendingAllow
 						c.pendingAllow = nil

@@ -97,6 +97,11 @@ func (c *Controller) SetShellHooks(h ShellHooks) {
 	c.shellHooks = h
 }
 
+// FocusPlatformWindow brings an existing EmberMesh window with the given title to the foreground.
+func FocusPlatformWindow(windowTitle string) {
+	focusPlatformWindow(windowTitle)
+}
+
 // HidePanel hides the minimalist dashboard window back to the system tray.
 func (c *Controller) HidePanel() {
 	c.postUI(func() {
@@ -595,6 +600,12 @@ func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
 
 // Quit gracefully shuts down the embedded gateway/CPA/tsnet services and exits the Viva loop.
 func (c *Controller) Quit() {
+	c.QuitWithCleanup(nil)
+}
+
+// QuitWithCleanup stops dashboard UI timers, removes the tray icon on the UI thread,
+// then runs beforeShutdown and AppService.Shutdown off the UI thread before quitting Viva.
+func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 	c.stopAccountsOAuthPoll()
 	c.stopPolicyTunerTimer()
 	if c.tray != nil {
@@ -602,6 +613,9 @@ func (c *Controller) Quit() {
 	}
 	appRef := c.vivaApp
 	go func() {
+		if beforeShutdown != nil {
+			beforeShutdown()
+		}
 		_ = c.svc.Shutdown()
 		if appRef != nil {
 			appRef.Quit()

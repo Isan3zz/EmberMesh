@@ -135,3 +135,23 @@ func TestAggregateProvidersWithModels_PrefersRecommendedModels(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectorIsPollDue_RetriesUntilOfficialModelsLoaded(t *testing.T) {
+	now := time.Now()
+	c := NewCollector(nil, "test", nil)
+	auth := &coreauth.Auth{ID: "ag-retry", Provider: "antigravity"}
+	// Even with very fresh passive headers, an account missing RecommendedModels must retry once nextPollAt passes.
+	auth.Quota.ObservedAt = now.Add(-10 * time.Second)
+	c.activeCache[auth.ID] = &ActiveUsageSnapshot{FetchedAt: now.Add(-time.Minute)}
+	c.nextPollAt[auth.ID] = now.Add(-time.Second)
+
+	if !c.isPollDue(auth, now) {
+		t.Fatal("expected isPollDue=true when RecommendedModels is still empty and retry deadline passed")
+	}
+
+	// Once RecommendedModels is populated, fresh passive headers suppress redundant active polling.
+	c.activeCache[auth.ID].RecommendedModels = []string{"gemini-4-neon-high"}
+	if c.isPollDue(auth, now) {
+		t.Fatal("expected isPollDue=false when RecommendedModels is populated and passive headers are fresh")
+	}
+}
