@@ -464,6 +464,15 @@ func (c *StudioController) renderThreadMessages(pal emui.EmberPalette, sp Studio
 				for _, m := range msgs {
 					c.renderChatMessage(pal, sp, th, m)
 				}
+				if c.state.RunningThreads[th.ID] {
+					last := msgs[len(msgs)-1]
+					if last.Role != "assistant" || !last.Streaming {
+						ui.Row().PadX(6).PadY(4).Items(ui.Center).Gap(8).Children(func() {
+							ui.Spinner().Size(13, 13)
+							ui.Text("正在连接并思考…").FontSize(12).Color(sp.Ink3)
+						})
+					}
+				}
 			})
 		})
 	})
@@ -483,7 +492,41 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 
 	// Assistant editorial frameless turn block (matching prototype & Codex/Antigravity)
 	ui.Column().FillWidth().Gap(10).Children(func() {
-		if m.Thinking != "" || m.ThinkingKind == "redacted" {
+		if m.Streaming && m.Text == "" {
+			if m.Thinking != "" {
+				chev := emui.IconChevronRight
+				if m.ThinkingExpanded {
+					chev = emui.IconChevronDown
+				}
+				thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+					Hit(ui.ID(), "展开思考过程 "+m.TurnID).
+					Hover(ui.Look{}.Background(sp.BgHover))
+				thinkHdr.Children(func() {
+					ui.Spinner().Size(12, 12)
+					ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
+					ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+				})
+				if thinkHdr.Clicked() {
+					m.ThinkingExpanded = !m.ThinkingExpanded
+					m.ThinkingUserToggled = true
+				}
+				if m.ThinkingExpanded {
+					ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
+						ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
+						ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
+					})
+				}
+			} else {
+				statusLbl := "思考中…"
+				if len(m.Tools) > 0 {
+					statusLbl = "正在执行工具…"
+				}
+				ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
+					ui.Spinner().Size(13, 13)
+					ui.Text(statusLbl).FontSize(12).Color(sp.Ink3)
+				})
+			}
+		} else if m.Thinking != "" || m.ThinkingKind == "redacted" {
 			chev := emui.IconChevronRight
 			if m.ThinkingExpanded {
 				chev = emui.IconChevronDown
@@ -496,11 +539,14 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				lbl := "已思考"
 				if m.ThinkingKind == "redacted" {
 					lbl = "已思考（加密推理过程）"
+				} else if m.ThinkingDurationMs >= 500 {
+					lbl = fmt.Sprintf("已思考 · %.1fs", float64(m.ThinkingDurationMs)/1000.0)
 				}
 				ui.Text(lbl).FontSize(12).Color(sp.Ink3)
 			})
 			if thinkHdr.Clicked() && m.ThinkingKind != "redacted" {
 				m.ThinkingExpanded = !m.ThinkingExpanded
+				m.ThinkingUserToggled = true
 			}
 			if m.ThinkingExpanded && m.Thinking != "" {
 				ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
@@ -545,6 +591,12 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				c.wake.Invalidate()
 			}
 			markdown.View("回复正文 "+m.TurnID, m.mdState).FillWidth().Height(h)
+			if m.Streaming {
+				ui.Row().PadX(4).Items(ui.Center).Gap(6).Children(func() {
+					ui.Spinner().Size(11, 11)
+					ui.Text("正在生成…").FontSize(11).Color(sp.Ink3)
+				})
+			}
 		}
 
 		for i := range m.Permissions {

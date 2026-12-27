@@ -1071,6 +1071,7 @@ func (c *StudioController) sendComposerMessage() {
 
 	if th := c.state.activeThread(); th != nil {
 		turnID := store.NewID("turn")
+		c.state.RunningThreads[th.ID] = true
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 			TurnID: turnID,
 			Role:   "user",
@@ -1081,6 +1082,7 @@ func (c *StudioController) sendComposerMessage() {
 			go func() {
 				if err := c.hooks.SendPrompt(thCopy, text); err != nil {
 					c.postUI(func() {
+						c.state.RunningThreads[thCopy.ID] = false
 						c.state.ToastText = err.Error()
 						c.state.ToastOK = false
 					})

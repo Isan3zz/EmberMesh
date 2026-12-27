@@ -362,6 +362,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		c.PostUI(func() {
 			c.RefreshStoreData()
 			c.State().ActiveThreadID = thCopy.ID
+			c.State().RunningThreads[thCopy.ID] = true
 			c.State().MessagesByThread[thCopy.ID] = append(c.State().MessagesByThread[thCopy.ID], &wbui.ChatMessage{
 				TurnID: userTurnID,
 				Role:   "user",
@@ -375,6 +376,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 			_ = s.st.DeleteThread(th.ID)
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
+					delete(c.State().RunningThreads, thCopy.ID)
 					delete(c.State().MessagesByThread, thCopy.ID)
 					if c.State().ActiveThreadID == thCopy.ID {
 						c.State().ActiveThreadID = ""
@@ -384,6 +386,11 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 			})
 			return nil, err
 		}
+		s.withCtrl(func(c *wbui.StudioController) {
+			c.PostUI(func() {
+				c.State().RunningThreads[thCopy.ID] = false
+			})
+		})
 		return &th, err
 	}
 	return &th, nil
@@ -557,6 +564,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 						TurnID:    ev.TurnID,
 						Role:      "assistant",
 						Streaming: true,
+						StartedAt: time.Now(),
 					})
 				})
 			})
@@ -574,6 +582,11 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 					} else if fullThink != "" {
 						msg.ThinkingKind = "text"
 						msg.Thinking = fullThink
+						if msg.Streaming && fullText == "" && !msg.ThinkingUserToggled {
+							msg.ThinkingExpanded = true
+						}
+					} else if msg.ThinkingKind == "" && evCopy.ThinkingKind != "" {
+						msg.ThinkingKind = evCopy.ThinkingKind
 					}
 					if fullText != "" {
 						msg.Text = fullText
@@ -605,6 +618,14 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 					if fullThink != "" && msg.ThinkingKind != "redacted" {
 						msg.ThinkingKind = "text"
 						msg.Thinking = fullThink
+					}
+					if fullText != "" && msg.Text == "" {
+						if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+							msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
+						}
+						if !msg.ThinkingUserToggled {
+							msg.ThinkingExpanded = false
+						}
 					}
 					msg.Text = fullText
 				})
@@ -701,6 +722,12 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 					if finalThink != "" && msg.ThinkingKind != "redacted" {
 						msg.ThinkingKind = "text"
 						msg.Thinking = finalThink
+					}
+					if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+						msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
+					}
+					if !msg.ThinkingUserToggled {
+						msg.ThinkingExpanded = false
 					}
 					if evCopy.ModelApplied != "" {
 						msg.ModelApplied = evCopy.ModelApplied

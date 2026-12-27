@@ -532,3 +532,54 @@ func TestStudioHeadlessSendWithoutProjectCreatesGeneralChat(t *testing.T) {
 		t.Fatal("expected 自由对话 visible in workspace/sidebar")
 	}
 }
+
+func TestStudioHeadlessStreamingAndThinkingIndicators(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "你好呀"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+	if tid == "" {
+		t.Fatal("expected thread created")
+	}
+
+	// 1. Connecting/starting phase before EventTurnStart.
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[tid] = true
+	})
+	if !studioHasText(driver, "正在连接并思考…") {
+		t.Fatal("expected connecting indicator before EventTurnStart")
+	}
+
+	// 2. Live thinking phase with auto-expanded thinking content.
+	msg := &ChatMessage{
+		TurnID:           "turn_1",
+		Role:             "assistant",
+		Streaming:        true,
+		Thinking:         "先分析用户的意图",
+		ThinkingKind:     "text",
+		ThinkingExpanded: true,
+	}
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	if !studioHasText(driver, "思考中…") || !studioHasText(driver, "先分析用户的意图") {
+		t.Fatal("expected live thinking indicator and expanded thinking text")
+	}
+
+	// 3. Reply streaming phase collapses thinking to 已思考 and shows 正在生成….
+	ctrl.PostUI(func() {
+		msg.ThinkingExpanded = false
+		msg.ThinkingDurationMs = 1800
+		msg.Text = "你好！我可以帮你写代码。"
+	})
+	if !studioHasText(driver, "已思考 · 1.8s") || !studioHasText(driver, "正在生成…") {
+		t.Fatal("expected collapsed thought duration and streaming reply indicator")
+	}
+}

@@ -132,21 +132,24 @@ type QuotaAttributionBadge struct {
 
 // ChatMessage represents one rendered turn block in the conversation stream.
 type ChatMessage struct {
-	TurnID           string
-	Role             string // "user" | "assistant" | "system"
-	Thinking         string
-	ThinkingKind     string // "text" | "redacted" | "empty"
-	ThinkingExpanded bool
-	Text             string
-	ModelApplied     string
-	Effort           string
-	Tools            []ToolCardItem
-	Permissions      []PermissionCardItem
-	Failovers        []string
-	RetryNotice      string
-	Attribution      *QuotaAttributionBadge
-	Streaming        bool
-	ExitBanner       string
+	TurnID              string
+	Role                string // "user" | "assistant" | "system"
+	Thinking            string
+	ThinkingKind        string // "text" | "redacted" | "empty"
+	ThinkingExpanded    bool
+	ThinkingUserToggled bool
+	ThinkingDurationMs  int64
+	StartedAt           time.Time
+	Text                string
+	ModelApplied        string
+	Effort              string
+	Tools               []ToolCardItem
+	Permissions         []PermissionCardItem
+	Failovers           []string
+	RetryNotice         string
+	Attribution         *QuotaAttributionBadge
+	Streaming           bool
+	ExitBanner          string
 
 	mdState *markdown.State
 }

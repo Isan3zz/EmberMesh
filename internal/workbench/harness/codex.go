@@ -509,6 +509,16 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			return
 		}
 		itemType, _ := item["type"].(string)
+		if itemType == "reasoning" {
+			msgID, _ := item["id"].(string)
+			s.emit(AgentEvent{
+				Type:         EventThinkingDelta,
+				TurnID:       tid,
+				MessageID:    msgID,
+				ThinkingKind: "empty",
+			})
+			return
+		}
 		if itemType == "commandExecution" || itemType == "fileChange" || itemType == "mcpToolCall" {
 			callID, _ := item["id"].(string)
 			toolName, _ := item["tool"].(string)
@@ -538,6 +548,45 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			return
 		}
 		itemType, _ := item["type"].(string)
+		if itemType == "reasoning" {
+			msgID, _ := item["id"].(string)
+			if thinkBuf.Len() == 0 {
+				var parts []string
+				if rawSum, ok := item["summary"].([]any); ok {
+					for _, entry := range rawSum {
+						switch v := entry.(type) {
+						case string:
+							if strings.TrimSpace(v) != "" {
+								parts = append(parts, v)
+							}
+						case map[string]any:
+							if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
+								parts = append(parts, t)
+							}
+						}
+					}
+				}
+				if len(parts) > 0 {
+					joined := strings.Join(parts, "\n")
+					thinkBuf.WriteString(joined)
+					s.emit(AgentEvent{
+						Type:         EventThinkingDelta,
+						TurnID:       tid,
+						MessageID:    msgID,
+						ThinkingKind: "text",
+						Delta:        joined,
+					})
+				} else if enc, _ := item["encrypted_content"].(string); enc != "" {
+					s.emit(AgentEvent{
+						Type:         EventThinkingDelta,
+						TurnID:       tid,
+						MessageID:    msgID,
+						ThinkingKind: "redacted",
+					})
+				}
+			}
+			return
+		}
 		if itemType == "commandExecution" || itemType == "fileChange" || itemType == "mcpToolCall" {
 			callID, _ := item["id"].(string)
 			status, _ := item["status"].(string)
