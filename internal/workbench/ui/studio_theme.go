@@ -217,6 +217,20 @@ func formatResetCountdown(resetUnix int64) string {
 		}
 		return fmt.Sprintf("%dm", mins)
 	}
+	if mins >= 24*60 {
+		d := mins / (24 * 60)
+		remMins := mins % (24 * 60)
+		h := remMins / 60
+		m := remMins % 60
+		switch {
+		case h == 0 && m == 0:
+			return fmt.Sprintf("%dd", d)
+		case m == 0:
+			return fmt.Sprintf("%dd%dh", d, h)
+		default:
+			return fmt.Sprintf("%dd%dh%dm", d, h, m)
+		}
+	}
 	h := mins / 60
 	m := mins % 60
 	if m == 0 {

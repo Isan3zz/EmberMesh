@@ -392,17 +392,18 @@ func nodeDisplayName(node quota.PeerNode, aliases map[string]string) string {
 // nodeModelPool represents one quota pool (e.g. Antigravity's Gemini vs Claude & GPT)
 // with its own independent model list, 5h/weekly remaining percentages, and reset time.
 type nodeModelPool struct {
-	ID       string
-	Label    string
-	Models   []string
-	Pct5h    float64
-	PctWeek  float64
-	ResetStr string
-	Expiring bool
-	WinState string
+	ID           string
+	Label        string
+	Models       []string
+	Pct5h        float64
+	PctWeek      float64
+	ResetStr     string
+	WeekResetStr string
+	Expiring     bool
+	WinState     string
 }
 
-func extractWindowMeta(windows []quota.QuotaWindow) (pct5h, pctWeek float64, resetStr string, expiring bool, winState string) {
+func extractWindowMeta(windows []quota.QuotaWindow) (pct5h, pctWeek float64, resetStr, weekResetStr string, expiring bool, winState string) {
 	pct5h, pctWeek = -1, -1
 	winState = string(quota.WindowStateIdleUnstarted)
 	ps := &quota.ProviderStatus{Windows: windows}
@@ -417,6 +418,7 @@ func extractWindowMeta(windows []quota.QuotaWindow) (pct5h, pctWeek float64, res
 	for _, w := range windows {
 		if w.ID != quota.WindowID5h {
 			pctWeek = w.RemainingPct
+			weekResetStr = formatResetCountdown(w.ResetAtUnix)
 			break
 		}
 	}
@@ -438,37 +440,39 @@ func nodeModelPoolsForProvider(node quota.PeerNode, providerKey string) (pools [
 		if len(p.Pools) > 0 {
 			out := make([]nodeModelPool, 0, len(p.Pools))
 			for _, pool := range p.Pools {
-				p5, pw, rst, exp, st := extractWindowMeta(pool.Windows)
+				p5, pw, rst, wrst, exp, st := extractWindowMeta(pool.Windows)
 				lbl := strings.TrimSpace(pool.Label)
 				if lbl == "" {
 					lbl = pool.ID
 				}
 				out = append(out, nodeModelPool{
-					ID:       pool.ID,
-					Label:    lbl,
-					Models:   quota.FilterCodingModelsPreserveOrder(pool.AvailableModels),
-					Pct5h:    p5,
-					PctWeek:  pw,
-					ResetStr: rst,
-					Expiring: exp,
-					WinState: st,
+					ID:           pool.ID,
+					Label:        lbl,
+					Models:       quota.FilterCodingModelsPreserveOrder(pool.AvailableModels),
+					Pct5h:        p5,
+					PctWeek:      pw,
+					ResetStr:     rst,
+					WeekResetStr: wrst,
+					Expiring:     exp,
+					WinState:     st,
 				})
 			}
 			return out, true
 		}
-		p5, pw, rst, exp, st := extractWindowMeta(p.Windows)
+		p5, pw, rst, wrst, exp, st := extractWindowMeta(p.Windows)
 		mods := quota.FilterCodingModelsPreserveOrder(p.AvailableModels)
 		if len(mods) == 0 && !(node.IsSelf && p.TelemetrySource == "credential_only") {
 			mods = DefaultModelsForProvider(want)
 		}
 		return []nodeModelPool{{
-			ID:       want,
-			Models:   mods,
-			Pct5h:    p5,
-			PctWeek:  pw,
-			ResetStr: rst,
-			Expiring: exp,
-			WinState: st,
+			ID:           want,
+			Models:       mods,
+			Pct5h:        p5,
+			PctWeek:      pw,
+			ResetStr:     rst,
+			WeekResetStr: wrst,
+			Expiring:     exp,
+			WinState:     st,
 		}}, true
 	}
 	return nil, false

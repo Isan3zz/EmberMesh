@@ -539,18 +539,14 @@ func (c *StudioController) renderComputeNodeGroup(
 }
 
 func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPool) {
-	tip := "5h 窗口余量"
-	if pl.PctWeek >= 0 {
-		tip = "5h 窗口余量 / 周余量"
+	if pl.Pct5h < 0 && pl.PctWeek < 0 {
+		return
 	}
-	ui.Row().Shrink(0).Items(ui.Center).Gap(6).Hit(ui.ID(), tip).Tooltip(tip).Children(func() {
-		if pl.ResetStr != "" {
-			rCol := sp.Ink3
-			if pl.Expiring {
-				rCol = sp.AccAmber
-			}
-			ui.Text(pl.ResetStr).FontSize(10.5).Mono().Color(rCol)
-		}
+	tip := "5h 窗口余量（括号内为重置倒计时）"
+	if pl.PctWeek >= 0 {
+		tip = "5h 窗口余量 / 周余量（括号内为各自重置倒计时）"
+	}
+	ui.Row().Shrink(0).Items(ui.Center).Gap(2).Hit(ui.ID(), tip).Tooltip(tip).Children(func() {
 		if pl.Pct5h >= 0 {
 			pctCol := sp.AccEmerald
 			if pl.Pct5h <= 0 {
@@ -558,13 +554,24 @@ func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPo
 			} else if pl.Pct5h <= 20 || pl.Expiring {
 				pctCol = sp.AccAmber
 			}
-			ui.Row().Shrink(0).Items(ui.Center).Gap(3).Children(func() {
-				ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
-				if pl.PctWeek >= 0 {
-					ui.Text("/").FontSize(10).Mono().Color(sp.Ink4)
-					ui.Text(formatCompactPct(pl.PctWeek)).FontSize(10.5).Mono().Color(sp.Ink3)
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
+			if pl.ResetStr != "" {
+				rCol := sp.Ink3
+				if pl.Expiring {
+					rCol = sp.AccAmber
 				}
-			})
+				ui.Text("(" + pl.ResetStr + ")").FontSize(10).Mono().Color(rCol)
+			}
+		}
+		if pl.PctWeek >= 0 {
+			if pl.Pct5h >= 0 {
+				ui.Text("/").FontSize(10).Mono().Color(sp.Ink4)
+			}
+			weekText := formatCompactPct(pl.PctWeek)
+			if pl.WeekResetStr != "" {
+				weekText += "(" + pl.WeekResetStr + ")"
+			}
+			ui.Text(weekText).FontSize(10).Mono().Color(sp.Ink3)
 		}
 	})
 }

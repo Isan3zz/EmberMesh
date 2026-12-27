@@ -3,6 +3,7 @@ package ui
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"embermesh/internal/quota"
 )
@@ -166,5 +167,21 @@ func TestComputePopoverRightEffortSubPane(t *testing.T) {
 	}
 	if c.state.Draft.Model != "claude-opus-5-5" || c.state.Draft.Effort != "" {
 		t.Fatalf("unexpected draft after non-effort model: %s / %q", c.state.Draft.Model, c.state.Draft.Effort)
+	}
+}
+
+func TestFormatResetCountdownDaysHoursMinutes(t *testing.T) {
+	now := time.Now()
+	gotShort := formatResetCountdown(now.Add(2*time.Hour + 43*time.Minute + 30*time.Second).Unix())
+	if gotShort != "2h43m" {
+		t.Fatalf("short countdown = %q, want 2h43m", gotShort)
+	}
+	gotWeek := formatResetCountdown(now.Add(6*24*time.Hour + 2*time.Hour + 20*time.Minute + 30*time.Second).Unix())
+	if gotWeek != "6d2h20m" {
+		t.Fatalf("weekly countdown = %q, want 6d2h20m", gotWeek)
+	}
+	gotExactDays := formatResetCountdown(now.Add(3*24*time.Hour + 30*time.Second).Unix())
+	if gotExactDays != "3d" {
+		t.Fatalf("exact days countdown = %q, want 3d", gotExactDays)
 	}
 }
