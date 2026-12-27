@@ -117,6 +117,7 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		permRequests: make(map[string]json.RawMessage),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
+		effort:       strings.TrimSpace(opts.Effort),
 		nativeID:     opts.ResumeNativeID,
 	}
 
@@ -217,6 +218,7 @@ type codexSession struct {
 	permMode     PermissionMode
 	nativeID     string
 	model        string
+	effort       string
 	turnID       string
 	closed       bool
 }
@@ -306,7 +308,11 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 	if strings.TrimSpace(input.Model) != "" {
 		s.model = strings.TrimSpace(input.Model)
 	}
+	if strings.TrimSpace(input.Effort) != "" {
+		s.effort = strings.TrimSpace(input.Effort)
+	}
 	model := s.model
+	effort := s.effort
 	threadID := s.nativeID
 	permMode := s.permMode
 	s.turnID = input.TurnID
@@ -326,6 +332,9 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 	}
 	if model != "" {
 		params["model"] = model
+	}
+	if effort != "" {
+		params["effort"] = effort
 	}
 
 	_, err := s.callRPC(ctx, "turn/start", params)

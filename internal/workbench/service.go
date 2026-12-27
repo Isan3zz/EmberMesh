@@ -320,6 +320,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		WorkDir:        workDir,
 		WorkspaceMode:  draft.WorkspaceMode,
 		Model:          draft.Model,
+		Effort:         draft.Effort,
 		PermissionMode: draft.PermissionMode,
 		RouteScope:     draft.RouteScope,
 		TargetNodeID:   draft.TargetNodeID,
@@ -388,6 +389,7 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 		GatewayBaseURL: baseURL,
 		GatewayToken:   th.SessionToken,
 		Model:          th.Model,
+		Effort:         th.Effort,
 		PermissionMode: harness.PermissionMode(th.PermissionMode),
 		ResumeNativeID: th.NativeSessionID,
 		RuntimeDir:     runtimeDir,
@@ -419,6 +421,7 @@ func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
 		TurnID: turnID,
 		Text:   text,
 		Model:  th.Model,
+		Effort: th.Effort,
 	})
 }
 

@@ -36,6 +36,7 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 				ui.Row().FillWidth().PadX(12).PadTop(4).PadBottom(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 					ui.Row().Items(ui.Center).Gap(5).Children(func() {
 						c.renderUnifiedComputeSelector(pal, sp)
+						c.renderEffortSelector(sp)
 						c.renderPermissionModePill(sp)
 
 						atBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
@@ -203,6 +204,10 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	}
 
 	dotCol := studioNodeDotColor(sp, scope, selectedNode)
+	displayModel, _ := SplitModelEffortSuffix(model)
+	if displayModel == "" {
+		displayModel = model
+	}
 
 	anchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
 		Hit(ui.ID(), "选择算力节点与模型").
@@ -212,7 +217,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		emui.StatusDot(6, dotCol)
 		ui.Text(nodeLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
-		ui.Text(model).FontSize(11.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Text(displayModel).FontSize(11.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
 		if pct >= 0 {
 			ui.Text("·").FontSize(11).Color(sp.Ink4)
 			ui.Text(formatCompactPct(pct)).FontSize(11).Mono().Color(sp.Ink3)
@@ -223,6 +228,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
+		c.state.ShowEffortPopover = false
 		c.state.ShowComputePopover = !c.state.ShowComputePopover
 		c.state.EditingAliasNodeID = ""
 	}
@@ -436,18 +442,21 @@ func (c *StudioController) renderComputeNodeGroup(
 				return
 			}
 
+			families := GroupModelsByEffort(models, providerKey)
+			curBase, _ := SplitModelEffortSuffix(curModel)
+
 			ui.Column().FillWidth().Gap(3).Children(func() {
-				for _, m := range models {
-					modelID := m
-					selected := isPinnedNode && curModel == modelID
+				for _, famItem := range families {
+					fam := famItem
+					selected := isPinnedNode && strings.EqualFold(curBase, fam.BaseID)
 					row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
-						Hit(ui.ID(), "选择模型 "+nodeKey+" "+modelID).
+						Hit(ui.ID(), "选择模型 "+nodeKey+" "+fam.BaseID).
 						Hover(ui.Look{}.Background(sp.BgHover))
 					if selected {
 						row.Background(sp.BgActive).Border(1, sp.LineStrong)
 					}
 					row.Children(func() {
-						ui.Text(modelID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+						ui.Text(fam.BaseID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
 						ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
 							if pct >= 0 {
 								ui.Row().Width(42).Children(func() {
@@ -461,9 +470,78 @@ func (c *StudioController) renderComputeNodeGroup(
 						})
 					})
 					if row.Clicked() {
-						c.selectNodeAndModel(node, modelID)
+						c.selectNodeAndFamily(node, fam)
 					}
 				}
 			})
 		})
+}
+
+func (c *StudioController) renderEffortSelector(sp StudioPalette) {
+	_, _, curModel := c.state.currentRoute()
+	ag := c.state.activeAgent()
+	rawModels := c.state.activeNodeModelsForProvider(ag.ProviderKey)
+	families := GroupModelsByEffort(rawModels, ag.ProviderKey)
+	if curModel == "" && len(families) > 0 {
+		curModel = families[0].DefaultModel
+	}
+	fam, activeEff, _, _ := ResolveModelAndEffort(families, curModel, c.state.currentEffort())
+	if len(fam.Efforts) == 0 {
+		return
+	}
+
+	shortCN, _ := EffortDisplayLabel(activeEff)
+	anchor := ui.Row().Height(26).PadX(7).Radius(7).Items(ui.Center).Gap(4).Shrink(0).
+		Hit(ui.ID(), "选择思考强度").
+		Tooltip("切换当前模型的思考推理强度（" + fam.BaseID + "）").
+		Hover(ui.Look{}.Background(sp.BgHover))
+	anchor.Children(func() {
+		ui.Text("思考").FontSize(11).Color(sp.Ink3)
+		ui.Text(shortCN).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
+	})
+	if anchor.Clicked() {
+		c.state.ShowComputePopover = false
+		c.state.ShowEffortPopover = !c.state.ShowEffortPopover
+	}
+
+	ui.Popover(anchor, &c.state.ShowEffortPopover, ui.PopoverSpec{
+		Side:    style.PopoverTop,
+		Width:   190,
+		Padding: 0,
+	}, func() {
+		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
+			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Text("思考强度").FontSize(11.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text(fam.BaseID).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+				for _, e := range fam.Efforts {
+					eff := e
+					lblCN, lblEN := EffortDisplayLabel(eff)
+					selected := eff == activeEff
+					row := ui.Row().FillWidth().PadX(8).PadY(6).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
+						Hit(ui.ID(), "思考强度 "+eff).
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if selected {
+						row.Background(sp.BgActive)
+					}
+					row.Children(func() {
+						ui.Row().Items(ui.Center).Gap(6).Children(func() {
+							ui.Text(lblCN).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
+							ui.Text(lblEN).FontSize(10.5).Mono().Color(sp.Ink3)
+						})
+						if selected {
+							ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+						}
+					})
+					if row.Clicked() {
+						_, concrete := fam.ResolveEffort(eff)
+						c.selectEffort(eff, concrete)
+					}
+				}
+			})
+		})
+	})
 }

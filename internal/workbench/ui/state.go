@@ -85,6 +85,7 @@ type DraftChatState struct {
 	AvailableBranches []string
 	WorkspaceMode     store.WorkspaceMode
 	Model             string
+	Effort            string
 	RouteScope        string // "failover" | "manual" | "smart_burn"
 	TargetNodeID      string // "" or "self" or peer NodeID
 	FailoverEnabled   bool
@@ -213,6 +214,7 @@ type StudioState struct {
 	ShowProjectMenu    bool
 	ShowBranchMenu     bool
 	ShowComputePopover bool
+	ShowEffortPopover  bool
 	ShowLendingDrawer  bool
 	ShowSettingsModal  bool
 	SettingsTab        SettingsTab
@@ -339,6 +341,21 @@ func (s *StudioState) currentRoute() (scope, targetNodeID, model string) {
 		scope = "failover"
 	}
 	return scope, s.Draft.TargetNodeID, s.Draft.Model
+}
+
+func (s *StudioState) currentEffort() string {
+	if th := s.activeThread(); th != nil {
+		if strings.TrimSpace(th.Effort) != "" {
+			return strings.TrimSpace(th.Effort)
+		}
+		_, emb := SplitModelEffortSuffix(th.Model)
+		return emb
+	}
+	if strings.TrimSpace(s.Draft.Effort) != "" {
+		return strings.TrimSpace(s.Draft.Effort)
+	}
+	_, emb := SplitModelEffortSuffix(s.Draft.Model)
+	return emb
 }
 
 func nodeDisplayName(node quota.PeerNode, aliases map[string]string) string {

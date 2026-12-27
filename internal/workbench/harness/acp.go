@@ -137,6 +137,10 @@ func (d *ACPDriver) startWithCommand(
 		return nil, fmt.Errorf("acp: start %s: %w", binary, err)
 	}
 
+	thoughtLevel := strings.TrimSpace(opts.Effort)
+	if thoughtLevel == "" {
+		thoughtLevel = strings.TrimSpace(d.ThoughtLevel)
+	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &acpSession{
 		kind:         d.Kind(),
@@ -151,7 +155,7 @@ func (d *ACPDriver) startWithCommand(
 		permRequests: make(map[string]json.RawMessage),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
-		thoughtLevel: d.ThoughtLevel,
+		thoughtLevel: thoughtLevel,
 		cleanupDirs:  cleanupDirs,
 	}
 
@@ -229,11 +233,11 @@ func (d *ACPDriver) startWithCommand(
 			"modelId":   strings.TrimSpace(opts.Model),
 		})
 	}
-	if strings.TrimSpace(d.ThoughtLevel) != "" {
+	if thoughtLevel != "" {
 		_, _ = s.callRPC(initCtx, "session/set_config_option", map[string]any{
 			"sessionId": s.NativeSessionID(),
 			"configId":  "thought_level",
-			"value":     strings.TrimSpace(d.ThoughtLevel),
+			"value":     thoughtLevel,
 		})
 	}
 
@@ -250,7 +254,7 @@ func (d *ACPDriver) startWithCommand(
 		Harness:         s.kind,
 		NativeSessionID: s.NativeSessionID(),
 		ModelApplied:    appliedModel,
-		Effort:          d.ThoughtLevel,
+		Effort:          thoughtLevel,
 		Capabilities:    caps,
 	})
 	return s, nil
@@ -405,6 +409,20 @@ func (s *acpSession) callRPCInternal(ctx context.Context, method string, params 
 func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 	if strings.TrimSpace(input.Model) != "" {
 		_ = s.SetModel(ctx, input.Model)
+	}
+	if eff := strings.TrimSpace(input.Effort); eff != "" {
+		s.stateMu.Lock()
+		prev := s.thoughtLevel
+		s.thoughtLevel = eff
+		sid := s.nativeID
+		s.stateMu.Unlock()
+		if eff != prev && sid != "" {
+			_, _ = s.callRPC(ctx, "session/set_config_option", map[string]any{
+				"sessionId": sid,
+				"configId":  "thought_level",
+				"value":     eff,
+			})
+		}
 	}
 
 	s.stateMu.Lock()

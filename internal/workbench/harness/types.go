@@ -43,6 +43,7 @@ type StartOptions struct {
 	GatewayBaseURL string // e.g. http://127.0.0.1:17890
 	GatewayToken   string // Per-session 32B random hex session_token
 	Model          string // Optional initial model override
+	Effort         string // Optional thinking/reasoning effort ("low"|"medium"|"high"|"xhigh"|"max")
 	PermissionMode PermissionMode
 	ResumeNativeID string // Native CLI session/thread ID for resume
 	RuntimeDir     string // Per-user protected runtime directory for temporary settings files
@@ -53,6 +54,7 @@ type PromptInput struct {
 	TurnID      string
 	Text        string
 	Model       string // Optional turn-level model override
+	Effort      string // Optional turn-level thinking/reasoning effort override
 	Attachments []Attachment
 }
 

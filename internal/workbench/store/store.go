@@ -49,6 +49,7 @@ type ThreadMeta struct {
 	WorkspaceMode   WorkspaceMode `json:"workspace_mode"`
 	NativeSessionID string        `json:"native_session_id,omitempty"`
 	Model           string        `json:"model,omitempty"`
+	Effort          string        `json:"effort,omitempty"`          // "low" | "medium" | "high" | "xhigh" | "max"
 	PermissionMode  string        `json:"permission_mode,omitempty"` // "ask" | "accept_edits" | "auto"
 	RouteScope      string        `json:"route_scope,omitempty"`     // "inherit" | "manual" | "failover" | "smart_burn"
 	TargetNodeID    string        `json:"target_node_id,omitempty"`

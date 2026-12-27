@@ -91,6 +91,9 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 	if strings.TrimSpace(opts.Model) != "" {
 		args = append(args, "--model", strings.TrimSpace(opts.Model))
 	}
+	if eff := strings.TrimSpace(opts.Effort); eff != "" {
+		args = append(args, "--effort", eff)
+	}
 	if strings.TrimSpace(opts.ResumeNativeID) != "" {
 		args = append(args, "--resume", strings.TrimSpace(opts.ResumeNativeID))
 	}

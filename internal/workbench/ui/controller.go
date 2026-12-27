@@ -544,10 +544,15 @@ func (c *StudioController) switchAgent(agentKind string) {
 	c.state.ActiveAgentKind = agentKind
 	// Switch to most recent thread for this Agent or direct Draft New Chat page.
 	c.state.ActiveThreadID = ""
+	c.state.ShowComputePopover = false
+	c.state.ShowEffortPopover = false
 	ag := c.state.activeAgent()
-	defModels := DefaultModelsForProvider(ag.ProviderKey)
-	if len(defModels) > 0 {
+	if fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey); len(fams) > 0 {
+		c.state.Draft.Model = fams[0].DefaultModel
+		c.state.Draft.Effort = fams[0].DefaultEffort
+	} else if defModels := DefaultModelsForProvider(ag.ProviderKey); len(defModels) > 0 {
 		c.state.Draft.Model = defModels[0]
+		c.state.Draft.Effort = ""
 	}
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
@@ -598,6 +603,49 @@ func (c *StudioController) cycleThemeAsync() {
 				})
 			}
 		}()
+	}
+}
+
+func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFamilyOption) {
+	eff, concrete := fam.ResolveEffort(c.state.currentEffort())
+	if node.IsSelf || node.IsApproved {
+		c.setPendingEffort(eff)
+	}
+	c.selectNodeAndModel(node, concrete)
+}
+
+func (c *StudioController) setPendingEffort(effort string) {
+	if th := c.state.activeThread(); th != nil {
+		th.Effort = effort
+	} else {
+		c.state.Draft.Effort = effort
+	}
+}
+
+func (c *StudioController) selectEffort(effort, concreteModel string) {
+	c.state.ShowEffortPopover = false
+	eff := strings.TrimSpace(effort)
+	if th := c.state.activeThread(); th != nil {
+		prevModel := th.Model
+		th.Effort = eff
+		if concreteModel != "" {
+			th.Model = concreteModel
+		}
+		thCopy := *th
+		if c.st != nil {
+			if saved, err := c.st.UpsertThread(thCopy); err == nil {
+				*th = saved
+				thCopy = saved
+			}
+		}
+		if concreteModel != "" && concreteModel != prevModel && c.hooks.SwitchModel != nil {
+			go func() { _ = c.hooks.SwitchModel(thCopy, concreteModel) }()
+		}
+		return
+	}
+	c.state.Draft.Effort = eff
+	if concreteModel != "" {
+		c.state.Draft.Model = concreteModel
 	}
 }
 
