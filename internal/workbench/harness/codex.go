@@ -78,6 +78,7 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		"--config", `model_providers.embermesh.wire_api="responses"`,
 		"--config", `model_providers.embermesh.supports_websockets=false`,
 		"--config", `model_providers.embermesh.env_key="EMBERMESH_LOCAL_TOKEN"`,
+		"--config", `model_reasoning_summary="auto"`,
 		"app-server",
 	)
 
@@ -332,6 +333,7 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 		"input":          []map[string]string{{"type": "text", "text": input.Text}},
 		"approvalPolicy": codexApprovalPolicy(permMode),
 		"sandbox":        "workspace-write",
+		"summary":        "auto",
 	}
 	if model != "" {
 		params["model"] = model
@@ -486,6 +488,19 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			})
 		}
 
+	case "item/reasoning/summaryPartAdded":
+		if thinkBuf.Len() > 0 && !strings.HasSuffix(thinkBuf.String(), "\n\n") {
+			thinkBuf.WriteString("\n\n")
+			msgID, _ := params["itemId"].(string)
+			s.emit(AgentEvent{
+				Type:         EventThinkingDelta,
+				TurnID:       tid,
+				MessageID:    msgID,
+				ThinkingKind: "text",
+				Delta:        "\n\n",
+			})
+		}
+
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		delta, _ := params["delta"].(string)
 		msgID, _ := params["itemId"].(string)
@@ -562,6 +577,15 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 						case map[string]any:
 							if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
 								parts = append(parts, t)
+							}
+						}
+					}
+				}
+				if len(parts) == 0 {
+					if rawContent, ok := item["content"].([]any); ok {
+						for _, entry := range rawContent {
+							if sVal, ok := entry.(string); ok && strings.TrimSpace(sVal) != "" {
+								parts = append(parts, sVal)
 							}
 						}
 					}

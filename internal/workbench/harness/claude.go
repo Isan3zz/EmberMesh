@@ -87,6 +87,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		"-p",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
+		"--include-partial-messages",
 		"--verbose",
 		"--permission-prompt-tool", "stdio",
 		"--settings", settingsPath,
@@ -531,6 +532,13 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 			return
 		}
 		switch cb["type"] {
+		case "thinking":
+			s.emit(AgentEvent{
+				Type:         EventThinkingDelta,
+				TurnID:       tid,
+				MessageID:    *activeMsgID,
+				ThinkingKind: "empty",
+			})
 		case "redacted_thinking":
 			s.emit(AgentEvent{
 				Type:         EventThinkingDelta,

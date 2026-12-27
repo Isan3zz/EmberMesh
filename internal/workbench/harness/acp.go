@@ -680,7 +680,9 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 		case "agent_thought_chunk":
 			txt := extractACPContentText(upd["content"])
 			tKind := "text"
-			if txt == "" {
+			if isACPRedactedThinking(upd["content"]) {
+				tKind = "redacted"
+			} else if txt == "" {
 				tKind = "empty"
 			} else if !outsideTurn {
 				s.stateMu.Lock()
@@ -854,12 +856,23 @@ func (s *acpSession) writeRPCError(id json.RawMessage, code int, message string)
 	})
 }
 
+func isACPRedactedThinking(raw any) bool {
+	if m, ok := raw.(map[string]any); ok {
+		typ, _ := m["type"].(string)
+		return typ == "redacted_thinking" || typ == "redacted"
+	}
+	return false
+}
+
 func extractACPContentText(raw any) string {
 	switch v := raw.(type) {
 	case string:
 		return v
 	case map[string]any:
 		if t, _ := v["text"].(string); t != "" {
+			return t
+		}
+		if t, _ := v["thinking"].(string); t != "" {
 			return t
 		}
 		if inner, ok := v["content"]; ok {

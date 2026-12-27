@@ -732,6 +732,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 					if evCopy.ModelApplied != "" {
 						msg.ModelApplied = evCopy.ModelApplied
 					}
+					if strings.HasPrefix(evCopy.StopReason, "error:") {
+						msg.ExitBanner = strings.TrimSpace(strings.TrimPrefix(evCopy.StopReason, "error:"))
+					}
 					if evCopy.Attribution != nil {
 						msg.Attribution = &wbui.QuotaAttributionBadge{
 							PrimaryModel:       evCopy.Attribution.PrimaryModel,
