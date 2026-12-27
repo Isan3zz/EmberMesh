@@ -362,7 +362,7 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 
 	// Click "新建对话" opens direct Draft New Chat page and lets us switch base branch.
 	studioClickHit(t, driver, "新建对话")
-	if !studioHasText(driver, "开始新的 Codex 对话") {
+	if !studioHasText(driver, "Codex 已就绪") {
 		t.Fatal("expected direct Draft New Chat welcome view")
 	}
 	studioClickHit(t, driver, "选择基线分支")

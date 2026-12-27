@@ -75,7 +75,7 @@ func TestStudioVisualLayoutAndOptionalScreenshots(t *testing.T) {
 		},
 	})
 	ctrl.State().DiffOpen = true
-	ctrl.State().TerminalOpen = true
+	ctrl.State().TerminalOpen = false
 	ctrl.State().MessagesByThread[th1.ID] = buildDemoAuditMessages()
 
 	outDir := os.Getenv("EMBERMESH_VISUAL_AUDIT_DIR")

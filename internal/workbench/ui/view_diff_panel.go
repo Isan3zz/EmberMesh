@@ -213,8 +213,8 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 					d.RefreshAsync(onUpdated)
 				}
 
-				// Unified / Split segmented pill
-				ui.Row().Pad(2).Radius(7).Background(sp.BgPill).Border(1, sp.LineSubtle).Items(ui.Center).Gap(2).Children(func() {
+				// Unified / Split borderless segmented pill
+				ui.Row().Pad(2).Radius(7).Background(sp.BgPill).Items(ui.Center).Gap(2).Children(func() {
 					for _, opt := range []struct {
 						lbl string
 						val components.CodeDiffLayout

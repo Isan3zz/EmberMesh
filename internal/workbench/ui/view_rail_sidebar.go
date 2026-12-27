@@ -83,7 +83,7 @@ func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDes
 
 	tip := desc.Name
 	if bestPct >= 0 {
-		tip = fmt.Sprintf("%s（%s · 网格最高余量 %.0f%%）", desc.Name, desc.Protocol, bestPct)
+		tip = fmt.Sprintf("%s · 网格最高余量 %.0f%%", desc.Name, bestPct)
 	}
 
 	fg := sp.Ink3
@@ -126,45 +126,44 @@ func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDes
 }
 
 // renderThreadSidebar renders the prototype 244px project-grouped conversation sidebar.
-func (c *StudioController) renderThreadSidebar(pal emui.EmberPalette) {
+func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 	sp := c.studioPalette()
 	ag := c.state.activeAgent()
 	bestPct := c.bestPoolQuotaForProvider(ag.ProviderKey)
-	subText := ag.Protocol
+	subText := "网格算力就绪"
 	if bestPct >= 0 {
-		subText = fmt.Sprintf("%s · 池最高 %.0f%%", ag.Protocol, bestPct)
+		subText = fmt.Sprintf("可用余量最高 %.0f%%", bestPct)
 	}
 
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
-		// Agent Identity + 2-column primary action buttons
+		// Agent Identity + Soft Cindy/T3 New Chat & compact Add Project icon button
 		ui.Column().FillWidth().PadX(12).PadTop(12).PadBottom(10).Gap(10).Children(func() {
 			ui.Column().FillWidth().Gap(2).Children(func() {
 				ui.Text(ag.Name).FontSize(13).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
-				ui.Text(subText).FontSize(11).Mono().Color(sp.Ink3).Ellipsis()
+				ui.Text(subText).FontSize(11).Color(sp.Ink3).Ellipsis()
 			})
 
 			ui.Row().FillWidth().Gap(6).Children(func() {
-				newChatBtn := ui.Row().Grow(1).Height(32).PadX(8).Center().Radius(8).Gap(5).
-					Background(sp.BtnPrimaryBg).
+				newChatBtn := ui.Row().Grow(1).Height(32).PadX(10).Items(ui.Center).Radius(8).Gap(7).
+					Background(sp.BgActive).Border(1, sp.LineSubtle).
 					Hit(ui.ID(), "新建对话").
 					Tooltip("直接打开新对话页面").
-					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+					Hover(ui.Look{}.Background(sp.BgHover))
 				newChatBtn.Children(func() {
-					ui.Icon(IconPlus).Size(13, 13).Color(sp.BtnPrimaryFg)
-					ui.Text("新建对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+					ui.Icon(IconPlus).Size(13, 13).Color(sp.Ink2)
+					ui.Text("新建对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 				})
 				if newChatBtn.Clicked() {
 					c.openNewDraftChat("")
 				}
 
-				newProjBtn := ui.Row().Grow(1).Height(32).PadX(8).Center().Radius(8).Gap(5).
-					Background(sp.BgPill).Border(1, sp.LineSubtle).
+				newProjBtn := ui.Row().Size(32, 32).Center().Radius(8).Shrink(0).
+					Border(1, sp.LineSubtle).
 					Hit(ui.ID(), "新建项目").
 					Tooltip("导入本地仓库或新建项目目录").
-					Hover(ui.Look{}.Background(sp.BgActive))
+					Hover(ui.Look{}.Background(sp.BgHover))
 				newProjBtn.Children(func() {
-					ui.Icon(IconFolderPlus).Size(13, 13).Color(sp.Ink2)
-					ui.Text("新建项目").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink2)
+					ui.Icon(IconFolderPlus).Size(14, 14).Color(sp.Ink2)
 				})
 				if newProjBtn.Clicked() {
 					c.state.NewProjError = ""
@@ -339,15 +338,17 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 				if pct >= 0 {
 					ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pctCol)
 				}
-				delBtn := ui.Row().Size(16, 16).Center().Radius(4).
-					Hit(ui.ID(), "删除会话 "+th.Title).
-					Tooltip("删除会话").
-					Hover(ui.Look{}.Background(sp.TintRose))
-				delBtn.Children(func() {
-					ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink4)
-				})
-				if delBtn.Clicked() {
-					c.deleteThread(th.ID)
+				if isSelected {
+					delBtn := ui.Row().Size(16, 16).Center().Radius(4).
+						Hit(ui.ID(), "删除会话 "+th.Title).
+						Tooltip("删除会话").
+						Hover(ui.Look{}.Background(sp.TintRose))
+					delBtn.Children(func() {
+						ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
+					})
+					if delBtn.Clicked() {
+						c.deleteThread(th.ID)
+					}
 				}
 			})
 		})

@@ -78,13 +78,12 @@ func (c *StudioController) renderContextBar(sp StudioPalette) {
 			} else if p, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
 				workDir = p.Path
 			}
-			ideBtn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
-				Background(sp.BgPill).Border(1, sp.LineSubtle).
+			ideBtn := ui.Row().Height(28).PadX(9).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
 				Hit(ui.ID(), "在外部编辑器中打开").
 				Tooltip("在外部编辑器中打开当前工作区").
-				Hover(ui.Look{}.Background(sp.BgActive))
+				Hover(ui.Look{}.Background(sp.BgHover))
 			ideBtn.Children(func() {
-				ui.Icon(IconExternalLink).Size(13, 13).Color(sp.Ink2)
+				ui.Icon(IconExternalLink).Size(13, 13).Color(sp.Ink3)
 				ui.Text("VS Code").FontSize(11.5).Color(sp.Ink2)
 			})
 			if ideBtn.Clicked() && c.hooks.OpenInIDE != nil && workDir != "" {
@@ -114,14 +113,13 @@ func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
 			wmLabel = "Worktree"
 			wmDot = sp.AccEmerald
 		}
-		wmBtn := ui.Row().Height(28).PadX(9).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
-			Background(sp.BgPill).Border(1, sp.LineSubtle).
+		wmBtn := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
 			Hit(ui.ID(), "切换工作区模式").
 			Tooltip("切换工作区模式：隔离 Worktree 或 直接工作区").
-			Hover(ui.Look{}.Background(sp.BgActive))
+			Hover(ui.Look{}.Background(sp.BgHover))
 		wmBtn.Children(func() {
 			emui.StatusDot(6, wmDot)
-			ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink2)
+			ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
 		})
 		if wmBtn.Clicked() && canWorktree {
 			if isWT {
@@ -139,10 +137,9 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 		projLabel = selected.Name
 	}
 
-	projAnchor := ui.Row().Height(28).PadX(9).Radius(8).Items(ui.Center).Gap(6).Shrink(0).
-		Background(sp.BgPill).Border(1, sp.LineDefault).
+	projAnchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(6).Shrink(0).
 		Hit(ui.ID(), "选择项目下拉").
-		Hover(ui.Look{}.Background(sp.BgActive))
+		Hover(ui.Look{}.Background(sp.BgHover))
 	projAnchor.Children(func() {
 		ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink2)
 		ui.Text(projLabel).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
@@ -224,10 +221,9 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 		brLabel = b
 	}
 
-	brAnchor := ui.Row().Height(28).PadX(9).Radius(8).Items(ui.Center).Gap(6).Shrink(0).
-		Background(sp.BgPill).Border(1, sp.LineDefault).
+	brAnchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(6).Shrink(0).
 		Hit(ui.ID(), "选择基线分支").
-		Hover(ui.Look{}.Background(sp.BgActive))
+		Hover(ui.Look{}.Background(sp.BgHover))
 	brAnchor.Children(func() {
 		ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink2)
 		ui.Text(brLabel).FontSize(12).Mono().Color(sp.Ink1)
@@ -330,7 +326,6 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 				})
 		}
 		ui.Row().Height(26).PadX(8).Radius(7).Items(ui.Center).Gap(5).
-			Background(sp.BgPill).Border(1, sp.LineSubtle).
 			Children(func() {
 				emui.StatusDot(5.5, wmDot)
 				ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
@@ -342,11 +337,9 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 	ag := c.state.activeAgent()
 	projName := "未选择项目"
 	isGit := false
-	projPath := ""
 	if p, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
 		projName = p.Name
 		isGit = p.IsGitRepo
-		projPath = p.Path
 	}
 	br := c.state.Draft.BaseBranch
 	if br == "" {
@@ -370,13 +363,13 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 		}
 	}
 
-	workSummary := fmt.Sprintf("非 Git 目录 · 将在 %s 直接工作", projPath)
+	modeText := "直接工作区"
+	if isGit && c.state.Draft.WorkspaceMode == store.WorkspaceModeWorktree {
+		modeText = "隔离 Worktree"
+	}
+	subLine := fmt.Sprintf("%s · %s · %s", projName, nodeLabel, modeText)
 	if isGit {
-		if c.state.Draft.WorkspaceMode == store.WorkspaceModeWorktree {
-			workSummary = fmt.Sprintf("首条消息发送后，将基于 %s 自动创建同盘隔离 Worktree", br)
-		} else {
-			workSummary = fmt.Sprintf("首条消息发送后，将在项目目录的 %s 分支直接工作", br)
-		}
+		subLine = fmt.Sprintf("%s / %s · %s · %s", projName, br, nodeLabel, modeText)
 	}
 
 	starters := []struct{ label, prompt string }{
@@ -391,43 +384,24 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 	}
 
 	ui.Column().Grow(1).FillWidth().Center().PadX(24).Children(func() {
-		ui.Column().MaxWidth(540).FillWidth().Items(ui.Center).Gap(14).Children(func() {
-			// Official Agent brand mark in 48x48 elevated rounded card
-			ui.Row().Size(48, 48).Center().Radius(14).
-				Background(sp.BgElevated).Border(1, sp.LineDefault).
+		ui.Column().MaxWidth(540).FillWidth().Items(ui.Center).Gap(16).Children(func() {
+			// Airy Cindy-style brand mark halo (no heavy card clutter)
+			ui.Row().Size(50, 50).Center().Radius(16).
+				Background(sp.BgPill).
 				Children(func() {
 					ui.Icon(ag.Icon).Size(24, 24).Color(accent)
 				})
 
 			ui.Column().Items(ui.Center).Gap(6).Children(func() {
-				ui.Text("开始新的 " + ag.Name + " 对话").FontSize(18).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-				ui.Text("在上方选择已建立的项目与已有分支，在下方选定算力节点与模型即可直接发问。").
-					FontSize(12.5).Color(sp.Ink2)
+				ui.Text(ag.Name + " 已就绪").FontSize(20).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text(subLine).FontSize(12.5).Color(sp.Ink3)
 			})
 
-			// Live Context Summary Card (matches prototype)
-			ui.Column().FillWidth().PadX(16).PadY(12).Radius(12).Gap(6).
-				Background(sp.BgElevated).Border(1, sp.LineSubtle).
-				Children(func() {
-					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
-						ui.Row().Items(ui.Center).Gap(6).Children(func() {
-							emui.StatusDot(6, sp.AccEmerald)
-							ui.Text(projName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
-							if isGit {
-								ui.Text("/").FontSize(12).Color(sp.Ink4)
-								ui.Text(br).FontSize(12).Mono().Color(sp.Ink1)
-							}
-						})
-						ui.Text(nodeLabel + " · " + ag.Protocol).FontSize(11).Mono().Color(sp.Ink3)
-					})
-					ui.Wrap(workSummary).FontSize(11.5).LineHeight(17).Color(sp.Ink3)
-				})
-
-			// Quick Starter Prompt Pills
-			ui.Row().Items(ui.Center).Gap(8).Children(func() {
+			// Whisper-light Starter Prompt Pills
+			ui.Row().Items(ui.Center).Gap(8).PadTop(6).Children(func() {
 				for _, st := range starters {
 					item := st
-					pill := ui.Row().Height(30).PadX(12).Center().Radius(99).
+					pill := ui.Row().Height(30).PadX(14).Center().Radius(99).
 						Background(sp.BgPill).Border(1, sp.LineSubtle).
 						Hit(ui.ID(), "快捷提示 "+item.label).
 						Hover(ui.Look{}.Background(sp.BgActive))

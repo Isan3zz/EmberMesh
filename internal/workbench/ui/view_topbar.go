@@ -84,42 +84,38 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 	}
 
 	dotCol := sp.AccEmerald
-	modeText := "Attach"
+	meta := ""
 	switch c.state.BridgeMode {
-	case bridge.ModeEmbedded:
-		modeText = "Embedded"
 	case bridge.ModeReconnecting:
 		dotCol = sp.AccAmber
-		modeText = "重连中"
+		meta = "重连中"
 	case bridge.ModeDegraded:
 		dotCol = sp.AccRose
-		modeText = "已断开"
-	}
-
-	meta := modeText
-	if bestLatency > 0 {
-		meta = fmt.Sprintf("P2P %dms · %s", bestLatency, modeText)
+		meta = "已断开"
+	default:
+		if bestLatency > 0 {
+			meta = fmt.Sprintf("%dms", bestLatency)
+		}
 	}
 	kbd := "Ctrl+K"
 	if runtime.GOOS == "darwin" {
 		kbd = "⌘K"
 	}
 
-	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(8).
-		Background(sp.BgPill).Border(1, sp.LineSubtle).
+	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).
 		Hit(ui.ID(), "打开命令面板").
 		Tooltip("打开命令面板 (" + kbd + ")").
-		Hover(ui.Look{}.Background(sp.BgActive))
+		Hover(ui.Look{}.Background(sp.BgHover))
 	btn.Children(func() {
 		ui.Row().Items(ui.Center).Gap(6).Children(func() {
 			emui.StatusDot(6, dotCol)
-			ui.Text(fmt.Sprintf("Mesh · %d 节点", onlineNodes)).FontSize(11.5).Color(sp.Ink1)
+			ui.Text(fmt.Sprintf("Mesh · %d 节点", onlineNodes)).FontSize(11.5).Color(sp.Ink2)
 		})
-		ui.Row().Width(1).Height(12).Background(sp.LineDefault)
-		ui.Text(meta).FontSize(11.5).Mono().Color(sp.Ink3)
-		ui.Row().PadX(6).PadY(1.5).Radius(4).Background(sp.BgCanvas).Border(1, sp.LineSubtle).Children(func() {
-			ui.Text(kbd).FontSize(10).Mono().Color(sp.Ink3)
-		})
+		if meta != "" {
+			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
+			ui.Text(meta).FontSize(11.5).Mono().Color(sp.Ink3)
+		}
+		ui.Text(kbd).FontSize(10.5).Mono().Color(sp.Ink4)
 	})
 	if btn.Clicked() {
 		c.openCommandPalette()
@@ -187,17 +183,16 @@ func (c *StudioController) renderLendingCapsule(sp StudioPalette) {
 		dotCol = sp.AccSky
 	}
 
-	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).
-		Background(sp.BgPill).Border(1, sp.LineSubtle).
+	btn := ui.Row().Height(28).PadX(9).Radius(7).Items(ui.Center).Gap(6).
 		Hit(ui.ID(), "本机出借主权").
 		Tooltip("调整本机算力出借策略或一键掐断外部借用").
-		Hover(ui.Look{}.Background(sp.BgActive))
+		Hover(ui.Look{}.Background(sp.BgHover))
 	btn.Children(func() {
 		emui.StatusDot(6, dotCol)
-		ui.Text(label).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
-		ui.Row().PadX(6).PadY(1).Radius(99).Background(sp.TintSky).Children(func() {
+		ui.Text(label).FontSize(11.5).Color(sp.Ink2)
+		if activeStreams > 0 {
 			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(10.5).Mono().Color(sp.AccSky)
-		})
+		}
 	})
 	if btn.Clicked() {
 		c.state.ShowLendingDrawer = !c.state.ShowLendingDrawer

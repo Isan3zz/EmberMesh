@@ -21,9 +21,9 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 	failoverOn := scope != "manual"
 
 	ui.Column().FillWidth().Items(ui.Center).PadX(24).PadTop(4).PadBottom(16).Background(sp.BgCanvas).Children(func() {
-		// Floating rounded-16 Composer Card (exact prototype .composer-shell)
-		ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Radius(16).
-			Background(sp.BgComposer).Border(1, sp.LineDefault).Shadow(gfx.ShadowMD).
+		// Floating rounded-18 Composer Card (Airy Cindy/T3 Style)
+		ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Radius(18).
+			Background(sp.BgComposer).Border(1, sp.LineDefault).
 			Children(func() {
 				// Seamless borderless multiline input area inside rounded-16 Composer Card
 				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
@@ -156,7 +156,6 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	nodeLabel := "本机"
 	pct := -1.0
 	resetStr := ""
-	winState := string(quota.WindowStateIdleUnstarted)
 
 	if scope == "smart_burn" {
 		nodeLabel = "临期优先"
@@ -173,7 +172,6 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 					resetStr = rStr
 					cp := n
 					selectedNode = &cp
-					_, _, winState, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
 				}
 			}
 		}
@@ -182,7 +180,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 			n := snap.Self
 			selectedNode = &n
 			nodeLabel = nodeDisplayName(n, snap.NodeAliases)
-			_, pct, winState, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
+			_, pct, _, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
 			_, _, resetStr, _ = nodeQuotaMeta(n, ag.ProviderKey)
 		} else {
 			for _, p := range snap.Peers {
@@ -190,7 +188,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 					cp := p
 					selectedNode = &cp
 					nodeLabel = nodeDisplayName(cp, snap.NodeAliases)
-					_, pct, winState, _ = modelsAndQuotaForNode(cp, ag.ProviderKey)
+					_, pct, _, _ = modelsAndQuotaForNode(cp, ag.ProviderKey)
 					_, _, resetStr, _ = nodeQuotaMeta(cp, ag.ProviderKey)
 					break
 				}
@@ -206,24 +204,20 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 
 	dotCol := studioNodeDotColor(sp, scope, selectedNode)
 
-	anchor := ui.Row().Height(28).PadLeft(9).PadRight(7).Radius(99).Items(ui.Center).Gap(5).Shrink(0).
-		Background(sp.BgPill).Border(1, sp.LineDefault).
+	anchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
 		Hit(ui.ID(), "选择算力节点与模型").
 		Tooltip("一步切换算力节点、模型与转移策略（0 进程重启）").
-		Hover(ui.Look{}.Background(sp.BgActive))
+		Hover(ui.Look{}.Background(sp.BgHover))
 	anchor.Children(func() {
 		emui.StatusDot(6, dotCol)
-		ui.Text(nodeLabel).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink2)
-		ui.Text("/").FontSize(11).Color(sp.Ink4)
-		ui.Text(model).FontSize(11).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Text(nodeLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
+		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
+		ui.Text(model).FontSize(11.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
 		if pct >= 0 {
-			ui.Row().Width(1).Height(11).Background(sp.LineDefault)
-			ui.Row().Width(26).Children(func() {
-				emui.QuotaProgressBar(pal, pct, winState, 3)
-			})
-			ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+			ui.Text("·").FontSize(11).Color(sp.Ink4)
+			ui.Text(formatCompactPct(pct)).FontSize(11).Mono().Color(sp.Ink3)
 			if resetStr != "" {
-				ui.Text(resetStr).FontSize(10).Mono().Color(sp.Ink3)
+				ui.Text(resetStr).FontSize(10.5).Mono().Color(sp.Ink4)
 			}
 		}
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
@@ -245,18 +239,12 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp StudioPalette, scope, targetNodeID, curModel string) {
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
-	sessTag := "/_s/draft"
-	if th := c.state.activeThread(); th != nil && th.SessionID != "" {
-		sessTag = "/_s/" + th.SessionID
-	}
 
 	ui.Column().FillWidth().Background(sp.BgPopover).Radius(14).Children(func() {
-		// Header: "Claude · 选择节点与模型" + "/_s/sess_xxxx"
+		// Header: "Claude · 选择节点与模型" + clean human caption (no internal /_s/ jargon)
 		ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-			ui.Row().PadX(8).PadY(2).Radius(6).Background(sp.BgPill).Children(func() {
-				ui.Text(sessTag).FontSize(10.5).Mono().Color(sp.Ink3)
-			})
+			ui.Text("本会话独立生效").FontSize(11).Color(sp.Ink3)
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 

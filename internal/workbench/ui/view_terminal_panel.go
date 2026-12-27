@@ -191,19 +191,18 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 
 				ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 					envDot := sp.Ink3
-					envLbl := "~term 路由未注入"
+					envLbl := "未共享算力"
 					if inject {
 						envDot = sp.AccAmber
-						envLbl = "~term 路由已注入"
+						envLbl = "共享本会话算力"
 					}
 					envBtn := ui.Row().Height(22).PadX(8).Radius(6).Items(ui.Center).Gap(5).
-						Background(sp.BgPill).Border(1, sp.LineSubtle).
 						Hit(ui.ID(), "切换终端路由注入").
-						Tooltip("将该线程的 /_s/<sid>~term 算力路由注入终端环境变量，与对话归属隔离").
-						Hover(ui.Look{}.Background(sp.BgActive))
+						Tooltip("让终端内执行的命令自动共享本会话所选的算力节点").
+						Hover(ui.Look{}.Background(sp.BgHover))
 					envBtn.Children(func() {
 						emui.StatusDot(5.5, envDot)
-						ui.Text(envLbl).FontSize(10.5).Mono().Color(sp.Ink2)
+						ui.Text(envLbl).FontSize(11).Color(sp.Ink2)
 					})
 					if envBtn.Clicked() {
 						t.mu.Lock()

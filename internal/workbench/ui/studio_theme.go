@@ -72,28 +72,28 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 	if pal.IsDark {
 		return StudioPalette{
 			IsDark:           true,
-			BgRail:           gfx.RGB(8, 8, 10),   // #08080A
-			BgApp:            gfx.RGB(10, 10, 12), // #0A0A0C
-			BgSidebar:        gfx.RGB(14, 14, 17), // #0E0E11
-			BgCanvas:         gfx.RGB(17, 17, 20), // #111114
-			BgElevated:       gfx.RGB(22, 22, 26), // #16161A
-			BgPopover:        gfx.RGB(24, 24, 29), // #18181D
-			BgComposer:       gfx.RGB(21, 21, 25), // #151519
-			BgCode:           gfx.RGB(12, 12, 15), // #0C0C0F
-			BgTerminal:       gfx.RGB(11, 11, 14), // #0B0B0E
-			BgHover:          gfx.RGBA(255, 255, 255, 0.048),
-			BgActive:         gfx.RGBA(255, 255, 255, 0.082),
-			BgPill:           gfx.RGBA(255, 255, 255, 0.05),
-			BgUserBubble:     gfx.RGB(27, 27, 33), // #1B1B21
+			BgRail:           gfx.RGB(13, 14, 17), // #0D0E11
+			BgApp:            gfx.RGB(15, 16, 20), // #0F1014
+			BgSidebar:        gfx.RGB(17, 18, 22), // #111216
+			BgCanvas:         gfx.RGB(21, 22, 27), // #15161B
+			BgElevated:       gfx.RGB(27, 29, 36), // #1B1D24
+			BgPopover:        gfx.RGB(28, 30, 38), // #1C1E26
+			BgComposer:       gfx.RGB(27, 28, 34), // #1B1C22
+			BgCode:           gfx.RGB(16, 17, 21), // #101115
+			BgTerminal:       gfx.RGB(15, 16, 20), // #0F1014
+			BgHover:          gfx.RGBA(255, 255, 255, 0.045),
+			BgActive:         gfx.RGBA(255, 255, 255, 0.075),
+			BgPill:           gfx.RGBA(255, 255, 255, 0.04),
+			BgUserBubble:     gfx.RGB(32, 34, 42), // #20222A
 			LineSubtle:       gfx.RGBA(255, 255, 255, 0.055),
 			LineDefault:      gfx.RGBA(255, 255, 255, 0.085),
 			LineStrong:       gfx.RGBA(255, 255, 255, 0.14),
-			Ink1:             gfx.RGB(244, 244, 246), // #F4F4F6
-			Ink2:             gfx.RGB(168, 168, 179), // #A8A8B3
-			Ink3:             gfx.RGB(108, 108, 120), // #6C6C78
-			Ink4:             gfx.RGB(75, 75, 85),    // #4B4B55
-			BtnPrimaryBg:     gfx.RGB(244, 244, 246), // #F4F4F6
-			BtnPrimaryFg:     gfx.RGB(10, 10, 12),    // #0A0A0C
+			Ink1:             gfx.RGB(237, 237, 240), // #EDEDF0
+			Ink2:             gfx.RGB(156, 156, 168), // #9C9CA8
+			Ink3:             gfx.RGB(102, 103, 117), // #666775
+			Ink4:             gfx.RGB(70, 71, 82),    // #464752
+			BtnPrimaryBg:     gfx.RGB(237, 237, 240), // #EDEDF0
+			BtnPrimaryFg:     gfx.RGB(17, 18, 22),    // #111216
 			AccEmerald:       gfx.RGB(52, 211, 153),  // #34D399
 			AccAmber:         gfx.RGB(245, 158, 11),  // #F59E0B
 			AccOrange:        gfx.RGB(249, 115, 22),  // #F97316
@@ -105,37 +105,37 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 			TintOrange:       gfx.RGBA(249, 115, 22, 0.11),
 			TintRose:         gfx.RGBA(251, 113, 133, 0.11),
 			TintSky:          gfx.RGBA(56, 189, 248, 0.10),
-			BrandSquircleBg:  gfx.RGB(32, 35, 41),
-			BrandSquircleBd:  gfx.RGBA(255, 255, 255, 0.10),
+			BrandSquircleBg:  gfx.RGB(32, 34, 42),
+			BrandSquircleBd:  gfx.RGBA(255, 255, 255, 0.08),
 			AgentClaude:      gfx.RGB(217, 119, 87),  // #D97757
-			AgentCodex:       gfx.RGB(52, 211, 153),  // #34D399
-			AgentAntigravity: gfx.RGB(96, 165, 250),  // #60A5FA
+			AgentCodex:       gfx.RGB(16, 163, 127),  // #10A37F
+			AgentAntigravity: gfx.RGB(59, 130, 246),  // #3B82F6
 			AgentCustom:      gfx.RGB(167, 139, 250), // #A78BFA
 		}
 	}
 	return StudioPalette{
 		IsDark:           false,
-		BgRail:           gfx.RGB(236, 236, 239), // #ECECEF
-		BgApp:            gfx.RGB(243, 243, 245), // #F3F3F5
-		BgSidebar:        gfx.RGB(246, 246, 248), // #F6F6F8
+		BgRail:           gfx.RGB(240, 239, 233), // #F0EFE9
+		BgApp:            gfx.RGB(245, 244, 239), // #F5F4EF
+		BgSidebar:        gfx.RGB(246, 245, 240), // #F6F5F0
 		BgCanvas:         gfx.RGB(255, 255, 255), // #FFFFFF
-		BgElevated:       gfx.RGB(255, 255, 255), // #FFFFFF
+		BgElevated:       gfx.RGB(250, 249, 246), // #FAF9F6
 		BgPopover:        gfx.RGB(255, 255, 255), // #FFFFFF
 		BgComposer:       gfx.RGB(255, 255, 255), // #FFFFFF
-		BgCode:           gfx.RGB(248, 248, 250), // #F8F8FA
-		BgTerminal:       gfx.RGB(20, 20, 24),    // #141418 (always-dark terminal surface)
-		BgHover:          gfx.RGBA(15, 15, 20, 0.048),
-		BgActive:         gfx.RGBA(15, 15, 20, 0.082),
-		BgPill:           gfx.RGBA(15, 15, 20, 0.045),
-		BgUserBubble:     gfx.RGB(243, 243, 246), // #F3F3F6
-		LineSubtle:       gfx.RGBA(15, 15, 20, 0.065),
-		LineDefault:      gfx.RGBA(15, 15, 20, 0.095),
-		LineStrong:       gfx.RGBA(15, 15, 20, 0.16),
-		Ink1:             gfx.RGB(17, 17, 20),    // #111114
-		Ink2:             gfx.RGB(82, 82, 92),    // #52525C
-		Ink3:             gfx.RGB(131, 131, 144), // #838390
-		Ink4:             gfx.RGB(176, 176, 188), // #B0B0BC
-		BtnPrimaryBg:     gfx.RGB(20, 20, 24),    // #141418
+		BgCode:           gfx.RGB(250, 249, 246), // #FAF9F6
+		BgTerminal:       gfx.RGB(21, 22, 27),    // #15161B
+		BgHover:          gfx.RGBA(28, 25, 23, 0.045),
+		BgActive:         gfx.RGBA(28, 25, 23, 0.075),
+		BgPill:           gfx.RGBA(28, 25, 23, 0.04),
+		BgUserBubble:     gfx.RGB(244, 243, 238), // #F4F3EE
+		LineSubtle:       gfx.RGBA(28, 25, 23, 0.07),
+		LineDefault:      gfx.RGBA(28, 25, 23, 0.105),
+		LineStrong:       gfx.RGBA(28, 25, 23, 0.17),
+		Ink1:             gfx.RGB(24, 24, 27),    // #18181B
+		Ink2:             gfx.RGB(87, 83, 78),    // #57534E
+		Ink3:             gfx.RGB(140, 135, 127), // #8C877F
+		Ink4:             gfx.RGB(184, 179, 171), // #B8B3AB
+		BtnPrimaryBg:     gfx.RGB(24, 24, 27),    // #18181B
 		BtnPrimaryFg:     gfx.RGB(255, 255, 255), // #FFFFFF
 		AccEmerald:       gfx.RGB(5, 150, 105),   // #059669
 		AccAmber:         gfx.RGB(217, 119, 6),   // #D97706
@@ -148,11 +148,11 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 		TintOrange:       gfx.RGBA(234, 88, 12, 0.09),
 		TintRose:         gfx.RGBA(225, 29, 72, 0.08),
 		TintSky:          gfx.RGBA(2, 132, 199, 0.08),
-		BrandSquircleBg:  gfx.RGB(250, 250, 252),
-		BrandSquircleBd:  gfx.RGBA(15, 15, 20, 0.12),
+		BrandSquircleBg:  gfx.RGB(250, 249, 246),
+		BrandSquircleBd:  gfx.RGBA(28, 25, 23, 0.10),
 		AgentClaude:      gfx.RGB(217, 119, 87), // #D97757
 		AgentCodex:       gfx.RGB(16, 163, 127), // #10A37F
-		AgentAntigravity: gfx.RGB(37, 99, 235),  // #2563EB
+		AgentAntigravity: gfx.RGB(59, 130, 246), // #3B82F6
 		AgentCustom:      gfx.RGB(124, 58, 237), // #7C3AED
 	}
 }
