@@ -36,7 +36,6 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 				ui.Row().FillWidth().PadX(12).PadTop(4).PadBottom(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 					ui.Row().Items(ui.Center).Gap(5).Children(func() {
 						c.renderUnifiedComputeSelector(pal, sp)
-						c.renderEffortSelector(sp)
 						c.renderPermissionModePill(sp)
 
 						atBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
@@ -142,8 +141,7 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
-		c.state.ShowComputePopover = false
-		c.state.ShowEffortPopover = false
+		c.closeComputePopover()
 		c.state.ShowPermissionPopover = !c.state.ShowPermissionPopover
 	}
 
@@ -254,16 +252,26 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	if displayModel == "" {
 		displayModel = model
 	}
+	rawModels := c.state.activeNodeModelsForProvider(ag.ProviderKey)
+	activeFam, activeEff, _, _ := ResolveModelAndEffort(GroupModelsByEffort(rawModels, ag.ProviderKey), model, c.state.currentEffort())
+	effortBadge := ""
+	if len(activeFam.Efforts) > 0 && activeEff != "" {
+		effortBadge, _ = EffortDisplayLabel(activeEff)
+	}
 
 	anchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
 		Hit(ui.ID(), "选择算力节点与模型").
-		Tooltip("一步切换算力节点、模型与转移策略（0 进程重启）").
+		Tooltip("一步切换算力节点、模型、思考强度与转移策略（0 进程重启）").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	anchor.Children(func() {
 		emui.StatusDot(6, dotCol)
 		ui.Text(nodeLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
 		ui.Text(displayModel).FontSize(11.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+		if effortBadge != "" {
+			ui.Text("·").FontSize(11).Color(sp.Ink4)
+			ui.Text(effortBadge).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink2)
+		}
 		if pct >= 0 {
 			ui.Text("·").FontSize(11).Color(sp.Ink4)
 			ui.Text(formatCompactPct(pct)).FontSize(11).Mono().Color(sp.Ink3)
@@ -274,126 +282,149 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
-		c.state.ShowEffortPopover = false
 		c.state.ShowPermissionPopover = false
-		c.state.ShowComputePopover = !c.state.ShowComputePopover
+		if c.state.ShowComputePopover {
+			c.closeComputePopover()
+		} else {
+			c.state.ShowComputePopover = true
+			c.state.ComputeEffortSubOpen = false
+			c.state.ComputeEffortFamily = nil
+		}
 		c.state.EditingAliasNodeID = ""
+	}
+	if !c.state.ShowComputePopover {
+		c.state.ComputeEffortSubOpen = false
+		c.state.ComputeEffortFamily = nil
+	}
+
+	showSubEffort := c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0
+	popW := float32(380)
+	if showSubEffort {
+		popW = 568
 	}
 
 	ui.Popover(anchor, &c.state.ShowComputePopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
-		Width:   420,
+		Align:   ui.Start,
+		Width:   popW,
 		Padding: 0,
 	}, func() {
-		c.renderComputePopoverBody(pal, sp, scope, targetNodeID, model)
+		c.renderComputePopoverBody(pal, sp, scope, targetNodeID, model, showSubEffort)
 	})
 }
 
-func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp StudioPalette, scope, targetNodeID, curModel string) {
+func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp StudioPalette, scope, targetNodeID, curModel string, showSubEffort bool) {
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
 
-	ui.Column().FillWidth().Background(sp.BgPopover).Radius(14).Children(func() {
-		// Header: "Claude · 选择节点与模型" + clean human caption (no internal /_s/ jargon)
-		ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
-			ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-			ui.Text("本会话独立生效").FontSize(11).Color(sp.Ink3)
-		})
-		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-
-		// 2-column strategy row: Smart Burn + Failover Toggle
-		ui.Row().FillWidth().PadX(12).PadY(10).Gap(8).Children(func() {
-			isSB := scope == "smart_burn"
-			sbBg := sp.BgPill
-			sbBd := sp.LineSubtle
-			if isSB {
-				sbBg = sp.TintOrange
-				sbBd = sp.AccOrange
-			}
-			sbCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
-				Background(sbBg).Border(1, sbBd).
-				Hit(ui.ID(), "临期优先策略").
-				Hover(ui.Look{}.Background(sp.BgActive))
-			sbCard.Children(func() {
-				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Row().Items(ui.Center).Gap(6).Children(func() {
-						ui.Icon(IconFlame).Size(13, 13).Color(sp.AccOrange)
-						ui.Text("临期优先").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
-					})
-					if isSB {
-						emui.StatusDot(6, sp.AccOrange)
-					}
-				})
-				ui.Text("自动烧最快重置的节点").FontSize(10.5).Color(sp.Ink3)
+	ui.Row().FillWidth().Background(sp.BgPopover).Radius(14).Items(ui.Stretch).Children(func() {
+		ui.Column().Width(380).Children(func() {
+			// Header: "Claude · 选择节点与模型" + clean human caption (no internal /_s/ jargon)
+			ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
+				ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text("本会话独立生效").FontSize(11).Color(sp.Ink3)
 			})
-			if sbCard.Clicked() {
-				c.selectSmartBurn()
-			}
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
-			failoverOn := scope == "failover"
-			foBg := sp.BgPill
-			foBd := sp.LineSubtle
-			if failoverOn {
-				foBg = sp.TintSky
-				foBd = sp.AccSky
-			}
-			foDesc := "429 / 锁机时无感换机"
-			if isSB {
-				foDesc = "已包含 · 点击切回指定节点转移"
-			} else if !failoverOn {
-				foDesc = "已关闭 · 严格锁定当前节点"
-			}
-			foCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
-				Background(foBg).Border(1, foBd).
-				Hit(ui.ID(), "切换自动转移").
-				Hover(ui.Look{}.Background(sp.BgActive))
-			foCard.Children(func() {
-				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-					ui.Row().Items(ui.Center).Gap(6).Children(func() {
-						ui.Icon(IconSwap).Size(13, 13).Color(sp.AccSky)
-						ui.Text("自动转移").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
-					})
-					if failoverOn || isSB {
-						emui.StatusDot(6, sp.AccSky)
-					}
-				})
-				ui.Text(foDesc).FontSize(10.5).Color(sp.Ink3)
-			})
-			if foCard.Clicked() {
-				c.toggleFailover(!failoverOn)
-			}
-		})
-
-		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-
-		// Machine-grouped Node x Model list
-		ui.Scroll().FillWidth().MaxHeight(265).Children(func() {
-			ui.Column().FillWidth().Pad(8).Gap(10).Children(func() {
-				var nodes []quota.PeerNode
-				var aliases map[string]string
-				if snap != nil {
-					nodes = append(nodes, snap.Self)
-					nodes = append(nodes, snap.Peers...)
-					aliases = snap.NodeAliases
-				} else {
-					nodes = append(nodes, quota.PeerNode{NodeID: "self", Hostname: "local", IsSelf: true, IsApproved: true, Online: true})
+			// 2-column strategy row: Smart Burn + Failover Toggle
+			ui.Row().FillWidth().PadX(12).PadY(10).Gap(8).Children(func() {
+				isSB := scope == "smart_burn"
+				sbBg := sp.BgPill
+				sbBd := sp.LineSubtle
+				if isSB {
+					sbBg = sp.TintOrange
+					sbBd = sp.AccOrange
 				}
-				for _, n := range nodes {
-					node := n
-					if !node.IsSelf && !node.Online {
-						continue
-					}
-					c.renderComputeNodeGroup(pal, sp, node, aliases, ag.ProviderKey, scope, targetNodeID, curModel)
+				sbCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
+					Background(sbBg).Border(1, sbBd).
+					Hit(ui.ID(), "临期优先策略").
+					Hover(ui.Look{}.Background(sp.BgActive))
+				sbCard.Children(func() {
+					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+						ui.Row().Items(ui.Center).Gap(6).Children(func() {
+							ui.Icon(IconFlame).Size(13, 13).Color(sp.AccOrange)
+							ui.Text("临期优先").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+						})
+						if isSB {
+							emui.StatusDot(6, sp.AccOrange)
+						}
+					})
+					ui.Text("自动烧最快重置的节点").FontSize(10.5).Color(sp.Ink3)
+				})
+				if sbCard.Clicked() {
+					c.selectSmartBurn()
+				}
+
+				failoverOn := scope == "failover"
+				foBg := sp.BgPill
+				foBd := sp.LineSubtle
+				if failoverOn {
+					foBg = sp.TintSky
+					foBd = sp.AccSky
+				}
+				foDesc := "429 / 锁机时无感换机"
+				if isSB {
+					foDesc = "已包含 · 点击切回指定节点转移"
+				} else if !failoverOn {
+					foDesc = "已关闭 · 严格锁定当前节点"
+				}
+				foCard := ui.Column().Grow(1).PadX(10).PadY(8).Radius(10).Gap(3).
+					Background(foBg).Border(1, foBd).
+					Hit(ui.ID(), "切换自动转移").
+					Hover(ui.Look{}.Background(sp.BgActive))
+				foCard.Children(func() {
+					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+						ui.Row().Items(ui.Center).Gap(6).Children(func() {
+							ui.Icon(IconSwap).Size(13, 13).Color(sp.AccSky)
+							ui.Text("自动转移").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+						})
+						if failoverOn || isSB {
+							emui.StatusDot(6, sp.AccSky)
+						}
+					})
+					ui.Text(foDesc).FontSize(10.5).Color(sp.Ink3)
+				})
+				if foCard.Clicked() {
+					c.toggleFailover(!failoverOn)
 				}
 			})
-		})
 
-		// Footer hint bar
-		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-		ui.Row().FillWidth().PadX(14).PadY(8).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
-			ui.Text("点击铅笔可重命名节点 · 热切不重启进程").FontSize(10.5).Color(sp.Ink3)
-			ui.Text("5h / 周余量").FontSize(10.5).Mono().Color(sp.Ink3)
-		})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+
+			// Machine-grouped Node x Model list
+			ui.Scroll().FillWidth().MaxHeight(265).Children(func() {
+				ui.Column().FillWidth().Pad(8).Gap(10).Children(func() {
+					var nodes []quota.PeerNode
+					var aliases map[string]string
+					if snap != nil {
+						nodes = append(nodes, snap.Self)
+						nodes = append(nodes, snap.Peers...)
+						aliases = snap.NodeAliases
+					} else {
+						nodes = append(nodes, quota.PeerNode{NodeID: "self", Hostname: "local", IsSelf: true, IsApproved: true, Online: true})
+					}
+					for _, n := range nodes {
+						node := n
+						if !node.IsSelf && !node.Online {
+							continue
+						}
+						c.renderComputeNodeGroup(pal, sp, node, aliases, ag.ProviderKey, scope, targetNodeID, curModel)
+					}
+				})
+			})
+
+			// Footer hint bar
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Row().FillWidth().PadX(14).PadY(8).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
+				ui.Text("点击模型可展开思考强度 · 热切不重启").FontSize(10.5).Color(sp.Ink3)
+				ui.Text("5h / 周余量").FontSize(10.5).Mono().Color(sp.Ink3)
+			})
+		}) // end left 380px column
+
+		if showSubEffort {
+			ui.Column().Width(1).Background(sp.LineSubtle)
+			c.renderComputeEffortSubPane(sp, *c.state.ComputeEffortFamily)
+		}
 	})
 }
 
@@ -486,7 +517,7 @@ func (c *StudioController) renderComputeNodeGroup(
 			ui.Column().FillWidth().Gap(6).Children(func() {
 				for _, plItem := range pools {
 					pl := plItem
-					c.renderComputePoolSection(pal, sp, node, nodeKey, providerKey, pl, multiPool, isPinnedNode, curBase)
+					c.renderComputePoolSection(sp, node, nodeKey, providerKey, pl, multiPool, isPinnedNode, curBase)
 				}
 			})
 		})
@@ -502,17 +533,24 @@ func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPo
 			ui.Text(pl.ResetStr).FontSize(10.5).Mono().Color(rCol)
 		}
 		if pl.Pct5h >= 0 {
-			qText := formatCompactPct(pl.Pct5h)
-			if pl.PctWeek >= 0 {
-				qText = fmt.Sprintf("%.0f%% / %.0f%%", pl.Pct5h, pl.PctWeek)
+			pctCol := sp.AccEmerald
+			if pl.Pct5h <= 0 {
+				pctCol = sp.AccRose
+			} else if pl.Pct5h <= 20 || pl.Expiring {
+				pctCol = sp.AccAmber
 			}
-			ui.Text(qText).FontSize(10.5).Mono().Color(sp.Ink2)
+			ui.Row().Shrink(0).Items(ui.Center).Gap(3).Children(func() {
+				ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
+				if pl.PctWeek >= 0 {
+					ui.Text("/").FontSize(10).Mono().Color(sp.Ink4)
+					ui.Text(formatCompactPct(pl.PctWeek)).FontSize(10.5).Mono().Color(sp.Ink3)
+				}
+			})
 		}
 	})
 }
 
 func (c *StudioController) renderComputePoolSection(
-	pal emui.EmberPalette,
 	sp StudioPalette,
 	node quota.PeerNode,
 	nodeKey, providerKey string,
@@ -530,14 +568,8 @@ func (c *StudioController) renderComputePoolSection(
 		}
 		if len(families) == 0 {
 			if pl.Pct5h >= 0 {
-				ui.Row().FillWidth().PadX(10).PadY(5).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+				ui.Row().FillWidth().PadX(10).PadY(5).Radius(8).Items(ui.Center).Children(func() {
 					ui.Text("暂无该子池推荐模型").FontSize(11).Color(sp.Ink3)
-					ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
-						ui.Row().Width(42).Children(func() {
-							emui.QuotaProgressBar(pal, pl.Pct5h, pl.WinState, 3)
-						})
-						ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Color(sp.Ink2)
-					})
 				})
 			}
 			return
@@ -545,6 +577,7 @@ func (c *StudioController) renderComputePoolSection(
 		for _, famItem := range families {
 			fam := famItem
 			selected := isPinnedNode && strings.EqualFold(curBase, fam.BaseID)
+			hasEfforts := len(fam.Efforts) > 0
 			row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
 				Hit(ui.ID(), "选择模型 "+nodeKey+" "+fam.BaseID).
 				Hover(ui.Look{}.Background(sp.BgHover))
@@ -553,15 +586,21 @@ func (c *StudioController) renderComputePoolSection(
 			}
 			row.Children(func() {
 				ui.Text(fam.BaseID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
-				ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
-					if pl.Pct5h >= 0 {
-						ui.Row().Width(42).Children(func() {
-							emui.QuotaProgressBar(pal, pl.Pct5h, pl.WinState, 3)
-						})
-						ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Color(sp.Ink2)
+				ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+					if selected && hasEfforts {
+						activeEff, _ := fam.ResolveEffort(c.state.currentEffort())
+						lblCN, _ := EffortDisplayLabel(activeEff)
+						ui.Text(lblCN).FontSize(10.5).Color(sp.Ink2)
 					}
 					if selected {
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+					}
+					if hasEfforts {
+						chevCol := sp.Ink4
+						if selected {
+							chevCol = sp.Ink2
+						}
+						ui.Icon(emui.IconChevronRight).Size(11, 11).Color(chevCol)
 					}
 				})
 			})
@@ -572,72 +611,44 @@ func (c *StudioController) renderComputePoolSection(
 	})
 }
 
-func (c *StudioController) renderEffortSelector(sp StudioPalette) {
-	_, _, curModel := c.state.currentRoute()
-	ag := c.state.activeAgent()
-	rawModels := c.state.activeNodeModelsForProvider(ag.ProviderKey)
-	families := GroupModelsByEffort(rawModels, ag.ProviderKey)
-	if curModel == "" && len(families) > 0 {
-		curModel = families[0].DefaultModel
-	}
-	fam, activeEff, _, _ := ResolveModelAndEffort(families, curModel, c.state.currentEffort())
-	if len(fam.Efforts) == 0 {
-		return
-	}
+func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam ModelFamilyOption) {
+	activeEff, _ := fam.ResolveEffort(c.state.currentEffort())
 
-	shortCN, _ := EffortDisplayLabel(activeEff)
-	anchor := ui.Row().Height(26).PadX(7).Radius(7).Items(ui.Center).Gap(4).Shrink(0).
-		Hit(ui.ID(), "选择思考强度").
-		Tooltip("切换当前模型的思考推理强度（" + fam.BaseID + "）").
-		Hover(ui.Look{}.Background(sp.BgHover))
-	anchor.Children(func() {
-		ui.Text("思考").FontSize(11).Color(sp.Ink3)
-		ui.Text(shortCN).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1)
-		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
-	})
-	if anchor.Clicked() {
-		c.state.ShowComputePopover = false
-		c.state.ShowPermissionPopover = false
-		c.state.ShowEffortPopover = !c.state.ShowEffortPopover
-	}
+	ui.Column().Width(187).Children(func() {
+		ui.Row().FillWidth().PadX(12).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
+			ui.Text("思考强度").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+		})
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
-	ui.Popover(anchor, &c.state.ShowEffortPopover, ui.PopoverSpec{
-		Side:    style.PopoverTop,
-		Width:   190,
-		Padding: 0,
-	}, func() {
-		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
-			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Text("思考强度").FontSize(11.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-				ui.Text(fam.BaseID).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
-			})
-			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-			ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
-				for _, e := range fam.Efforts {
-					eff := e
-					lblCN, lblEN := EffortDisplayLabel(eff)
-					selected := eff == activeEff
-					row := ui.Row().FillWidth().PadX(8).PadY(6).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
-						Hit(ui.ID(), "思考强度 "+eff).
-						Hover(ui.Look{}.Background(sp.BgHover))
-					if selected {
-						row.Background(sp.BgActive)
-					}
-					row.Children(func() {
-						ui.Row().Items(ui.Center).Gap(6).Children(func() {
-							ui.Text(lblCN).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
-							ui.Text(lblEN).FontSize(10.5).Mono().Color(sp.Ink3)
-						})
-						if selected {
-							ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
-						}
-					})
-					if row.Clicked() {
-						_, concrete := fam.ResolveEffort(eff)
-						c.selectEffort(eff, concrete)
-					}
+		ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
+			ui.Text(fam.BaseID).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+		})
+
+		ui.Column().FillWidth().Pad(6).Gap(3).Children(func() {
+			for _, e := range fam.Efforts {
+				eff := e
+				lblCN, lblEN := EffortDisplayLabel(eff)
+				selected := eff == activeEff
+				row := ui.Row().FillWidth().PadX(10).PadY(7).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(6).
+					Hit(ui.ID(), "思考强度 "+eff).
+					Hover(ui.Look{}.Background(sp.BgHover))
+				if selected {
+					row.Background(sp.BgActive).Border(1, sp.LineStrong)
 				}
-			})
+				row.Children(func() {
+					ui.Row().Items(ui.Center).Gap(6).Children(func() {
+						ui.Text(lblCN).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
+						ui.Text(lblEN).FontSize(10.5).Mono().Color(sp.Ink3)
+					})
+					if selected {
+						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+					}
+				})
+				if row.Clicked() {
+					_, concrete := fam.ResolveEffort(eff)
+					c.selectEffort(eff, concrete)
+				}
+			}
 		})
 	})
 }

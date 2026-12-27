@@ -584,10 +584,9 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowEffortPopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
+		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
 			c.state.ShowCommandPalette = false
-			c.state.ShowComputePopover = false
-			c.state.ShowEffortPopover = false
+			c.closeComputePopover()
 			c.state.ShowPermissionPopover = false
 			c.state.ShowProjectMenu = false
 			c.state.ShowBranchMenu = false
@@ -611,8 +610,7 @@ func (c *StudioController) switchAgent(agentKind string) {
 	c.state.ActiveAgentKind = agentKind
 	// Switch to most recent thread for this Agent or direct Draft New Chat page.
 	c.state.ActiveThreadID = ""
-	c.state.ShowComputePopover = false
-	c.state.ShowEffortPopover = false
+	c.closeComputePopover()
 	c.state.ShowPermissionPopover = false
 	ag := c.state.activeAgent()
 	if fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey); len(fams) > 0 {
@@ -674,12 +672,28 @@ func (c *StudioController) cycleThemeAsync() {
 	}
 }
 
+func (c *StudioController) closeComputePopover() {
+	c.state.ShowComputePopover = false
+	c.state.ComputeEffortSubOpen = false
+	c.state.ComputeEffortFamily = nil
+}
+
 func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFamilyOption) {
 	eff, concrete := fam.ResolveEffort(c.state.currentEffort())
+	keepOpen := len(fam.Efforts) > 0
 	if node.IsSelf || node.IsApproved {
 		c.setPendingEffort(eff)
 	}
-	c.selectNodeAndModel(node, concrete)
+	if !c.selectNodeAndModel(node, concrete, keepOpen) {
+		return
+	}
+	if keepOpen {
+		famCopy := fam
+		c.state.ComputeEffortFamily = &famCopy
+		c.state.ComputeEffortSubOpen = true
+	} else {
+		c.closeComputePopover()
+	}
 }
 
 func (c *StudioController) setPendingEffort(effort string) {
@@ -691,7 +705,7 @@ func (c *StudioController) setPendingEffort(effort string) {
 }
 
 func (c *StudioController) selectEffort(effort, concreteModel string) {
-	c.state.ShowEffortPopover = false
+	c.closeComputePopover()
 	eff := strings.TrimSpace(effort)
 	if th := c.state.activeThread(); th != nil {
 		prevModel := th.Model
@@ -721,7 +735,7 @@ func (c *StudioController) selectEffort(effort, concreteModel string) {
 	}
 }
 
-func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string) {
+func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string, keepPopoverOpen bool) bool {
 	scope := "failover"
 	if th := c.state.activeThread(); th != nil {
 		if th.RouteScope == "manual" {
@@ -733,14 +747,14 @@ func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string)
 
 	// Enforce corporate confidentiality approval on first switch to an unapproved external node.
 	if !node.IsSelf && !node.IsApproved {
-		c.state.ShowComputePopover = false
+		c.closeComputePopover()
 		c.state.PendingCompliance = &ComplianceRequest{
 			IsBatch:     false,
 			SingleNode:  node,
 			TargetModel: model,
 			Scope:       scope,
 		}
-		return
+		return false
 	}
 
 	targetID := "self"
@@ -748,7 +762,10 @@ func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string)
 		targetID = node.NodeID
 	}
 	c.applyComputeSelection(scope, targetID, model)
-	c.state.ShowComputePopover = false
+	if !keepPopoverOpen {
+		c.closeComputePopover()
+	}
+	return true
 }
 
 func (c *StudioController) selectSmartBurn() {
@@ -1244,7 +1261,7 @@ func (c *StudioController) rebuildCommandResults(query string) {
 				Label: "切换算力节点: " + name,
 				Run: func() {
 					_, _, curModel := c.state.currentRoute()
-					c.selectNodeAndModel(node, curModel)
+					c.selectNodeAndModel(node, curModel, false)
 				},
 			})
 		}

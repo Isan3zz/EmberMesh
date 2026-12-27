@@ -214,7 +214,8 @@ type StudioState struct {
 	ShowProjectMenu       bool
 	ShowBranchMenu        bool
 	ShowComputePopover    bool
-	ShowEffortPopover     bool
+	ComputeEffortSubOpen  bool
+	ComputeEffortFamily   *ModelFamilyOption
 	ShowPermissionPopover bool
 	ShowLendingDrawer     bool
 	ShowSettingsModal     bool

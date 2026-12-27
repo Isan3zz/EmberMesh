@@ -108,3 +108,50 @@ func TestNodeModelPoolsForProvider_IncludesAntigravityClaudeGPTPool(t *testing.T
 		t.Fatalf("nodeQuotaMetaForModel(gemini) = (%v, %v), want (96, 82)", p5, pw)
 	}
 }
+
+func TestComputePopoverRightEffortSubPane(t *testing.T) {
+	c := NewStudioController(newFakeBridge(), nil, StudioHooks{})
+	defer c.Close()
+
+	selfNode := quota.PeerNode{NodeID: "self", IsSelf: true, IsApproved: true, Online: true}
+	fams := GroupModelsByEffort([]string{
+		"gemini-4-neon-low",
+		"gemini-4-neon-high",
+		"gemini-4-neon-xhigh",
+		"claude-opus-5-5",
+	}, "gemini")
+	if len(fams) != 2 {
+		t.Fatalf("expected 2 families, got %d", len(fams))
+	}
+
+	// Selecting a model with efforts keeps the compute popover open and expands the right effort sub-list.
+	c.state.ShowComputePopover = true
+	c.selectNodeAndFamily(selfNode, fams[0])
+	if !c.state.ShowComputePopover || !c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily == nil {
+		t.Fatalf("expected right effort sub-pane open, got pop=%v sub=%v fam=%v",
+			c.state.ShowComputePopover, c.state.ComputeEffortSubOpen, c.state.ComputeEffortFamily)
+	}
+	if c.state.ComputeEffortFamily.BaseID != "gemini-4-neon" {
+		t.Fatalf("unexpected sub-pane family: %s", c.state.ComputeEffortFamily.BaseID)
+	}
+
+	// Picking an effort applies it and closes the compute popover + sub-pane.
+	_, concrete := fams[0].ResolveEffort("xhigh")
+	c.selectEffort("xhigh", concrete)
+	if c.state.ShowComputePopover || c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily != nil {
+		t.Fatalf("expected compute popover closed after selecting effort")
+	}
+	if c.state.Draft.Model != "gemini-4-neon-xhigh" || c.state.Draft.Effort != "xhigh" {
+		t.Fatalf("unexpected draft model/effort: %s / %s", c.state.Draft.Model, c.state.Draft.Effort)
+	}
+
+	// Selecting a model without efforts closes the compute popover immediately.
+	c.state.ShowComputePopover = true
+	c.selectNodeAndFamily(selfNode, fams[1])
+	if c.state.ShowComputePopover || c.state.ComputeEffortSubOpen {
+		t.Fatalf("expected popover closed immediately for model without efforts")
+	}
+	if c.state.Draft.Model != "claude-opus-5-5" || c.state.Draft.Effort != "" {
+		t.Fatalf("unexpected draft after non-effort model: %s / %q", c.state.Draft.Model, c.state.Draft.Effort)
+	}
+}
