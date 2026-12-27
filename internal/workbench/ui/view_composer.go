@@ -426,14 +426,7 @@ func (c *StudioController) renderComputePopoverBody(
 					}
 				})
 			})
-
-			// Footer hint bar
-			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-			ui.Row().FillWidth().PadX(14).PadY(8).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
-				ui.Text("点击模型可展开思考强度 · 热切不重启").FontSize(10.5).Color(sp.Ink3)
-				ui.Text("5h / 周余量").FontSize(10.5).Mono().Color(sp.Ink3)
-			})
-		}) // end left 380px column
+		}) // end left column
 
 		if showSubEffort && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0 {
 			subFam := *c.state.ComputeEffortFamily
@@ -546,7 +539,11 @@ func (c *StudioController) renderComputeNodeGroup(
 }
 
 func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPool) {
-	ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+	tip := "5h 窗口余量"
+	if pl.PctWeek >= 0 {
+		tip = "5h 窗口余量 / 周余量"
+	}
+	ui.Row().Shrink(0).Items(ui.Center).Gap(6).Hit(ui.ID(), tip).Tooltip(tip).Children(func() {
 		if pl.ResetStr != "" {
 			rCol := sp.Ink3
 			if pl.Expiring {
