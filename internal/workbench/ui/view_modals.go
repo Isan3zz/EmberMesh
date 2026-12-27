@@ -396,6 +396,9 @@ func (c *StudioController) renderCloseConfirmModal(pal emui.EmberPalette) {
 						allow := c.pendingAllow
 						c.pendingAllow = nil
 						c.persistLayoutPrefs()
+						if c.window != nil {
+							c.window.Hide()
+						}
 						if allow != nil {
 							allow()
 						}

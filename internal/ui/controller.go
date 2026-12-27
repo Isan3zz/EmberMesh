@@ -29,10 +29,11 @@ const (
 // ShellHooks connects the minimalist tray dashboard with the sibling Studio shell
 // running inside the exact same single EmberMesh process.
 type ShellHooks struct {
-	OpenStudio  func()
-	OnShowDash  func()
-	ActiveShell func() string // "studio" | "dashboard"
-	OnQuit      func()
+	OpenStudio        func()
+	OnShowDash        func()
+	ActiveShell       func() string // "studio" | "dashboard"
+	OnQuit            func()
+	CloseStudioWindow func()
 }
 
 // Controller bridges TrayBackend and the Viva native GPU window + status item loop.
@@ -42,11 +43,13 @@ type Controller struct {
 	lightTrayIcon []byte
 	startSilent   bool
 
-	vivaApp  *vapp.Application
-	window   *vapp.Window
-	tray     *vapp.StatusItem
-	wake     vapp.Invalidator
-	delivery vapp.Delivery
+	vivaApp        *vapp.Application
+	window         *vapp.Window
+	tray           *vapp.StatusItem
+	wake           vapp.Invalidator
+	delivery       vapp.Delivery
+	deliveryMu     sync.Mutex
+	activeDelivery *vapp.Delivery
 
 	snapSlot *vapp.Latest
 	traySlot *vapp.Latest
@@ -86,10 +89,28 @@ func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Cont
 		startSilent:   startSilent,
 		state:         newUIState(cfg, snap),
 	}
+	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
 	c.traySlot = c.delivery.NewLatest()
 	c.recomputeTheme()
 	return c
+}
+
+func (c *Controller) bindAppDelivery(d *vapp.Delivery) {
+	if d == nil {
+		return
+	}
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	if c.snapSlot != nil {
+		c.snapSlot.Release()
+	}
+	if c.traySlot != nil {
+		c.traySlot.Release()
+	}
+	c.activeDelivery = d
+	c.snapSlot = d.NewLatest()
+	c.traySlot = d.NewLatest()
 }
 
 // SetShellHooks wires unified single-process dual-shell callbacks onto this controller.
@@ -245,6 +266,10 @@ func (c *Controller) AttachWindowSync(cfg vapp.Config) vapp.Config {
 // inside the caller's single Viva Application loop.
 func (c *Controller) AttachApplication(application *vapp.Application, showOnStart bool) error {
 	c.vivaApp = application
+	// Multi-window Viva apps must dispatch cross-goroutine updates through Application.Delivery()
+	// (backed by a message-only wake window) rather than per-window Config.Delivery, which stalls
+	// whenever a window is hidden before WM_PAINT drains its pending redraw.
+	c.bindAppDelivery(application.Delivery())
 
 	installEmbeddedFonts()
 	c.recomputeTheme()
@@ -269,7 +294,6 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 			return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
 		},
 		Invalidator: &c.wake,
-		Delivery:    &c.delivery,
 		OnPointer:   c.handleWindowPointer,
 		OnDeactivate: func() gfx.EventResult {
 			pinned := true
@@ -611,7 +635,10 @@ func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 	if c.tray != nil {
 		c.tray.Remove()
 	}
+	c.hidePanel(false)
 	appRef := c.vivaApp
+	winRef := c.window
+	closeStudio := c.shellHooks.CloseStudioWindow
 	go func() {
 		if beforeShutdown != nil {
 			beforeShutdown()
@@ -619,6 +646,12 @@ func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 		_ = c.svc.Shutdown()
 		if appRef != nil {
 			appRef.Quit()
+		}
+		if winRef != nil {
+			winRef.Close()
+		}
+		if closeStudio != nil {
+			closeStudio()
 		}
 	}()
 }
@@ -628,15 +661,24 @@ func (c *Controller) postUI(fn func()) {
 		c.customPostUI(fn)
 		return
 	}
-	c.delivery.Post(func() {
+	c.deliveryMu.Lock()
+	d := c.activeDelivery
+	c.deliveryMu.Unlock()
+	if d == nil {
+		return
+	}
+	d.Post(func() {
 		fn()
 		c.wake.Invalidate()
 	})
 }
 
 func (c *Controller) postLatestSnapshot(fn func()) {
-	if c.snapSlot != nil {
-		c.delivery.PostLatest(c.snapSlot, func() {
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.snapSlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, func() {
 			fn()
 			c.wake.Invalidate()
 		})
@@ -646,8 +688,11 @@ func (c *Controller) postLatestSnapshot(fn func()) {
 }
 
 func (c *Controller) postLatestTray(fn func()) {
-	if c.traySlot != nil {
-		c.delivery.PostLatest(c.traySlot, fn)
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.traySlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, fn)
 	}
 }
 

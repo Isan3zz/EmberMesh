@@ -169,8 +169,9 @@ func run() error {
 				studioCtrl.HideWindow()
 			}
 		},
-		ActiveShell: func() string { v, _ := activeShell.Load().(string); return v },
-		OnQuit:      quitAll,
+		ActiveShell:       func() string { v, _ := activeShell.Load().(string); return v },
+		OnQuit:            quitAll,
+		CloseStudioWindow: studioCtrl.CloseWindow,
 	})
 
 	wakeFn := func(args []string) {

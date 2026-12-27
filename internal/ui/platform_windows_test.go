@@ -10,10 +10,15 @@ import (
 // TestFindAppWindowDoesNotLeakCallbacks exceeds Go's fixed 2000-slot Windows
 // syscall.NewCallback table to prove repeated window lookups never leak callbacks.
 func TestFindAppWindowDoesNotLeakCallbacks(t *testing.T) {
-	cachedAppHWND.Store(0)
+	enumMu.Lock()
+	clear(cachedHWNDs)
+	enumMu.Unlock()
+
 	const iterations = 2500
 	for i := 0; i < iterations; i++ {
-		_ = findAppWindow("EmberMesh-NonExistent-Window-Title")
+		if hwnd := findAppWindow("EmberMesh-NonExistent-Window-Title"); hwnd != 0 {
+			t.Fatalf("expected 0 for non-existent title (no cross-window fallback), got 0x%x", hwnd)
+		}
 	}
 
 	// Verify concurrent lookups remain synchronized and leak-free.
@@ -23,7 +28,9 @@ func TestFindAppWindowDoesNotLeakCallbacks(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 100; i++ {
-				_ = findAppWindow("EmberMesh-NonExistent-Window-Title")
+				if hwnd := findAppWindow("EmberMesh-NonExistent-Window-Title"); hwnd != 0 {
+					t.Errorf("expected 0 for non-existent title, got 0x%x", hwnd)
+				}
 			}
 		}()
 	}

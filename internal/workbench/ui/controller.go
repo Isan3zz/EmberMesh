@@ -54,10 +54,12 @@ type StudioController struct {
 	st    *store.Store
 	hooks StudioHooks
 
-	vivaApp  *vapp.Application
-	window   *vapp.Window
-	wake     vapp.Invalidator
-	delivery vapp.Delivery
+	vivaApp        *vapp.Application
+	window         *vapp.Window
+	wake           vapp.Invalidator
+	delivery       vapp.Delivery
+	deliveryMu     sync.Mutex
+	activeDelivery *vapp.Delivery
 
 	snapSlot   *vapp.Latest
 	streamSlot *vapp.Latest
@@ -151,6 +153,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		},
 	}
 
+	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
@@ -295,10 +298,30 @@ func (c *StudioController) PostUI(fn func()) {
 	c.postUI(fn)
 }
 
+func (c *StudioController) bindAppDelivery(d *vapp.Delivery) {
+	if d == nil {
+		return
+	}
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	if c.snapSlot != nil {
+		c.snapSlot.Release()
+	}
+	if c.streamSlot != nil {
+		c.streamSlot.Release()
+	}
+	c.activeDelivery = d
+	c.snapSlot = d.NewLatest()
+	c.streamSlot = d.NewLatest()
+}
+
 // PostLatestStream coalesces high-frequency streaming updates (text_delta / Diff / PTY) to at most once per frame.
 func (c *StudioController) PostLatestStream(fn func()) {
-	if c.streamSlot != nil {
-		c.delivery.PostLatest(c.streamSlot, func() {
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.streamSlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, func() {
 			fn()
 			c.wake.Invalidate()
 		})
@@ -308,15 +331,24 @@ func (c *StudioController) PostLatestStream(fn func()) {
 }
 
 func (c *StudioController) postUI(fn func()) {
-	c.delivery.Post(func() {
+	c.deliveryMu.Lock()
+	d := c.activeDelivery
+	c.deliveryMu.Unlock()
+	if d == nil {
+		return
+	}
+	d.Post(func() {
 		fn()
 		c.wake.Invalidate()
 	})
 }
 
 func (c *StudioController) postLatestSnapshot(fn func()) {
-	if c.snapSlot != nil {
-		c.delivery.PostLatest(c.snapSlot, func() {
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.snapSlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, func() {
 			fn()
 			c.wake.Invalidate()
 		})
@@ -375,6 +407,9 @@ func (c *StudioController) RefreshStoreData() {
 func (c *StudioController) AttachApplication(application *vapp.Application, showOnStart bool) error {
 	winIcon, _ := iconpng.Decode(assets.AppIconPNG)
 	c.vivaApp = application
+	// Multi-window Viva apps must dispatch updates via Application.Delivery() rather than
+	// per-window Config.Delivery, which stalls if the window is hidden before WM_PAINT drains.
+	c.bindAppDelivery(application.Delivery())
 	emui.InstallEmbeddedFonts()
 	c.recomputeTheme()
 
@@ -418,6 +453,7 @@ func (c *StudioController) AttachApplication(application *vapp.Application, show
 			c.Close()
 		},
 	})
+	winCfg.Delivery = nil
 
 	win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
 	if err != nil {
@@ -454,6 +490,13 @@ func (c *StudioController) HideWindow() {
 	})
 }
 
+// CloseWindow force-closes the native Studio window (bypassing OnCloseRequest) during full app exit.
+func (c *StudioController) CloseWindow() {
+	if c.window != nil {
+		c.window.Close()
+	}
+}
+
 // RequestQuit prompts for confirmation if external peers currently hold active borrowed
 // streams; otherwise invokes doQuit immediately to shut down the unified process.
 func (c *StudioController) RequestQuit(doQuit func()) {
@@ -468,6 +511,9 @@ func (c *StudioController) RequestQuit(doQuit func()) {
 			return
 		}
 		c.persistLayoutPrefs()
+		if c.window != nil {
+			c.window.Hide()
+		}
 		if doQuit != nil {
 			doQuit()
 		}
