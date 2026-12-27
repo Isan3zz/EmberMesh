@@ -353,9 +353,35 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	}
 
 	s.onThreadSelected(&th)
+	// Publish the user's message bubble and switch to the materialized thread BEFORE
+	// starting/streaming the agent turn so the user message is guaranteed to render above
+	// the assistant's reply (and gives instant visual feedback while the model thinks).
+	thCopy := th
+	userTurnID := store.NewID("turn")
+	s.withCtrl(func(c *wbui.StudioController) {
+		c.PostUI(func() {
+			c.RefreshStoreData()
+			c.State().ActiveThreadID = thCopy.ID
+			c.State().MessagesByThread[thCopy.ID] = append(c.State().MessagesByThread[thCopy.ID], &wbui.ChatMessage{
+				TurnID: userTurnID,
+				Role:   "user",
+				Text:   text,
+			})
+		})
+	})
+
 	if err := s.sendPrompt(th, text); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			_ = s.st.DeleteThread(th.ID)
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					delete(c.State().MessagesByThread, thCopy.ID)
+					if c.State().ActiveThreadID == thCopy.ID {
+						c.State().ActiveThreadID = ""
+					}
+					c.RefreshStoreData()
+				})
+			})
 			return nil, err
 		}
 		return &th, err
@@ -538,25 +564,32 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 		case harness.EventThinkingDelta:
 			partialThink.WriteString(ev.Delta)
 			evCopy := ev
+			fullThink := partialThink.String()
+			fullText := partialText.String()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostLatestStream(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
 					if evCopy.ThinkingKind == "redacted" {
 						msg.ThinkingKind = "redacted"
-					} else if evCopy.Delta != "" {
+					} else if fullThink != "" {
 						msg.ThinkingKind = "text"
-						msg.Thinking += evCopy.Delta
+						msg.Thinking = fullThink
+					}
+					if fullText != "" {
+						msg.Text = fullText
 					}
 				})
 			})
 
 		case harness.EventTextDelta:
 			partialText.WriteString(ev.Delta)
+			fullText := partialText.String()
+			fullThink := partialThink.String()
 			if time.Since(lastCheckpoint) >= 2*time.Second && s.st != nil && activeTurnID != "" {
 				lastCheckpoint = time.Now()
 				raw, _ := json.Marshal(map[string]string{
-					"text":     partialText.String(),
-					"thinking": partialThink.String(),
+					"text":     fullText,
+					"thinking": fullThink,
 				})
 				_ = s.st.SaveCheckpoint(th.ID, store.StoredEvent{
 					Seq:     ev.Seq,
@@ -569,7 +602,11 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostLatestStream(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					msg.Text += evCopy.Delta
+					if fullThink != "" && msg.ThinkingKind != "redacted" {
+						msg.ThinkingKind = "text"
+						msg.Thinking = fullThink
+					}
+					msg.Text = fullText
 				})
 			})
 
@@ -651,11 +688,20 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				s.st.ClearCheckpoint(th.ID)
 			}
 			evCopy := ev
+			finalText := partialText.String()
+			finalThink := partialThink.String()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
 					msg.Streaming = false
+					if finalText != "" {
+						msg.Text = finalText
+					}
+					if finalThink != "" && msg.ThinkingKind != "redacted" {
+						msg.ThinkingKind = "text"
+						msg.Thinking = finalThink
+					}
 					if evCopy.ModelApplied != "" {
 						msg.ModelApplied = evCopy.ModelApplied
 					}

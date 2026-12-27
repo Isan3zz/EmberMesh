@@ -1113,11 +1113,13 @@ func (c *StudioController) sendComposerMessage() {
 					c.RefreshStoreData()
 					c.state.ActiveThreadID = th.ID
 					c.persistLayoutPrefs()
-					c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
-						TurnID: store.NewID("turn"),
-						Role:   "user",
-						Text:   text,
-					})
+					if len(c.state.MessagesByThread[th.ID]) == 0 {
+						c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
+							TurnID: store.NewID("turn"),
+							Role:   "user",
+							Text:   text,
+						})
+					}
 				}
 			})
 		}()
