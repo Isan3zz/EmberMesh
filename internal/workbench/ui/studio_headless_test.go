@@ -487,7 +487,18 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 			before.X, before.Width, collapsed.X, collapsed.Width)
 	}
 
-	// 3rd click re-expands sub-list, then selecting an effort closes the popover cleanly.
+	// 3rd click re-expands sub-list, collapsing the node card collapses both node and sub-list cleanly.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	studioClickHit(t, driver, "折叠节点 self")
+	if !ctrl.State().CollapsedComputeNodes["self"] || ctrl.State().ComputeEffortSubOpen {
+		t.Fatalf("expected self node collapsed and effort sub-list closed, got collapsed=%v subOpen=%v",
+			ctrl.State().CollapsedComputeNodes["self"], ctrl.State().ComputeEffortSubOpen)
+	}
+	// Expand self node back, expand effort sub-list, then selecting an effort closes the popover cleanly.
+	studioClickHit(t, driver, "折叠节点 self")
+	if ctrl.State().CollapsedComputeNodes["self"] {
+		t.Fatal("expected self node expanded after 2nd toggle click")
+	}
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
 	studioClickHit(t, driver, "思考强度 max")
 	if ctrl.State().ShowComputePopover || ctrl.State().Draft.Effort != "max" {

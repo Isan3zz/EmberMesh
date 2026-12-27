@@ -469,6 +469,7 @@ func (c *StudioController) renderComputeNodeGroup(
 		roleLabel = "搭子机"
 	}
 	isPinnedNode := scope != "smart_burn" && ((node.IsSelf && (targetNodeID == "" || targetNodeID == "self" || targetNodeID == node.NodeID)) || (!node.IsSelf && targetNodeID == node.NodeID))
+	isCollapsed := c.state.CollapsedComputeNodes[nodeKey]
 
 	ui.Column().FillWidth().Pad(8).Gap(6).Radius(10).
 		Background(sp.BgPill).Border(1, sp.LineSubtle).
@@ -485,17 +486,39 @@ func (c *StudioController) renderComputeNodeGroup(
 				})
 			} else {
 				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-					ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
-						emui.StatusDot(6.5, dotCol)
-						ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
-						ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
-						if !node.IsSelf && node.LatencyMs > 0 {
-							ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).Mono().Color(sp.Ink3)
+					ui.Row().Grow(1).Items(ui.Center).Gap(4).Children(func() {
+						chev := emui.IconChevronDown
+						if isCollapsed {
+							chev = emui.IconChevronRight
 						}
-						if !node.IsSelf && !node.IsApproved {
-							ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintAmber).Children(func() {
-								ui.Text("待确认").FontSize(9.5).Color(sp.AccAmber)
-							})
+						toggleBtn := ui.Row().PadX(4).PadY(2).Radius(6).Items(ui.Center).Gap(5).
+							Hit(ui.ID(), "折叠节点 "+nodeKey).
+							Hover(ui.Look{}.Background(sp.BgHover))
+						toggleBtn.Children(func() {
+							ui.Icon(chev).Size(10.5, 10.5).Color(sp.Ink3)
+							emui.StatusDot(6.5, dotCol)
+							ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
+							ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
+							if !node.IsSelf && node.LatencyMs > 0 {
+								ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).Mono().Color(sp.Ink3)
+							}
+							if !node.IsSelf && !node.IsApproved {
+								ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintAmber).Children(func() {
+									ui.Text("待确认").FontSize(9.5).Color(sp.AccAmber)
+								})
+							}
+						})
+						if toggleBtn.Clicked() {
+							if c.state.CollapsedComputeNodes == nil {
+								c.state.CollapsedComputeNodes = make(map[string]bool)
+							}
+							nextCollapsed := !isCollapsed
+							c.state.CollapsedComputeNodes[nodeKey] = nextCollapsed
+							if nextCollapsed && c.state.ComputeEffortSubOpen && c.state.ComputeEffortNodeKey == nodeKey {
+								c.state.ComputeEffortSubOpen = false
+								c.state.ComputeEffortNodeKey = ""
+								c.state.ComputeEffortFamily = nil
+							}
 						}
 						renameBtn := ui.Row().Size(20, 20).Center().Radius(5).
 							Hit(ui.ID(), "重命名节点 "+nodeKey).
@@ -512,8 +535,14 @@ func (c *StudioController) renderComputeNodeGroup(
 
 					if len(pools) == 1 {
 						c.renderPoolQuotaBadge(sp, pools[0])
+					} else if isCollapsed && len(pools) > 1 {
+						c.renderCollapsedMultiPoolBadge(sp, pools)
 					}
 				})
+			}
+
+			if isCollapsed {
+				return
 			}
 
 			if syncingLocal {
@@ -536,6 +565,28 @@ func (c *StudioController) renderComputeNodeGroup(
 				}
 			})
 		})
+}
+
+func (c *StudioController) renderCollapsedMultiPoolBadge(sp StudioPalette, pools []nodeModelPool) {
+	ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
+		shown := 0
+		for _, pl := range pools {
+			if pl.Pct5h < 0 {
+				continue
+			}
+			if shown > 0 {
+				ui.Text("·").FontSize(10).Mono().Color(sp.Ink4)
+			}
+			pctCol := sp.AccEmerald
+			if pl.Pct5h <= 0 {
+				pctCol = sp.AccRose
+			} else if pl.Pct5h <= 20 || pl.Expiring {
+				pctCol = sp.AccAmber
+			}
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
+			shown++
+		}
+	})
 }
 
 func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPool) {

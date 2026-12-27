@@ -196,12 +196,13 @@ type StudioState struct {
 	ActiveThreadID  string // empty => Direct New Chat Draft page
 	Draft           DraftChatState
 
-	Projects          []store.Project
-	Threads           []store.ThreadMeta
-	CustomAgents      []store.CustomAgentConfig
-	CollapsedProjects map[string]bool
-	RunningThreads    map[string]bool
-	MessagesByThread  map[string][]*ChatMessage
+	Projects              []store.Project
+	Threads               []store.ThreadMeta
+	CustomAgents          []store.CustomAgentConfig
+	CollapsedProjects     map[string]bool
+	CollapsedComputeNodes map[string]bool
+	RunningThreads        map[string]bool
+	MessagesByThread      map[string][]*ChatMessage
 
 	ComposerText string
 	BranchSearch string
