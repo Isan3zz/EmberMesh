@@ -538,10 +538,11 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowEffortPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
+		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowEffortPopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
 			c.state.ShowCommandPalette = false
 			c.state.ShowComputePopover = false
 			c.state.ShowEffortPopover = false
+			c.state.ShowPermissionPopover = false
 			c.state.ShowProjectMenu = false
 			c.state.ShowBranchMenu = false
 			c.wake.Invalidate()
@@ -566,6 +567,7 @@ func (c *StudioController) switchAgent(agentKind string) {
 	c.state.ActiveThreadID = ""
 	c.state.ShowComputePopover = false
 	c.state.ShowEffortPopover = false
+	c.state.ShowPermissionPopover = false
 	ag := c.state.activeAgent()
 	if fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey); len(fams) > 0 {
 		c.state.Draft.Model = fams[0].DefaultModel

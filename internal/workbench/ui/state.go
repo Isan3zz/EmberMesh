@@ -210,18 +210,19 @@ type StudioState struct {
 	TerminalOpen bool
 
 	// Popovers & Drawers
-	ShowProjectMenu    bool
-	ShowBranchMenu     bool
-	ShowComputePopover bool
-	ShowEffortPopover  bool
-	ShowLendingDrawer  bool
-	ShowSettingsModal  bool
-	SettingsTab        SettingsTab
-	ShowNewProjectDlg  bool
-	ShowAddAgentDlg    bool
-	ShowCommandPalette bool
-	ShowCloseConfirm   bool
-	PendingCompliance  *ComplianceRequest
+	ShowProjectMenu       bool
+	ShowBranchMenu        bool
+	ShowComputePopover    bool
+	ShowEffortPopover     bool
+	ShowPermissionPopover bool
+	ShowLendingDrawer     bool
+	ShowSettingsModal     bool
+	SettingsTab           SettingsTab
+	ShowNewProjectDlg     bool
+	ShowAddAgentDlg       bool
+	ShowCommandPalette    bool
+	ShowCloseConfirm      bool
+	PendingCompliance     *ComplianceRequest
 
 	// Inline node alias editor inside Compute Popover
 	EditingAliasNodeID string

@@ -113,37 +113,85 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 	if th := c.state.activeThread(); th != nil && th.PermissionMode != "" {
 		mode = th.PermissionMode
 	}
-	var label, next string
-	switch mode {
-	case "ask":
-		label = "询问"
-		next = "accept_edits"
-	case "auto":
-		label = "全自动"
-		next = "ask"
-	default:
-		label = "自动编辑"
-		next = "auto"
+	if mode != "ask" && mode != "auto" {
+		mode = "accept_edits"
 	}
-
-	btn := ui.Row().Height(26).PadX(7).Radius(7).Items(ui.Center).Gap(4).Shrink(0).
-		Hit(ui.ID(), "切换工具审批模式").
-		Tooltip("切换本线程工具审批策略：逐次询问 / 自动允许编辑 / 全自动执行").
-		Hover(ui.Look{}.Background(sp.BgHover))
-	btn.Children(func() {
-		ui.Icon(emui.IconShield).Size(12, 12).Color(sp.Ink3)
-		ui.Text(label).FontSize(11).Color(sp.Ink2)
-	})
-	if btn.Clicked() {
-		if th := c.state.activeThread(); th != nil {
-			th.PermissionMode = next
-			if c.st != nil {
-				_, _ = c.st.UpsertThread(*th)
-			}
-		} else {
-			c.state.Draft.PermissionMode = next
+	type permOpt struct {
+		id, label, desc string
+	}
+	opts := []permOpt{
+		{id: "ask", label: "逐次询问", desc: "改文件或执行命令前先确认"},
+		{id: "accept_edits", label: "自动编辑", desc: "自动允许改代码，执行命令前确认"},
+		{id: "auto", label: "全自动", desc: "自动允许改文件与执行终端命令"},
+	}
+	curLabel := "自动编辑"
+	for _, o := range opts {
+		if o.id == mode {
+			curLabel = o.label
+			break
 		}
 	}
+
+	anchor := ui.Row().Height(26).PadX(7).Radius(7).Items(ui.Center).Gap(4).Shrink(0).
+		Hit(ui.ID(), "切换工具审批模式").
+		Tooltip("选择本会话的工具审批策略").
+		Hover(ui.Look{}.Background(sp.BgHover))
+	anchor.Children(func() {
+		ui.Icon(emui.IconShield).Size(12, 12).Color(sp.Ink3)
+		ui.Text(curLabel).FontSize(11).Color(sp.Ink2)
+		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
+	})
+	if anchor.Clicked() {
+		c.state.ShowComputePopover = false
+		c.state.ShowEffortPopover = false
+		c.state.ShowPermissionPopover = !c.state.ShowPermissionPopover
+	}
+
+	ui.Popover(anchor, &c.state.ShowPermissionPopover, ui.PopoverSpec{
+		Side:    style.PopoverTop,
+		Width:   240,
+		Padding: 0,
+	}, func() {
+		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
+			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
+				ui.Text("工具审批策略").FontSize(11.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text("本会话生效").FontSize(10.5).Color(sp.Ink3)
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+				for _, opt := range opts {
+					o := opt
+					selected := o.id == mode
+					row := ui.Row().FillWidth().PadX(8).PadY(6).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
+						Hit(ui.ID(), "审批策略 "+o.id).
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if selected {
+						row.Background(sp.BgActive)
+					}
+					row.Children(func() {
+						ui.Column().Grow(1).Gap(2).Children(func() {
+							ui.Text(o.label).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
+							ui.Text(o.desc).FontSize(10).Color(sp.Ink3)
+						})
+						if selected {
+							ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+						}
+					})
+					if row.Clicked() {
+						c.state.ShowPermissionPopover = false
+						if th := c.state.activeThread(); th != nil {
+							th.PermissionMode = o.id
+							if c.st != nil {
+								_, _ = c.st.UpsertThread(*th)
+							}
+						} else {
+							c.state.Draft.PermissionMode = o.id
+						}
+					}
+				}
+			})
+		})
+	})
 }
 
 // renderUnifiedComputeSelector renders the prototype full-pill compute capsule
@@ -229,6 +277,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	})
 	if anchor.Clicked() {
 		c.state.ShowEffortPopover = false
+		c.state.ShowPermissionPopover = false
 		c.state.ShowComputePopover = !c.state.ShowComputePopover
 		c.state.EditingAliasNodeID = ""
 	}
@@ -502,6 +551,7 @@ func (c *StudioController) renderEffortSelector(sp StudioPalette) {
 	})
 	if anchor.Clicked() {
 		c.state.ShowComputePopover = false
+		c.state.ShowPermissionPopover = false
 		c.state.ShowEffortPopover = !c.state.ShowEffortPopover
 	}
 
