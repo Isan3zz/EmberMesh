@@ -71,8 +71,8 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 
 	args := append([]string(nil), d.ExtraArgs...)
 	args = append(args,
-		"--gemini-dir", isolatedDir,
 		"acp",
+		"--gemini-dir", isolatedDir,
 		"--process-per-session",
 		"--disable-telemetry",
 	)
