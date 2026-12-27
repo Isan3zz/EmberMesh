@@ -287,6 +287,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	s.collector = quota.NewCollector(engine, AppVersion, func() {
 		s.emitMeshSnapshot()
 	})
+	if s.configDir != "" {
+		s.collector.SetCatalogCachePath(filepath.Join(s.configDir, "model_catalog_cache.json"))
+	}
 	cfg := s.cfg.Clone()
 	s.mu.Unlock()
 

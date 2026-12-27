@@ -32,11 +32,13 @@ type Collector struct {
 	appVersion  string
 	modelLookup func(clientID string) []string
 
-	mu          sync.RWMutex
-	activeCache map[string]*ActiveUsageSnapshot
-	nextPollAt  map[string]time.Time
-	healthy     bool
-	onChanged   func()
+	mu               sync.RWMutex
+	activeCache      map[string]*ActiveUsageSnapshot
+	nextPollAt       map[string]time.Time
+	catalogCachePath string
+	initialPollDone  bool
+	healthy          bool
+	onChanged        func()
 }
 
 func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func()) *Collector {
@@ -49,6 +51,23 @@ func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func(
 		healthy:     true,
 		onChanged:   onChanged,
 	}
+}
+
+// SetCatalogCachePath loads any previously cached official model/pool skeletons and enables
+// atomic cache persistence after subsequent live active polls.
+func (c *Collector) SetCatalogCachePath(path string) {
+	if c == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	loaded := LoadModelCatalogCache(path)
+	c.mu.Lock()
+	c.catalogCachePath = path
+	for id, snap := range loaded {
+		if _, exists := c.activeCache[id]; !exists {
+			c.activeCache[id] = snap
+		}
+	}
+	c.mu.Unlock()
 }
 
 func defaultRegistryModelLookup(clientID string) []string {
@@ -106,12 +125,7 @@ func filterRegistryModelsForCoding(infos []*cliproxy.ModelInfo) []string {
 // Start runs the background Track 2 active usage polling loop until ctx is canceled.
 func (c *Collector) Start(ctx context.Context) {
 	go func() {
-		// Initial lightweight probe shortly after embedded CPA comes up.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(800 * time.Millisecond):
-		}
+		// Poll immediately once CPA is ready so official models & live quota fill in without delay.
 		c.pollDue(ctx, false)
 
 		ticker := time.NewTicker(activePollTickInterval)
@@ -142,7 +156,11 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	}
 
 	now := time.Now()
-	changed := false
+	type pollTarget struct {
+		auth *coreauth.Auth
+		prov string
+	}
+	var targets []pollTarget
 	for _, a := range auths {
 		if a == nil || a.Disabled {
 			continue
@@ -151,38 +169,75 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 		if prov != "codex" && prov != "claude" && !isAntigravityAuth(a) {
 			continue
 		}
-
 		if !force && !c.isPollDue(a, now) {
 			continue
 		}
-
-		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		snap, err := c.fetchActiveSnapshot(pollCtx, a, prov)
-		cancel()
-
-		c.mu.Lock()
-		if err == nil && snap != nil {
-			if prev := c.activeCache[a.ID]; prev != nil && len(snap.RecommendedModels) == 0 && len(prev.RecommendedModels) > 0 {
-				snap.RecommendedModels = prev.RecommendedModels
-			}
-			c.activeCache[a.ID] = snap
-			c.healthy = true
-			changed = true
-			if len(snap.RecommendedModels) > 0 {
-				c.nextPollAt[a.ID] = nextJitteredPollTime(now)
-			} else {
-				c.nextPollAt[a.ID] = now.Add(activePollRetryInterval)
-			}
-		} else {
-			c.nextPollAt[a.ID] = now.Add(activePollRetryInterval)
-			if err != nil {
-				c.healthy = false
-			}
-		}
-		c.mu.Unlock()
+		targets = append(targets, pollTarget{auth: a, prov: prov})
 	}
 
-	if changed && c.onChanged != nil {
+	var (
+		wg          sync.WaitGroup
+		changeMu    sync.Mutex
+		changed     bool
+		cacheToSave map[string]*ActiveUsageSnapshot
+		cachePath   string
+	)
+	for _, tgt := range targets {
+		t := tgt
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			snap, err := c.fetchActiveSnapshot(pollCtx, t.auth, t.prov)
+			cancel()
+
+			c.mu.Lock()
+			if err == nil && snap != nil {
+				if prev := c.activeCache[t.auth.ID]; prev != nil {
+					if len(snap.RecommendedModels) == 0 && len(prev.RecommendedModels) > 0 {
+						snap.RecommendedModels = prev.RecommendedModels
+					}
+					if len(snap.Groups) == 0 && len(prev.Groups) > 0 {
+						snap.Groups = prev.Groups
+					}
+				}
+				c.activeCache[t.auth.ID] = snap
+				c.healthy = true
+				changeMu.Lock()
+				changed = true
+				changeMu.Unlock()
+				if len(snap.RecommendedModels) > 0 {
+					c.nextPollAt[t.auth.ID] = nextJitteredPollTime(now)
+				} else {
+					c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
+				}
+			} else {
+				c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
+				if err != nil {
+					c.healthy = false
+				}
+			}
+			c.mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	c.mu.Lock()
+	firstDoneChanged := !c.initialPollDone
+	c.initialPollDone = true
+	if changed && c.catalogCachePath != "" {
+		cachePath = c.catalogCachePath
+		cacheToSave = make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
+		for k, v := range c.activeCache {
+			cacheToSave[k] = v
+		}
+	}
+	c.mu.Unlock()
+
+	if cachePath != "" {
+		_ = SaveModelCatalogCache(cachePath, cacheToSave)
+	}
+	if (changed || firstDoneChanged) && c.onChanged != nil {
 		c.onChanged()
 	}
 }
@@ -193,16 +248,16 @@ func (c *Collector) isPollDue(a *coreauth.Auth, now time.Time) bool {
 	nextAt := c.nextPollAt[a.ID]
 	c.mu.RUnlock()
 
-	// If no cached active poll exists yet and we haven't scheduled one, poll right away
-	// so official RecommendedModels are fetched even when passive headers arrived first.
-	if cached == nil && nextAt.IsZero() {
+	// If no live active poll has completed yet (including cache-seeded skeletons with zero FetchedAt)
+	// and we haven't scheduled a retry yet, poll right away.
+	if (cached == nil || cached.FetchedAt.IsZero()) && nextAt.IsZero() {
 		return true
 	}
 	if !nextAt.IsZero() && now.Before(nextAt) {
 		return false
 	}
-	// If official models haven't been fetched yet, do not skip retry due to passive headers.
-	if cached == nil || len(cached.RecommendedModels) == 0 {
+	// If official models or live windows haven't been fetched yet, do not skip retry due to passive headers.
+	if cached == nil || cached.FetchedAt.IsZero() || len(cached.RecommendedModels) == 0 {
 		return true
 	}
 	// If fresh passive response headers arrived within the last 10 minutes, skip redundant active poll.
@@ -507,9 +562,13 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 		cacheCopy[k] = v
 	}
 	healthy := c.healthy
+	lookup := c.modelLookup
+	if c.engine != nil && !c.initialPollDone {
+		lookup = nil
+	}
 	c.mu.RUnlock()
 
-	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, lookup, now)
 	for i := range providers {
 		if len(providers[i].Pools) > 0 {
 			anyAllowed := false

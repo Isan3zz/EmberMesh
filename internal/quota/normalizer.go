@@ -205,13 +205,14 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 		var mergedProtocols []string
 		var primaryWindows []QuotaWindow
 
+		isCachedSkeleton := activeSnap.FetchedAt.IsZero()
 		for _, grp := range activeSnap.Groups {
 			wins := applyTimeRecovery(cloneWindows(grp.Windows), now)
-			if len(wins) == 0 {
+			if len(wins) == 0 && !isCachedSkeleton {
 				continue
 			}
 			sortWindows(wins)
-			if inCooldown {
+			if inCooldown && len(wins) > 0 {
 				markPrimaryExhausted(wins, recoverUnix)
 			}
 			protocols := make([]string, len(grp.Protocols))
@@ -231,17 +232,21 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 				SupportedProtocols: protocols,
 				Windows:            wins,
 			})
-			if grp.ProviderKey == "gemini" && len(primaryWindows) == 0 {
+			if grp.ProviderKey == "gemini" && len(primaryWindows) == 0 && len(wins) > 0 {
 				primaryWindows = cloneWindows(wins)
 			}
 		}
 
 		if len(pools) > 0 {
-			if len(primaryWindows) == 0 {
+			if len(primaryWindows) == 0 && len(pools[0].Windows) > 0 {
 				primaryWindows = cloneWindows(pools[0].Windows)
 			}
 			if len(mergedProtocols) == 0 {
 				mergedProtocols = SupportedProtocolsForProvider("gemini")
+			}
+			telSrc := "active_poll"
+			if isCachedSkeleton {
+				telSrc = "cached_catalog"
 			}
 			return []ProviderStatus{{
 				Provider:           "gemini",
@@ -249,7 +254,7 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 				SupportedProtocols: mergedProtocols,
 				Windows:            primaryWindows,
 				Pools:              pools,
-				TelemetrySource:    "active_poll",
+				TelemetrySource:    telSrc,
 				UpdatedAtUnix:      updatedAt,
 				AccountCount:       1,
 			}}

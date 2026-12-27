@@ -440,7 +440,8 @@ func (c *StudioController) renderComputeNodeGroup(
 ) {
 	displayName := nodeDisplayName(node, aliases)
 	pools, hasProvider := nodeModelPoolsForProvider(node, providerKey)
-	if !hasProvider && node.IsSelf {
+	syncingLocal := node.IsSelf && !hasProvider && (c.state.Snapshot == nil || !c.state.Snapshot.GatewayRunning)
+	if !hasProvider && node.IsSelf && !syncingLocal {
 		pools = []nodeModelPool{{
 			ID:       providerKey,
 			Models:   DefaultModelsForProvider(providerKey),
@@ -509,6 +510,12 @@ func (c *StudioController) renderComputeNodeGroup(
 				})
 			}
 
+			if syncingLocal {
+				ui.Row().FillWidth().PadX(10).PadY(6).Children(func() {
+					ui.Text("正在同步可用模型与额度…").FontSize(11).Color(sp.Ink3)
+				})
+				return
+			}
 			if len(pools) == 0 {
 				ui.Text("此节点未配置该渠道凭证").FontSize(11).Color(sp.Ink3)
 				return
@@ -569,9 +576,13 @@ func (c *StudioController) renderComputePoolSection(
 			})
 		}
 		if len(families) == 0 {
-			if pl.Pct5h >= 0 {
+			msg := "暂无该子池推荐模型"
+			if !showHeader && node.IsSelf {
+				msg = "正在同步可用模型与额度…"
+			}
+			if pl.Pct5h >= 0 || (!showHeader && node.IsSelf) {
 				ui.Row().FillWidth().PadX(10).PadY(5).Radius(8).Items(ui.Center).Children(func() {
-					ui.Text("暂无该子池推荐模型").FontSize(11).Color(sp.Ink3)
+					ui.Text(msg).FontSize(11).Color(sp.Ink3)
 				})
 			}
 			return

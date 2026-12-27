@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -153,5 +154,52 @@ func TestCollectorIsPollDue_RetriesUntilOfficialModelsLoaded(t *testing.T) {
 	c.activeCache[auth.ID].RecommendedModels = []string{"gemini-4-neon-high"}
 	if c.isPollDue(auth, now) {
 		t.Fatal("expected isPollDue=false when RecommendedModels is populated and passive headers are fresh")
+	}
+}
+
+func TestModelCatalogCache_InstantPoolsWithoutStaleQuota(t *testing.T) {
+	now := time.Now()
+	cachePath := filepath.Join(t.TempDir(), "model_catalog_cache.json")
+	live := map[string]*ActiveUsageSnapshot{
+		"ag-1": {
+			FetchedAt:         now,
+			PlanType:          "ultra",
+			RecommendedModels: []string{"gemini-4-neon-high", "claude-opus-5-5"},
+			Groups: []AntigravityGroupQuota{
+				{ProviderKey: "gemini", DisplayName: "Gemini", Windows: []QuotaWindow{{ID: WindowID5h, RemainingPct: 95}}},
+				{ProviderKey: "claude_gpt", DisplayName: "Claude 与 GPT", Windows: []QuotaWindow{{ID: WindowID5h, RemainingPct: 100}}},
+			},
+		},
+	}
+	if err := SaveModelCatalogCache(cachePath, live); err != nil {
+		t.Fatalf("SaveModelCatalogCache failed: %v", err)
+	}
+
+	c := NewCollector(nil, "test", nil)
+	c.SetCatalogCachePath(cachePath)
+	seeded := c.activeCache["ag-1"]
+	if seeded == nil || !seeded.FetchedAt.IsZero() {
+		t.Fatalf("expected zero FetchedAt on cached skeleton, got %+v", seeded)
+	}
+	for _, g := range seeded.Groups {
+		if len(g.Windows) != 0 {
+			t.Fatalf("cached catalog must not carry stale quota windows, got %+v", g.Windows)
+		}
+	}
+
+	auth := &coreauth.Auth{ID: "ag-1", Provider: "antigravity"}
+	if !c.isPollDue(auth, now) {
+		t.Fatal("expected isPollDue=true for cache-seeded skeleton so live quota still polls immediately")
+	}
+
+	got := AggregateProvidersWithModels([]*coreauth.Auth{auth}, c.activeCache, func(string) []string {
+		return []string{"gemini-2.5-flash", "gemini-3-flash"}
+	}, now)
+	if len(got) != 1 || got[0].TelemetrySource != "cached_catalog" || len(got[0].Pools) != 2 {
+		t.Fatalf("expected immediate 2-pool cached_catalog, got %+v", got)
+	}
+	if !reflect.DeepEqual(got[0].Pools[0].AvailableModels, []string{"gemini-4-neon-high"}) ||
+		!reflect.DeepEqual(got[0].Pools[1].AvailableModels, []string{"claude-opus-5-5"}) {
+		t.Fatalf("unexpected cached pool models: %+v", got[0].Pools)
 	}
 }

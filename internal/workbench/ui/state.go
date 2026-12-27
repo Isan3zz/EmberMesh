@@ -458,7 +458,7 @@ func nodeModelPoolsForProvider(node quota.PeerNode, providerKey string) (pools [
 		}
 		p5, pw, rst, exp, st := extractWindowMeta(p.Windows)
 		mods := quota.FilterCodingModelsPreserveOrder(p.AvailableModels)
-		if len(mods) == 0 {
+		if len(mods) == 0 && !(node.IsSelf && p.TelemetrySource == "credential_only") {
 			mods = DefaultModelsForProvider(want)
 		}
 		return []nodeModelPool{{
