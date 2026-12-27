@@ -2,11 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
 
-	"embermesh/internal/config"
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
 )
@@ -225,37 +225,22 @@ func formatResetCountdown(resetUnix int64) string {
 	return fmt.Sprintf("%dh%02dm", h, m)
 }
 
-func nodeQuotaMeta(node quota.PeerNode, providerKey string) (pct5h, pctWeek float64, resetStr string, expiring bool) {
-	pct5h, pctWeek = -1, -1
-	if node.Status == nil {
-		return
+func nodeQuotaMetaForModel(node quota.PeerNode, providerKey, modelID string) (pct5h, pctWeek float64, resetStr string) {
+	pools, ok := nodeModelPoolsForProvider(node, providerKey)
+	if !ok || len(pools) == 0 {
+		return -1, -1, ""
 	}
-	want := config.NormalizeProviderKey(providerKey)
-	for i := range node.Status.Providers {
-		p := &node.Status.Providers[i]
-		if quota.CanonicalProvider(p.Provider) != want {
-			continue
-		}
-		target := p
-		if want == "gemini" && len(p.Pools) > 0 {
-			if gp, ok := quota.PoolAsProviderStatus(p, "gemini"); ok && gp != nil {
-				target = gp
+	chosen := pools[0]
+	if curBase, _ := SplitModelEffortSuffix(modelID); curBase != "" && len(pools) > 1 {
+		for _, pl := range pools {
+			for _, m := range pl.Models {
+				mb, _ := SplitModelEffortSuffix(m)
+				if strings.EqualFold(mb, curBase) || strings.EqualFold(m, modelID) {
+					chosen = pl
+					return chosen.Pct5h, chosen.PctWeek, chosen.ResetStr
+				}
 			}
 		}
-		if w, ok := quota.FindShortWindow(target); ok {
-			pct5h = w.RemainingPct
-			resetStr = formatResetCountdown(w.ResetAtUnix)
-			if w.ResetAtUnix > 0 && time.Until(time.Unix(w.ResetAtUnix, 0)) <= time.Hour {
-				expiring = true
-			}
-		}
-		for _, w := range target.Windows {
-			if w.ID != quota.WindowID5h {
-				pctWeek = w.RemainingPct
-				break
-			}
-		}
-		return
 	}
-	return
+	return chosen.Pct5h, chosen.PctWeek, chosen.ResetStr
 }

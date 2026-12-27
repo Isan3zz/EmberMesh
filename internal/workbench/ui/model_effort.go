@@ -214,20 +214,20 @@ func (s *StudioState) activeNodeModelsForProvider(providerKey string) []string {
 		if scope != "smart_burn" && targetNodeID != "" && targetNodeID != "self" && targetNodeID != s.Snapshot.Self.NodeID {
 			for _, p := range s.Snapshot.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
-					if m, _, _, ok := modelsAndQuotaForNode(p, providerKey); ok && len(m) > 0 {
+					if m, ok := nodeModelsForProvider(p, providerKey); ok && len(m) > 0 {
 						return m
 					}
 				}
 			}
 		}
-		if m, _, _, ok := modelsAndQuotaForNode(s.Snapshot.Self, providerKey); ok && len(m) > 0 {
+		if m, ok := nodeModelsForProvider(s.Snapshot.Self, providerKey); ok && len(m) > 0 {
 			return m
 		}
 		for _, p := range s.Snapshot.Peers {
 			if !p.Online {
 				continue
 			}
-			if m, _, _, ok := modelsAndQuotaForNode(p, providerKey); ok && len(m) > 0 {
+			if m, ok := nodeModelsForProvider(p, providerKey); ok && len(m) > 0 {
 				return m
 			}
 		}

@@ -3,6 +3,8 @@ package ui
 import (
 	"reflect"
 	"testing"
+
+	"embermesh/internal/quota"
 )
 
 func TestGroupModelsByEffort_AntigravitySuffixCollapse(t *testing.T) {
@@ -56,5 +58,53 @@ func TestGroupModelsByEffort_CodexAndClaude(t *testing.T) {
 	}
 	if len(claude[1].Efforts) != 0 {
 		t.Fatalf("claude haiku should not expose thinking efforts: %+v", claude[1])
+	}
+}
+
+func TestNodeModelPoolsForProvider_IncludesAntigravityClaudeGPTPool(t *testing.T) {
+	node := quota.PeerNode{
+		NodeID: "self",
+		IsSelf: true,
+		Status: &quota.NodeStatus{
+			Providers: []quota.ProviderStatus{
+				{
+					Provider: "gemini",
+					Pools: []quota.QuotaPool{
+						{
+							ID:              "gemini",
+							Label:           "Gemini",
+							AvailableModels: []string{"gemini-4-neon-high", "gemini-4-neon-low"},
+							Windows: []quota.QuotaWindow{
+								{ID: quota.WindowID5h, RemainingPct: 96, State: quota.WindowStateActive},
+								{ID: quota.WindowID7d, RemainingPct: 82, State: quota.WindowStateActive},
+							},
+						},
+						{
+							ID:              "claude_gpt",
+							Label:           "Claude & GPT",
+							AvailableModels: []string{"claude-opus-5-5-high", "claude-sonnet-5-5-medium"},
+							Windows: []quota.QuotaWindow{
+								{ID: quota.WindowID5h, RemainingPct: 74, State: quota.WindowStateActive},
+								{ID: quota.WindowID7d, RemainingPct: 60, State: quota.WindowStateActive},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pools, ok := nodeModelPoolsForProvider(node, "gemini")
+	if !ok || len(pools) != 2 {
+		t.Fatalf("expected 2 antigravity pools, got ok=%v len=%d", ok, len(pools))
+	}
+	if pools[1].ID != "claude_gpt" || pools[1].Pct5h != 74 || pools[1].PctWeek != 60 {
+		t.Fatalf("unexpected claude_gpt pool: %+v", pools[1])
+	}
+	if p5, pw, _ := nodeQuotaMetaForModel(node, "gemini", "claude-opus-5-5-high"); p5 != 74 || pw != 60 {
+		t.Fatalf("nodeQuotaMetaForModel(claude_gpt) = (%v, %v), want (74, 60)", p5, pw)
+	}
+	if p5, pw, _ := nodeQuotaMetaForModel(node, "gemini", "gemini-4-neon-high"); p5 != 96 || pw != 82 {
+		t.Fatalf("nodeQuotaMetaForModel(gemini) = (%v, %v), want (96, 82)", p5, pw)
 	}
 }

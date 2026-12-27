@@ -402,8 +402,7 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 			if !n.IsSelf && (!n.Online || !n.IsApproved) {
 				continue
 			}
-			_, pct, _, ok := modelsAndQuotaForNode(n, provKey)
-			if ok && pct > best {
+			if pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model); pct > best {
 				best = pct
 				cp := n
 				bestNode = &cp
@@ -415,18 +414,18 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 	target := th.TargetNodeID
 	if target == "" || target == "self" || target == snap.Self.NodeID {
 		n := snap.Self
-		_, pct, _, _ := modelsAndQuotaForNode(n, provKey)
+		pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
 		return &n, pct
 	}
 	for _, p := range snap.Peers {
 		if p.NodeID == target || p.Hostname == target {
 			cp := p
-			_, pct, _, _ := modelsAndQuotaForNode(cp, provKey)
+			pct, _, _ := nodeQuotaMetaForModel(cp, provKey, th.Model)
 			return &cp, pct
 		}
 	}
 	n := snap.Self
-	_, pct, _, _ := modelsAndQuotaForNode(n, provKey)
+	pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
 	return &n, pct
 }
 
@@ -435,14 +434,14 @@ func (c *StudioController) bestPoolQuotaForProvider(providerKey string) float64 
 	if snap == nil {
 		return -1
 	}
+	_, _, curModel := c.state.currentRoute()
 	best := -1.0
 	nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
 	for _, n := range nodes {
 		if !n.IsSelf && (!n.Online || !n.IsApproved) {
 			continue
 		}
-		_, pct, _, ok := modelsAndQuotaForNode(n, providerKey)
-		if ok && pct > best {
+		if pct, _, _ := nodeQuotaMetaForModel(n, providerKey, curModel); pct > best {
 			best = pct
 		}
 	}

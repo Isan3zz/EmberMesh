@@ -215,7 +215,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 				if !n.IsSelf && (!n.Online || !n.IsApproved) {
 					continue
 				}
-				p5, _, rStr, _ := nodeQuotaMeta(n, ag.ProviderKey)
+				p5, _, rStr := nodeQuotaMetaForModel(n, ag.ProviderKey, model)
 				if p5 > pct {
 					pct = p5
 					resetStr = rStr
@@ -229,16 +229,14 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 			n := snap.Self
 			selectedNode = &n
 			nodeLabel = nodeDisplayName(n, snap.NodeAliases)
-			_, pct, _, _ = modelsAndQuotaForNode(n, ag.ProviderKey)
-			_, _, resetStr, _ = nodeQuotaMeta(n, ag.ProviderKey)
+			pct, _, resetStr = nodeQuotaMetaForModel(n, ag.ProviderKey, model)
 		} else {
 			for _, p := range snap.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
 					cp := p
 					selectedNode = &cp
 					nodeLabel = nodeDisplayName(cp, snap.NodeAliases)
-					_, pct, _, _ = modelsAndQuotaForNode(cp, ag.ProviderKey)
-					_, _, resetStr, _ = nodeQuotaMeta(cp, ag.ProviderKey)
+					pct, _, resetStr = nodeQuotaMetaForModel(cp, ag.ProviderKey, model)
 					break
 				}
 			}
@@ -408,10 +406,15 @@ func (c *StudioController) renderComputeNodeGroup(
 	scope, targetNodeID, curModel string,
 ) {
 	displayName := nodeDisplayName(node, aliases)
-	models, pct, winState, hasProvider := modelsAndQuotaForNode(node, providerKey)
-	_, pctWeek, resetStr, expiring := nodeQuotaMeta(node, providerKey)
+	pools, hasProvider := nodeModelPoolsForProvider(node, providerKey)
 	if !hasProvider && node.IsSelf {
-		models = DefaultModelsForProvider(providerKey)
+		pools = []nodeModelPool{{
+			ID:       providerKey,
+			Models:   DefaultModelsForProvider(providerKey),
+			Pct5h:    -1,
+			PctWeek:  -1,
+			WinState: string(quota.WindowStateIdleUnstarted),
+		}}
 	}
 	dotCol := studioNodeDotColor(sp, "manual", &node)
 
@@ -467,63 +470,106 @@ func (c *StudioController) renderComputeNodeGroup(
 						}
 					})
 
-					ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-						if resetStr != "" {
-							rCol := sp.Ink3
-							if expiring {
-								rCol = sp.AccAmber
-							}
-							ui.Text(resetStr).FontSize(10.5).Mono().Color(rCol)
-						}
-						if pct >= 0 {
-							qText := formatCompactPct(pct)
-							if pctWeek >= 0 {
-								qText = fmt.Sprintf("%.0f%% / %.0f%%", pct, pctWeek)
-							}
-							ui.Text(qText).FontSize(10.5).Mono().Color(sp.Ink2)
-						}
-					})
+					if len(pools) == 1 {
+						c.renderPoolQuotaBadge(sp, pools[0])
+					}
 				})
 			}
 
-			if len(models) == 0 {
+			if len(pools) == 0 {
 				ui.Text("此节点未配置该渠道凭证").FontSize(11).Color(sp.Ink3)
 				return
 			}
 
-			families := GroupModelsByEffort(models, providerKey)
 			curBase, _ := SplitModelEffortSuffix(curModel)
-
-			ui.Column().FillWidth().Gap(3).Children(func() {
-				for _, famItem := range families {
-					fam := famItem
-					selected := isPinnedNode && strings.EqualFold(curBase, fam.BaseID)
-					row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
-						Hit(ui.ID(), "选择模型 "+nodeKey+" "+fam.BaseID).
-						Hover(ui.Look{}.Background(sp.BgHover))
-					if selected {
-						row.Background(sp.BgActive).Border(1, sp.LineStrong)
-					}
-					row.Children(func() {
-						ui.Text(fam.BaseID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
-						ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
-							if pct >= 0 {
-								ui.Row().Width(42).Children(func() {
-									emui.QuotaProgressBar(pal, pct, winState, 3)
-								})
-								ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(sp.Ink2)
-							}
-							if selected {
-								ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
-							}
-						})
-					})
-					if row.Clicked() {
-						c.selectNodeAndFamily(node, fam)
-					}
+			multiPool := len(pools) > 1
+			ui.Column().FillWidth().Gap(6).Children(func() {
+				for _, plItem := range pools {
+					pl := plItem
+					c.renderComputePoolSection(pal, sp, node, nodeKey, providerKey, pl, multiPool, isPinnedNode, curBase)
 				}
 			})
 		})
+}
+
+func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPool) {
+	ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+		if pl.ResetStr != "" {
+			rCol := sp.Ink3
+			if pl.Expiring {
+				rCol = sp.AccAmber
+			}
+			ui.Text(pl.ResetStr).FontSize(10.5).Mono().Color(rCol)
+		}
+		if pl.Pct5h >= 0 {
+			qText := formatCompactPct(pl.Pct5h)
+			if pl.PctWeek >= 0 {
+				qText = fmt.Sprintf("%.0f%% / %.0f%%", pl.Pct5h, pl.PctWeek)
+			}
+			ui.Text(qText).FontSize(10.5).Mono().Color(sp.Ink2)
+		}
+	})
+}
+
+func (c *StudioController) renderComputePoolSection(
+	pal emui.EmberPalette,
+	sp StudioPalette,
+	node quota.PeerNode,
+	nodeKey, providerKey string,
+	pl nodeModelPool,
+	showHeader, isPinnedNode bool,
+	curBase string,
+) {
+	families := GroupModelsByEffort(pl.Models, providerKey)
+	ui.Column().FillWidth().Gap(3).Children(func() {
+		if showHeader {
+			ui.Row().FillWidth().PadX(6).PadTop(2).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Text(pl.Label).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.Ink3)
+				c.renderPoolQuotaBadge(sp, pl)
+			})
+		}
+		if len(families) == 0 {
+			if pl.Pct5h >= 0 {
+				ui.Row().FillWidth().PadX(10).PadY(5).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+					ui.Text("暂无该子池推荐模型").FontSize(11).Color(sp.Ink3)
+					ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
+						ui.Row().Width(42).Children(func() {
+							emui.QuotaProgressBar(pal, pl.Pct5h, pl.WinState, 3)
+						})
+						ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Color(sp.Ink2)
+					})
+				})
+			}
+			return
+		}
+		for _, famItem := range families {
+			fam := famItem
+			selected := isPinnedNode && strings.EqualFold(curBase, fam.BaseID)
+			row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+				Hit(ui.ID(), "选择模型 "+nodeKey+" "+fam.BaseID).
+				Hover(ui.Look{}.Background(sp.BgHover))
+			if selected {
+				row.Background(sp.BgActive).Border(1, sp.LineStrong)
+			}
+			row.Children(func() {
+				ui.Text(fam.BaseID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+				ui.Row().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
+					if pl.Pct5h >= 0 {
+						ui.Row().Width(42).Children(func() {
+							emui.QuotaProgressBar(pal, pl.Pct5h, pl.WinState, 3)
+						})
+						ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Color(sp.Ink2)
+					}
+					if selected {
+						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
+					}
+				})
+			})
+			if row.Clicked() {
+				c.selectNodeAndFamily(node, fam)
+			}
+		}
+	})
 }
 
 func (c *StudioController) renderEffortSelector(sp StudioPalette) {
