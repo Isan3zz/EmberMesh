@@ -50,7 +50,7 @@ func (d *ACPDriver) Detect(ctx context.Context) BinaryStatus {
 	if cmdName == "" {
 		return BinaryStatus{Kind: d.Kind(), Available: false, Error: "command is empty"}
 	}
-	resolved, err := exec.LookPath(cmdName)
+	resolved, err := ResolveBinary(d.Kind(), cmdName)
 	if err != nil {
 		return BinaryStatus{Kind: d.Kind(), Available: false, Error: err.Error()}
 	}
@@ -86,11 +86,17 @@ func (d *ACPDriver) startWithCommand(
 		return nil, errors.New("acp: session_id is required")
 	}
 	if strings.TrimSpace(binary) == "" {
+		cleanupAllPaths(cleanupDirs)
 		return nil, errors.New("acp: command is required")
+	}
+	resolvedBin, err := ResolveBinary(d.Kind(), binary)
+	if err != nil {
+		cleanupAllPaths(cleanupDirs)
+		return nil, err
 	}
 
 	sessionBase := strings.TrimRight(opts.GatewayBaseURL, "/") + "/_s/" + opts.SessionID
-	cmd := exec.CommandContext(context.Background(), binary, args...)
+	cmd := exec.CommandContext(context.Background(), resolvedBin, args...)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}

@@ -40,8 +40,7 @@ func (d *ClaudeDriver) binary() string {
 }
 
 func (d *ClaudeDriver) Detect(ctx context.Context) BinaryStatus {
-	bin := d.binary()
-	resolved, err := exec.LookPath(bin)
+	resolved, err := ResolveBinary(KindClaudeCode, d.binary())
 	if err != nil {
 		return BinaryStatus{Kind: KindClaudeCode, Available: false, Error: err.Error()}
 	}
@@ -64,6 +63,10 @@ func (d *ClaudeDriver) Detect(ctx context.Context) BinaryStatus {
 func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
 	if strings.TrimSpace(opts.SessionID) == "" {
 		return nil, errors.New("claude: session_id is required")
+	}
+	resolvedBin, err := ResolveBinary(KindClaudeCode, d.binary())
+	if err != nil {
+		return nil, err
 	}
 	runtimeDir := opts.RuntimeDir
 	if runtimeDir == "" {
@@ -98,7 +101,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		args = append(args, "--resume", strings.TrimSpace(opts.ResumeNativeID))
 	}
 
-	cmd := exec.CommandContext(context.Background(), d.binary(), args...)
+	cmd := exec.CommandContext(context.Background(), resolvedBin, args...)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}

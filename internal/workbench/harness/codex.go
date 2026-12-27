@@ -39,8 +39,7 @@ func (d *CodexDriver) binary() string {
 }
 
 func (d *CodexDriver) Detect(ctx context.Context) BinaryStatus {
-	bin := d.binary()
-	resolved, err := exec.LookPath(bin)
+	resolved, err := ResolveBinary(KindCodex, d.binary())
 	if err != nil {
 		return BinaryStatus{Kind: KindCodex, Available: false, Error: err.Error()}
 	}
@@ -64,6 +63,10 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 	if strings.TrimSpace(opts.SessionID) == "" {
 		return nil, errors.New("codex: session_id is required")
 	}
+	resolvedBin, err := ResolveBinary(KindCodex, d.binary())
+	if err != nil {
+		return nil, err
+	}
 
 	baseURL := strings.TrimRight(opts.GatewayBaseURL, "/") + "/_s/" + opts.SessionID + "/v1"
 
@@ -78,7 +81,7 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		"app-server",
 	)
 
-	cmd := exec.CommandContext(context.Background(), d.binary(), args...)
+	cmd := exec.CommandContext(context.Background(), resolvedBin, args...)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}

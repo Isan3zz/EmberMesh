@@ -55,6 +55,10 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 	if strings.TrimSpace(opts.SessionID) == "" {
 		return nil, errors.New("antigravity: session_id is required")
 	}
+	resolvedBin, err := ResolveBinary(KindAntigravity, d.binary())
+	if err != nil {
+		return nil, err
+	}
 	runtimeDir := opts.RuntimeDir
 	if runtimeDir == "" {
 		runtimeDir = os.TempDir()
@@ -75,10 +79,10 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 
 	acp := &ACPDriver{
 		DriverKind:   KindAntigravity,
-		Command:      d.binary(),
+		Command:      resolvedBin,
 		ThoughtLevel: d.ThoughtLevel,
 	}
-	return acp.startWithCommand(ctx, opts, d.binary(), args, nil, []string{isolatedDir})
+	return acp.startWithCommand(ctx, opts, resolvedBin, args, nil, []string{isolatedDir})
 }
 
 func (d *AntigravityDriver) writeIsolatedSettings(isolatedDir string, opts StartOptions) error {

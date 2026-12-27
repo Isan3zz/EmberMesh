@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -353,6 +354,10 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 
 	s.onThreadSelected(&th)
 	if err := s.sendPrompt(th, text); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			_ = s.st.DeleteThread(th.ID)
+			return nil, err
+		}
 		return &th, err
 	}
 	return &th, nil
