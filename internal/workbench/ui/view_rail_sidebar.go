@@ -14,7 +14,7 @@ import (
 
 // renderAgentRail renders the prototype leftmost 52px Agent switcher rail with official
 // vector brand marks, active left accent pill, and bottom Theme + Settings gear icons.
-func (c *StudioController) renderAgentRail(pal emui.EmberPalette) {
+func (c *StudioController) renderAgentRail() {
 	sp := c.studioPalette()
 
 	ui.Column().Width(StudioAgentRailW).FillHeight().PadY(12).Items(ui.Center).Justify(ui.Between).
@@ -178,14 +178,14 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 
 		// Scrollable project-grouped sessions list
 		ui.Scroll().Grow(1).FillWidth().Children(func() {
-			c.renderSidebarProjectList(sp, ag)
+			c.renderSidebarProjectList(sp)
 		})
 
 		c.renderSidebarFooter(sp)
 	})
 }
 
-func (c *StudioController) renderSidebarProjectList(sp StudioPalette, ag AgentDescriptor) {
+func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 	ui.Column().FillWidth().PadX(8).PadY(8).Gap(10).Children(func() {
 		if len(c.state.Projects) == 0 {
 			ui.Column().FillWidth().Pad(12).Gap(6).Radius(10).

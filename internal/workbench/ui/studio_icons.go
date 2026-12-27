@@ -555,24 +555,6 @@ var IconPlus = gfx.Icon{
 	},
 }
 
-// icon-search is a compiled vector icon.
-var IconSearch = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.8,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
-	Commands: []gfx.PathCommand{
-		gfx.MoveTo(18.0, 11.0),
-		gfx.CubicTo(18.0, 14.866, 14.866, 18.0, 11.0, 18.0),
-		gfx.CubicTo(7.13401, 18.0, 4.0, 14.866, 4.0, 11.0),
-		gfx.CubicTo(4.0, 7.13401, 7.13401, 4.0, 11.0, 4.0),
-		gfx.CubicTo(14.866, 4.0, 18.0, 7.13401, 18.0, 11.0),
-		gfx.ClosePath(),
-		gfx.MoveTo(21.0, 21.0),
-		gfx.LineTo(16.65, 16.65),
-	},
-}
-
 // icon-settings is a compiled vector icon.
 var IconSettings = gfx.Icon{
 	ViewBox: 24.0,

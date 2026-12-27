@@ -1286,25 +1286,6 @@ func FilterCodingModelsPreserveOrder(models []string) []string {
 	return out
 }
 
-// FilterAndSortCodingModels filters out non-coding media models and ranks the remaining
-// models by newest generation and flagship coding tier descending.
-func FilterAndSortCodingModels(models []string) []string {
-	if len(models) == 0 {
-		return nil
-	}
-	set := make(map[string]struct{}, len(models))
-	for _, m := range models {
-		trimmed := strings.TrimSpace(m)
-		if trimmed != "" && !isNonCodingModel(trimmed, nil) {
-			set[trimmed] = struct{}{}
-		}
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	return sortCodingModels(set)
-}
-
 func sortCodingModels(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {

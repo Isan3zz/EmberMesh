@@ -1178,7 +1178,7 @@ func (c *StudioController) renderRoot() {
 
 			// Main body: 52px Agent Rail + Optional Resizable Sidebar + Center/Right Workspace
 			ui.Row().Grow(1).FillWidth().Children(func() {
-				c.renderAgentRail(pal)
+				c.renderAgentRail()
 				ui.Column().Width(1).FillHeight().Background(sp.LineSubtle)
 
 				ui.Row().Grow(1).FillHeight().Children(func() {

@@ -21,10 +21,8 @@ type AgentDescriptor struct {
 	Name         string
 	ShortName    string
 	ShortGlyph   string
-	Protocol     string
 	Icon         gfx.Icon
 	ProviderKey  string // "claude" | "codex" | "gemini"
-	AccentColor  func(emui.EmberPalette) gfx.Color
 	StudioAccent func(StudioPalette) gfx.Color
 	IsCustom     bool
 	CustomConfig *store.CustomAgentConfig
@@ -39,10 +37,8 @@ func BuiltinAgents() []AgentDescriptor {
 			Name:         "Claude Code",
 			ShortName:    "Claude",
 			ShortGlyph:   "C",
-			Protocol:     "stream-json",
 			Icon:         IconBrandClaude,
 			ProviderKey:  "claude",
-			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.AmberBar },
 			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentClaude },
 		},
 		{
@@ -50,10 +46,8 @@ func BuiltinAgents() []AgentDescriptor {
 			Name:         "Codex",
 			ShortName:    "Codex",
 			ShortGlyph:   "X",
-			Protocol:     "app-server",
 			Icon:         IconBrandOpenai,
 			ProviderKey:  "codex",
-			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.EmeraldBar },
 			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCodex },
 		},
 		{
@@ -61,10 +55,8 @@ func BuiltinAgents() []AgentDescriptor {
 			Name:         "Antigravity",
 			ShortName:    "Antigravity",
 			ShortGlyph:   "A",
-			Protocol:     "agy acp",
 			Icon:         IconBrandAntigravity,
 			ProviderKey:  "gemini",
-			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.SkyDot },
 			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentAntigravity },
 		},
 	}
@@ -274,10 +266,8 @@ func (s *StudioState) allAgents() []AgentDescriptor {
 			Name:         ag.Name,
 			ShortName:    ag.Name,
 			ShortGlyph:   glyph,
-			Protocol:     "acp",
 			Icon:         IconBrandAcp,
 			ProviderKey:  prov,
-			AccentColor:  func(p emui.EmberPalette) gfx.Color { return p.VioletDot },
 			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCustom },
 			IsCustom:     true,
 			CustomConfig: &agCopy,
