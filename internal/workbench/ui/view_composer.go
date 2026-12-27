@@ -299,28 +299,40 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		c.state.ComputeEffortFamily = nil
 	}
 
+	const (
+		computePopPad    float32 = 1
+		computePopLeftW  float32 = 380
+		computePopDivW   float32 = 1
+		computePopRightW float32 = 188
+	)
 	showSubEffort := c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0
-	popW := float32(380)
+	popW := computePopLeftW + 2*computePopPad
 	if showSubEffort {
-		popW = 568
+		popW = computePopLeftW + computePopDivW + computePopRightW + 2*computePopPad
 	}
 
 	ui.Popover(anchor, &c.state.ShowComputePopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
 		Align:   ui.Start,
 		Width:   popW,
-		Padding: 0,
+		Padding: computePopPad,
 	}, func() {
-		c.renderComputePopoverBody(pal, sp, scope, targetNodeID, model, showSubEffort)
+		c.renderComputePopoverBody(pal, sp, scope, targetNodeID, model, showSubEffort, computePopLeftW, computePopDivW, computePopRightW)
 	})
 }
 
-func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp StudioPalette, scope, targetNodeID, curModel string, showSubEffort bool) {
+func (c *StudioController) renderComputePopoverBody(
+	pal emui.EmberPalette,
+	sp StudioPalette,
+	scope, targetNodeID, curModel string,
+	showSubEffort bool,
+	leftW, divW, rightW float32,
+) {
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
 
-	ui.Row().FillWidth().Background(sp.BgPopover).Radius(14).Items(ui.Stretch).Children(func() {
-		ui.Column().Width(380).Children(func() {
+	ui.Row().FillWidth().Background(sp.BgPopover).Radius(12).Items(ui.Stretch).Children(func() {
+		ui.Column().Width(leftW).Shrink(0).Children(func() {
 			// Header: "Claude · 选择节点与模型" + clean human caption (no internal /_s/ jargon)
 			ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
 				ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
@@ -425,8 +437,8 @@ func (c *StudioController) renderComputePopoverBody(pal emui.EmberPalette, sp St
 
 		if showSubEffort && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0 {
 			subFam := *c.state.ComputeEffortFamily
-			ui.Column().Width(1).Background(sp.LineSubtle)
-			c.renderComputeEffortSubPane(sp, subFam)
+			ui.Column().Width(divW).Shrink(0).Background(sp.LineSubtle)
+			c.renderComputeEffortSubPane(sp, subFam, rightW)
 		}
 	})
 }
@@ -633,10 +645,10 @@ func (c *StudioController) renderComputePoolSection(
 	})
 }
 
-func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam ModelFamilyOption) {
+func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam ModelFamilyOption, width float32) {
 	activeEff, _ := fam.ResolveEffort(c.state.currentEffort())
 
-	ui.Column().Width(187).Children(func() {
+	ui.Column().Width(width).Shrink(0).Children(func() {
 		ui.Row().FillWidth().PadX(12).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text("思考强度").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
 		})

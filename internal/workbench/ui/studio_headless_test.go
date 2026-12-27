@@ -7,6 +7,7 @@ import (
 	"time"
 
 	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -433,6 +434,18 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 	}, "compliance approval and route binding")
 }
 
+func studioHitBounds(t *testing.T, driver *vapp.Driver, substr string) gfx.Rect {
+	t.Helper()
+	_ = driver.Pump()
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, substr) {
+			return hit.Bounds
+		}
+	}
+	t.Fatalf("hit %q not found", substr)
+	return gfx.Rect{}
+}
+
 func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -443,7 +456,9 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 
 	studioClickHit(t, driver, "选择算力节点与模型")
-	// 1st click expands right-side Thinking Effort sub-list.
+	before := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+
+	// 1st click expands right-side Thinking Effort sub-list without shifting or widening the left pane.
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
 	if !ctrl.State().ShowComputePopover || !ctrl.State().ComputeEffortSubOpen {
 		t.Fatal("expected right-side effort sub-list expanded after 1st click")
@@ -451,11 +466,25 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 	if !studioHasText(driver, "思考强度") {
 		t.Fatal("expected 思考强度 sub-list visible in popover")
 	}
+	expanded := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+	if expanded.X != before.X || expanded.Width != before.Width {
+		t.Fatalf("left model pane shifted/resized on expand: before=(x=%.1f w=%.1f) after=(x=%.1f w=%.1f)",
+			before.X, before.Width, expanded.X, expanded.Width)
+	}
+	effRect := studioHitBounds(t, driver, "思考强度 max")
+	if effRect.X <= expanded.X+expanded.Width || effRect.Width < 120 {
+		t.Fatalf("right effort sub-pane misaligned or clipped: model=%+v effort=%+v", expanded, effRect)
+	}
 
 	// 2nd click collapses right-side sub-list mid-frame without nil-pointer panic.
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
 	if !ctrl.State().ShowComputePopover || ctrl.State().ComputeEffortSubOpen {
 		t.Fatal("expected right-side effort sub-list collapsed after 2nd click while popover remains open")
+	}
+	collapsed := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+	if collapsed.X != before.X || collapsed.Width != before.Width {
+		t.Fatalf("left model pane shifted/resized on collapse: before=(x=%.1f w=%.1f) after=(x=%.1f w=%.1f)",
+			before.X, before.Width, collapsed.X, collapsed.Width)
 	}
 
 	// 3rd click re-expands sub-list, then selecting an effort closes the popover cleanly.
