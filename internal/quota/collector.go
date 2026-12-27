@@ -58,18 +58,46 @@ func defaultRegistryModelLookup(clientID string) []string {
 	if reg == nil {
 		return nil
 	}
-	infos := reg.GetModelsForClient(clientID)
+	return filterRegistryModelsForCoding(reg.GetModelsForClient(clientID))
+}
+
+// filterRegistryModelsForCoding removes internal compat entries, CPA-synthesized deprecated/bare
+// reroute aliases whose real target model is already present, and non-coding media models
+// (image/audio/video/embedding).
+func filterRegistryModelsForCoding(infos []*cliproxy.ModelInfo) []string {
 	if len(infos) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(infos))
+	present := make(map[string]struct{}, len(infos))
 	for _, info := range infos {
-		if info == nil {
+		if info == nil || info.IsCompat {
 			continue
 		}
-		if id := strings.TrimSpace(info.ID); id != "" {
-			out = append(out, id)
+		if id := strings.ToLower(strings.TrimSpace(info.ID)); id != "" {
+			present[id] = struct{}{}
 		}
+	}
+
+	out := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if info == nil || info.IsCompat {
+			continue
+		}
+		id := strings.TrimSpace(info.ID)
+		if id == "" {
+			continue
+		}
+		// Drop CPA-synthesized deprecated reroute aliases (e.g. gemini-2.5-flash-thinking -> active target)
+		// whenever the canonical target model itself is present in this client's live catalog.
+		if src := strings.ToLower(strings.TrimSpace(info.SourceModelID)); src != "" && src != strings.ToLower(id) {
+			if _, targetPresent := present[src]; targetPresent {
+				continue
+			}
+		}
+		if isNonCodingModel(id, info.SupportedOutputModalities) {
+			continue
+		}
+		out = append(out, id)
 	}
 	return out
 }

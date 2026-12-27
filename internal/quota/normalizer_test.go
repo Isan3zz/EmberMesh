@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
 	"embermesh/internal/config"
@@ -364,7 +365,8 @@ func TestAggregateProvidersWithModelsPopulatesPools(t *testing.T) {
 	if len(byProv["claude"].AvailableModels) != 2 || byProv["claude"].AvailableModels[0] != "claude-opus-4-7" {
 		t.Fatalf("unexpected claude models: %+v", byProv["claude"].AvailableModels)
 	}
-	if len(byProv["codex"].AvailableModels) != 2 || byProv["codex"].AvailableModels[0] != "gpt-5.3-codex" {
+	// Version-descending: gpt-5.4 ranks before gpt-5.3-codex.
+	if len(byProv["codex"].AvailableModels) != 2 || byProv["codex"].AvailableModels[0] != "gpt-5.4" {
 		t.Fatalf("unexpected codex models: %+v", byProv["codex"].AvailableModels)
 	}
 	agy := byProv["gemini"]
@@ -376,10 +378,39 @@ func TestAggregateProvidersWithModelsPopulatesPools(t *testing.T) {
 	if !okGem || !okCG {
 		t.Fatalf("expected both gemini and claude_gpt pools")
 	}
-	if len(gemPool.AvailableModels) != 2 || gemPool.AvailableModels[0] != "gemini-4-carbon" || gemPool.AvailableModels[1] != "gemini-4-neon-high" {
+	// Flagship tier descending: neon-high ranks before carbon.
+	if len(gemPool.AvailableModels) != 2 || gemPool.AvailableModels[0] != "gemini-4-neon-high" || gemPool.AvailableModels[1] != "gemini-4-carbon" {
 		t.Fatalf("unexpected gemini sub-pool models: %+v", gemPool.AvailableModels)
 	}
-	if len(cgPool.AvailableModels) != 2 || cgPool.AvailableModels[0] != "claude-sonnet-4-6" || cgPool.AvailableModels[1] != "gpt-5.3-codex" {
+	if len(cgPool.AvailableModels) != 2 || cgPool.AvailableModels[0] != "gpt-5.3-codex" || cgPool.AvailableModels[1] != "claude-sonnet-4-6" {
 		t.Fatalf("unexpected claude_gpt sub-pool models: %+v", cgPool.AvailableModels)
+	}
+}
+
+func TestFilterRegistryModelsForCodingRemovesDeprecatedAliasesAndMedia(t *testing.T) {
+	infos := []*cliproxy.ModelInfo{
+		{ID: "gemini-2.5-flash", SourceModelID: "gemini-3.5-flash"},
+		{ID: "gemini-2.5-flash-thinking", SourceModelID: "gemini-3.5-flash"},
+		{ID: "gemini-3.1-flash-image", SupportedOutputModalities: []string{"IMAGE"}},
+		{ID: "internal-compat-alias", IsCompat: true},
+		{ID: "gemini-3.5-flash"},
+		{ID: "gemini-3.5-pro"},
+		{ID: "gemini-4-neon-high"},
+		{ID: "gemini-2.5-flash-lite"},
+	}
+	got := filterRegistryModelsForCoding(infos)
+	set := make(map[string]struct{}, len(got))
+	for _, m := range got {
+		set[m] = struct{}{}
+	}
+	ranked := sortCodingModels(set)
+	want := []string{"gemini-4-neon-high", "gemini-3.5-pro", "gemini-3.5-flash", "gemini-2.5-flash-lite"}
+	if len(ranked) != len(want) {
+		t.Fatalf("expected %v, got %v", want, ranked)
+	}
+	for i := range want {
+		if ranked[i] != want[i] {
+			t.Fatalf("rank[%d] = %q, want %q (all=%v)", i, ranked[i], want[i], ranked)
+		}
 	}
 }

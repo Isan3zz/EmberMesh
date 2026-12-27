@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -395,14 +394,14 @@ func modelsAndQuotaForNode(node quota.PeerNode, providerKey string) (models []st
 		}
 		if want == "gemini" && len(p.Pools) > 0 {
 			if gemPool, ok := quota.PoolAsProviderStatus(p, "gemini"); ok {
-				models = slices.Clone(gemPool.AvailableModels)
+				models = quota.FilterAndSortCodingModels(gemPool.AvailableModels)
 				if w, okW := quota.FindShortWindow(gemPool); okW {
 					pct = w.RemainingPct
 					winState = string(w.State)
 				}
 			}
 		} else {
-			models = slices.Clone(p.AvailableModels)
+			models = quota.FilterAndSortCodingModels(p.AvailableModels)
 			if w, okW := quota.FindShortWindow(p); okW {
 				pct = w.RemainingPct
 				winState = string(w.State)

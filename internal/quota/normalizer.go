@@ -1075,7 +1075,7 @@ func AggregateProvidersWithModels(
 
 	addModel := func(dst map[string]struct{}, id string) {
 		trimmed := strings.TrimSpace(id)
-		if trimmed != "" {
+		if trimmed != "" && !isNonCodingModel(trimmed, nil) {
 			dst[trimmed] = struct{}{}
 		}
 	}
@@ -1131,14 +1131,14 @@ func AggregateProvidersWithModels(
 		best := items[0]
 		best.AccountCount = len(items)
 		if set := providerModels[prov]; len(set) > 0 {
-			best.AvailableModels = sortedKeys(set)
+			best.AvailableModels = sortCodingModels(set)
 		}
 		if pMap := poolModels[prov]; len(pMap) > 0 && len(best.Pools) > 0 {
 			poolsCopy := make([]QuotaPool, len(best.Pools))
 			copy(poolsCopy, best.Pools)
 			for i := range poolsCopy {
 				if mset := pMap[poolsCopy[i].ID]; len(mset) > 0 {
-					poolsCopy[i].AvailableModels = sortedKeys(mset)
+					poolsCopy[i].AvailableModels = sortCodingModels(mset)
 				}
 			}
 			best.Pools = poolsCopy
@@ -1205,13 +1205,148 @@ func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
 	return ""
 }
 
-func sortedKeys(set map[string]struct{}) []string {
+// isNonCodingModel returns true for image/audio/video/embedding/realtime/moderation models
+// that should not clutter a coding workbench's model picker.
+func isNonCodingModel(modelID string, outputModalities []string) bool {
+	if len(outputModalities) > 0 {
+		hasText := false
+		for _, mod := range outputModalities {
+			if strings.EqualFold(strings.TrimSpace(mod), "text") {
+				hasText = true
+				break
+			}
+		}
+		if !hasText {
+			return true
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if lower == "" {
+		return true
+	}
+	for _, token := range []string{
+		"-image", "_image", "imagen", "veo-", "veo_", "sora", "dall-e",
+		"tts", "whisper", "transcribe", "embedding", "embed-", "moderation",
+		"realtime", "-live", "_live", "-audio", "_audio", "music", "lyria",
+		"chirp", "genie", "robotics", "deep-research",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterAndSortCodingModels filters out non-coding media models and ranks the remaining
+// models by newest generation and flagship coding tier descending.
+func FilterAndSortCodingModels(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		trimmed := strings.TrimSpace(m)
+		if trimmed != "" && !isNonCodingModel(trimmed, nil) {
+			set[trimmed] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return sortCodingModels(set)
+}
+
+func sortCodingModels(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		vaMajor, vaMinor := extractModelVersion(a)
+		vbMajor, vbMinor := extractModelVersion(b)
+		if vaMajor != vbMajor {
+			return vaMajor > vbMajor
+		}
+		if vaMinor != vbMinor {
+			return vaMinor > vbMinor
+		}
+		ta, tb := modelCodingTierScore(a), modelCodingTierScore(b)
+		if ta != tb {
+			return ta > tb
+		}
+		if len(a) != len(b) {
+			return len(a) < len(b)
+		}
+		return a < b
+	})
 	return out
+}
+
+func extractModelVersion(id string) (major, minor int) {
+	lower := strings.ToLower(id)
+	for i := 0; i < len(lower); i++ {
+		if lower[i] < '0' || lower[i] > '9' {
+			continue
+		}
+		// Skip date stamps like 20250514 (4+ digits).
+		j := i
+		for j < len(lower) && lower[j] >= '0' && lower[j] <= '9' {
+			j++
+		}
+		if j-i >= 4 {
+			i = j
+			continue
+		}
+		maj, _ := strconv.Atoi(lower[i:j])
+		min := 0
+		if j+1 < len(lower) && (lower[j] == '.' || lower[j] == '-') && lower[j+1] >= '0' && lower[j+1] <= '9' {
+			k := j + 1
+			for k < len(lower) && lower[k] >= '0' && lower[k] <= '9' {
+				k++
+			}
+			if k-(j+1) <= 2 {
+				min, _ = strconv.Atoi(lower[j+1 : k])
+				j = k
+			}
+		}
+		if maj > major || (maj == major && min > minor) {
+			major, minor = maj, min
+		}
+		i = j
+	}
+	return major, minor
+}
+
+func modelCodingTierScore(id string) int {
+	lower := strings.ToLower(id)
+	score := 30
+	switch {
+	case strings.Contains(lower, "opus") || strings.Contains(lower, "ultra"):
+		score = 60
+	case strings.Contains(lower, "neon"):
+		score = 55
+	case strings.Contains(lower, "pro") || strings.Contains(lower, "codex"):
+		score = 50
+	case strings.Contains(lower, "sonnet") || strings.Contains(lower, "carbon"):
+		score = 45
+	case strings.Contains(lower, "flash") || strings.Contains(lower, "hydrogen"):
+		score = 30
+	case strings.Contains(lower, "haiku") || strings.Contains(lower, "mini"):
+		score = 20
+	}
+	if strings.Contains(lower, "xhigh") {
+		score += 4
+	} else if strings.Contains(lower, "high") {
+		score += 2
+	}
+	if strings.Contains(lower, "lite") || strings.Contains(lower, "nano") {
+		score -= 10
+	}
+	if strings.Contains(lower, "thinking") {
+		score -= 5
+	}
+	return score
 }
 
 func providerHealthScore(p ProviderStatus) float64 {
