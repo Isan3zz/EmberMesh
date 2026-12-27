@@ -288,12 +288,14 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		} else {
 			c.state.ShowComputePopover = true
 			c.state.ComputeEffortSubOpen = false
+			c.state.ComputeEffortNodeKey = ""
 			c.state.ComputeEffortFamily = nil
 		}
 		c.state.EditingAliasNodeID = ""
 	}
 	if !c.state.ShowComputePopover {
 		c.state.ComputeEffortSubOpen = false
+		c.state.ComputeEffortNodeKey = ""
 		c.state.ComputeEffortFamily = nil
 	}
 
@@ -596,11 +598,19 @@ func (c *StudioController) renderComputePoolSection(
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
 					}
 					if hasEfforts {
+						isSubOpenHere := c.state.ComputeEffortSubOpen &&
+							c.state.ComputeEffortNodeKey == nodeKey &&
+							c.state.ComputeEffortFamily != nil &&
+							strings.EqualFold(c.state.ComputeEffortFamily.BaseID, fam.BaseID)
+						chev := emui.IconChevronRight
 						chevCol := sp.Ink4
-						if selected {
+						if isSubOpenHere {
+							chev = emui.IconChevronLeft
+							chevCol = sp.Ink2
+						} else if selected {
 							chevCol = sp.Ink2
 						}
-						ui.Icon(emui.IconChevronRight).Size(11, 11).Color(chevCol)
+						ui.Icon(chev).Size(11, 11).Color(chevCol)
 					}
 				})
 			})

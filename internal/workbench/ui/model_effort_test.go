@@ -135,6 +135,19 @@ func TestComputePopoverRightEffortSubPane(t *testing.T) {
 		t.Fatalf("unexpected sub-pane family: %s", c.state.ComputeEffortFamily.BaseID)
 	}
 
+	// Clicking the exact same model a second time collapses the right effort sub-list while keeping the popover open.
+	c.selectNodeAndFamily(selfNode, fams[0])
+	if !c.state.ShowComputePopover || c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily != nil {
+		t.Fatalf("expected right effort sub-pane collapsed on 2nd click, got pop=%v sub=%v fam=%v",
+			c.state.ShowComputePopover, c.state.ComputeEffortSubOpen, c.state.ComputeEffortFamily)
+	}
+
+	// Clicking it again re-expands the right effort sub-list.
+	c.selectNodeAndFamily(selfNode, fams[0])
+	if !c.state.ShowComputePopover || !c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily == nil {
+		t.Fatalf("expected right effort sub-pane re-opened on 3rd click")
+	}
+
 	// Picking an effort applies it and closes the compute popover + sub-pane.
 	_, concrete := fams[0].ResolveEffort("xhigh")
 	c.selectEffort("xhigh", concrete)

@@ -215,6 +215,7 @@ type StudioState struct {
 	ShowBranchMenu        bool
 	ShowComputePopover    bool
 	ComputeEffortSubOpen  bool
+	ComputeEffortNodeKey  string
 	ComputeEffortFamily   *ModelFamilyOption
 	ShowPermissionPopover bool
 	ShowLendingDrawer     bool

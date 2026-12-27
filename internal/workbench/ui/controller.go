@@ -675,10 +675,22 @@ func (c *StudioController) cycleThemeAsync() {
 func (c *StudioController) closeComputePopover() {
 	c.state.ShowComputePopover = false
 	c.state.ComputeEffortSubOpen = false
+	c.state.ComputeEffortNodeKey = ""
 	c.state.ComputeEffortFamily = nil
 }
 
 func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFamilyOption) {
+	nodeKey := node.NodeID
+	if node.IsSelf {
+		nodeKey = "self"
+	}
+	if len(fam.Efforts) > 0 && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil &&
+		c.state.ComputeEffortNodeKey == nodeKey && strings.EqualFold(c.state.ComputeEffortFamily.BaseID, fam.BaseID) {
+		c.state.ComputeEffortSubOpen = false
+		c.state.ComputeEffortNodeKey = ""
+		c.state.ComputeEffortFamily = nil
+		return
+	}
 	eff, concrete := fam.ResolveEffort(c.state.currentEffort())
 	keepOpen := len(fam.Efforts) > 0
 	if node.IsSelf || node.IsApproved {
@@ -689,6 +701,7 @@ func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFam
 	}
 	if keepOpen {
 		famCopy := fam
+		c.state.ComputeEffortNodeKey = nodeKey
 		c.state.ComputeEffortFamily = &famCopy
 		c.state.ComputeEffortSubOpen = true
 	} else {
