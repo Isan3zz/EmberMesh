@@ -155,7 +155,7 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 			continue
 		}
 
-		pollCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		snap, err := c.fetchActiveSnapshot(pollCtx, a, prov)
 		cancel()
 
@@ -182,8 +182,9 @@ func (c *Collector) isPollDue(a *coreauth.Auth, now time.Time) bool {
 	nextAt := c.nextPollAt[a.ID]
 	c.mu.RUnlock()
 
-	// If no passive signal and no cached active poll exist yet, poll right away.
-	if a.Quota.ObservedAt.IsZero() && cached == nil && nextAt.IsZero() {
+	// If no cached active poll exists yet and we haven't scheduled one, poll right away
+	// so official RecommendedModels are fetched even when passive headers arrived first.
+	if cached == nil && nextAt.IsZero() {
 		return true
 	}
 	if !nextAt.IsZero() && now.Before(nextAt) {
@@ -217,19 +218,32 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 				headers["ChatGPT-Account-Id"] = strings.TrimSpace(acctID)
 			}
 		}
-		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		var snap *ActiveUsageSnapshot
+		var err error
+		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
 			Method:    http.MethodGet,
 			URL:       "https://chatgpt.com/backend-api/wham/usage",
 			Header:    headers,
 		})
-		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, err
+		if errCall != nil {
+			err = errCall
+		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			snap, err = ParseCodexActiveUsage([]byte(resp.Body), time.Now())
 		}
-		return ParseCodexActiveUsage([]byte(resp.Body), time.Now())
+		if models := c.fetchCodexOfficialModels(ctx, authIndex, headers); len(models) > 0 {
+			if snap == nil {
+				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				err = nil
+			}
+			snap.RecommendedModels = models
+		}
+		return snap, err
 
 	case "claude":
-		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		var snap *ActiveUsageSnapshot
+		var err error
+		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
 			Method:    http.MethodGet,
 			URL:       "https://api.anthropic.com/api/oauth/usage",
@@ -238,10 +252,19 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 				"anthropic-beta": "oauth-2025-04-20",
 			},
 		})
-		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, err
+		if errCall != nil {
+			err = errCall
+		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			snap, err = ParseClaudeActiveUsage([]byte(resp.Body), time.Now())
 		}
-		return ParseClaudeActiveUsage([]byte(resp.Body), time.Now())
+		if models := c.fetchClaudeOfficialModels(ctx, authIndex); len(models) > 0 {
+			if snap == nil {
+				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				err = nil
+			}
+			snap.RecommendedModels = models
+		}
+		return snap, err
 
 	default:
 		if isAntigravityAuth(a) {
@@ -293,6 +316,7 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 	}
 
 	var lastErr error
+	var snap *ActiveUsageSnapshot
 	for _, endpoint := range endpoints {
 		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
@@ -314,16 +338,79 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			continue
 		}
-		snap, errParse := ParseAntigravityActiveUsage([]byte(resp.Body), planTier, time.Now())
+		parsed, errParse := ParseAntigravityActiveUsage([]byte(resp.Body), planTier, time.Now())
 		if errParse != nil {
 			lastErr = errParse
 			continue
 		}
-		if snap != nil && len(snap.Groups) > 0 {
-			return snap, nil
+		if parsed != nil && len(parsed.Groups) > 0 {
+			snap = parsed
+			break
 		}
 	}
+	if models := c.fetchAntigravityOfficialModels(ctx, authIndex, payload, headers); len(models) > 0 {
+		if snap == nil {
+			snap = &ActiveUsageSnapshot{FetchedAt: time.Now(), PlanType: planTier}
+		}
+		snap.RecommendedModels = models
+	}
+	if snap != nil {
+		return snap, nil
+	}
 	return nil, lastErr
+}
+
+func (c *Collector) fetchCodexOfficialModels(ctx context.Context, authIndex string, headers map[string]string) []string {
+	resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		AuthIndex: authIndex,
+		Method:    http.MethodGet,
+		URL:       "https://chatgpt.com/backend-api/codex/models?client_version=0.101.0",
+		Header:    headers,
+	})
+	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	return ParseCodexOfficialModels([]byte(resp.Body))
+}
+
+func (c *Collector) fetchClaudeOfficialModels(ctx context.Context, authIndex string) []string {
+	resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		AuthIndex: authIndex,
+		Method:    http.MethodGet,
+		URL:       "https://api.anthropic.com/v1/models",
+		Header: map[string]string{
+			"Authorization":     "Bearer $TOKEN$",
+			"anthropic-version": "2023-06-01",
+			"anthropic-beta":    "oauth-2025-04-20",
+		},
+	})
+	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	return ParseClaudeOfficialModels([]byte(resp.Body))
+}
+
+func (c *Collector) fetchAntigravityOfficialModels(ctx context.Context, authIndex string, payload []byte, headers map[string]string) []string {
+	endpoints := []string{
+		"https://daily-cloudcode-pa.googleapis.com" + sdkauth.AntigravityModelsPath,
+		"https://cloudcode-pa.googleapis.com" + sdkauth.AntigravityModelsPath,
+	}
+	for _, endpoint := range endpoints {
+		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+			AuthIndex: authIndex,
+			Method:    http.MethodPost,
+			URL:       endpoint,
+			Header:    headers,
+			Data:      string(payload),
+		})
+		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			continue
+		}
+		if models := ParseAntigravityRecommendedModels([]byte(resp.Body)); len(models) > 0 {
+			return models
+		}
+	}
+	return nil
 }
 
 func (c *Collector) probeAntigravityLoadCodeAssist(ctx context.Context, authIndex, existingProject string, headers map[string]string) (projectID, planTier string) {

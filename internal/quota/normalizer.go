@@ -22,10 +22,11 @@ type AntigravityGroupQuota struct {
 
 // ActiveUsageSnapshot caches results fetched via Track 2 active usage polling.
 type ActiveUsageSnapshot struct {
-	FetchedAt time.Time
-	PlanType  string
-	Windows   []QuotaWindow
-	Groups    []AntigravityGroupQuota
+	FetchedAt         time.Time
+	PlanType          string
+	Windows           []QuotaWindow
+	Groups            []AntigravityGroupQuota
+	RecommendedModels []string
 }
 
 // NormalizeAntigravityTier maps Google Cloud Code / Antigravity tier identifiers
@@ -1070,14 +1071,27 @@ func AggregateProvidersWithModels(
 	}
 
 	grouped := make(map[string][]ProviderStatus)
+	providerAuth := make(map[string][]string)
+	poolAuth := make(map[string]map[string][]string)
 	providerModels := make(map[string]map[string]struct{})
 	poolModels := make(map[string]map[string]map[string]struct{}) // provider -> poolID -> model set
 
 	addModel := func(dst map[string]struct{}, id string) {
-		trimmed := strings.TrimSpace(id)
-		if trimmed != "" && !isNonCodingModel(trimmed, nil) {
-			dst[trimmed] = struct{}{}
+		if t := strings.TrimSpace(id); t != "" && !isNonCodingModel(t, nil) {
+			dst[t] = struct{}{}
 		}
+	}
+	appendOrdered := func(dst []string, id string) []string {
+		t := strings.TrimSpace(id)
+		if t == "" || isNonCodingModel(t, nil) {
+			return dst
+		}
+		for _, ex := range dst {
+			if strings.EqualFold(ex, t) {
+				return dst
+			}
+		}
+		return append(dst, t)
 	}
 
 	for _, a := range auths {
@@ -1088,29 +1102,35 @@ func AggregateProvidersWithModels(
 		if activeCache != nil {
 			snap = activeCache[a.ID]
 		}
-		var clientModels []string
-		if modelLookup != nil && strings.TrimSpace(a.ID) != "" {
+		var recModels, clientModels []string
+		if snap != nil && len(snap.RecommendedModels) > 0 {
+			recModels = snap.RecommendedModels
+		} else if modelLookup != nil && strings.TrimSpace(a.ID) != "" {
 			clientModels = modelLookup(a.ID)
 		}
 		for _, st := range NormalizeAuthEntries(a, snap, now) {
 			if st.Provider == "" {
 				continue
 			}
-			if len(clientModels) > 0 {
+			if len(recModels) > 0 {
+				for _, m := range recModels {
+					providerAuth[st.Provider] = appendOrdered(providerAuth[st.Provider], m)
+					if pid := classifyAntigravityModelPool(m, st.Pools); pid != "" {
+						if poolAuth[st.Provider] == nil {
+							poolAuth[st.Provider] = make(map[string][]string, len(st.Pools))
+						}
+						poolAuth[st.Provider][pid] = appendOrdered(poolAuth[st.Provider][pid], m)
+					}
+				}
+			} else if len(clientModels) > 0 {
 				if providerModels[st.Provider] == nil {
 					providerModels[st.Provider] = make(map[string]struct{}, len(clientModels))
 				}
 				for _, m := range clientModels {
 					addModel(providerModels[st.Provider], m)
-				}
-				if len(st.Pools) > 0 {
-					if poolModels[st.Provider] == nil {
-						poolModels[st.Provider] = make(map[string]map[string]struct{}, len(st.Pools))
-					}
-					for _, m := range clientModels {
-						pid := classifyAntigravityModelPool(m, st.Pools)
-						if pid == "" {
-							continue
+					if pid := classifyAntigravityModelPool(m, st.Pools); pid != "" {
+						if poolModels[st.Provider] == nil {
+							poolModels[st.Provider] = make(map[string]map[string]struct{}, len(st.Pools))
 						}
 						if poolModels[st.Provider][pid] == nil {
 							poolModels[st.Provider][pid] = make(map[string]struct{})
@@ -1130,14 +1150,19 @@ func AggregateProvidersWithModels(
 		})
 		best := items[0]
 		best.AccountCount = len(items)
-		if set := providerModels[prov]; len(set) > 0 {
+		hasAuthModels := len(providerAuth[prov]) > 0
+		if hasAuthModels {
+			best.AvailableModels = providerAuth[prov]
+		} else if set := providerModels[prov]; len(set) > 0 {
 			best.AvailableModels = sortCodingModels(set)
 		}
-		if pMap := poolModels[prov]; len(pMap) > 0 && len(best.Pools) > 0 {
+		if len(best.Pools) > 0 {
 			poolsCopy := make([]QuotaPool, len(best.Pools))
 			copy(poolsCopy, best.Pools)
 			for i := range poolsCopy {
-				if mset := pMap[poolsCopy[i].ID]; len(mset) > 0 {
+				if hasAuthModels {
+					poolsCopy[i].AvailableModels = poolAuth[prov][poolsCopy[i].ID]
+				} else if mset := poolModels[prov][poolsCopy[i].ID]; len(mset) > 0 {
 					poolsCopy[i].AvailableModels = sortCodingModels(mset)
 				}
 			}
@@ -1229,12 +1254,36 @@ func isNonCodingModel(modelID string, outputModalities []string) bool {
 		"tts", "whisper", "transcribe", "embedding", "embed-", "moderation",
 		"realtime", "-live", "_live", "-audio", "_audio", "music", "lyria",
 		"chirp", "genie", "robotics", "deep-research",
+		"nano-banana", "orchestrator",
 	} {
 		if strings.Contains(lower, token) {
 			return true
 		}
 	}
 	return false
+}
+
+// FilterCodingModelsPreserveOrder strips non-coding models and duplicates while preserving
+// the authoritative upstream picker order (e.g. Antigravity agentModelSorts / Codex priority).
+func FilterCodingModelsPreserveOrder(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(models))
+	out := make([]string, 0, len(models))
+	for _, m := range models {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" || isNonCodingModel(trimmed, nil) {
+			continue
+		}
+		low := strings.ToLower(trimmed)
+		if _, dup := seen[low]; dup {
+			continue
+		}
+		seen[low] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // FilterAndSortCodingModels filters out non-coding media models and ranks the remaining

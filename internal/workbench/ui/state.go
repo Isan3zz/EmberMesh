@@ -394,14 +394,14 @@ func modelsAndQuotaForNode(node quota.PeerNode, providerKey string) (models []st
 		}
 		if want == "gemini" && len(p.Pools) > 0 {
 			if gemPool, ok := quota.PoolAsProviderStatus(p, "gemini"); ok {
-				models = quota.FilterAndSortCodingModels(gemPool.AvailableModels)
+				models = quota.FilterCodingModelsPreserveOrder(gemPool.AvailableModels)
 				if w, okW := quota.FindShortWindow(gemPool); okW {
 					pct = w.RemainingPct
 					winState = string(w.State)
 				}
 			}
 		} else {
-			models = quota.FilterAndSortCodingModels(p.AvailableModels)
+			models = quota.FilterCodingModelsPreserveOrder(p.AvailableModels)
 			if w, okW := quota.FindShortWindow(p); okW {
 				pct = w.RemainingPct
 				winState = string(w.State)
