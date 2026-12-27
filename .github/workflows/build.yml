@@ -94,21 +94,17 @@ jobs:
             goos: windows
             goarch: amd64
             artifacts: |
-              bin/embermesh-node.exe
               bin/embermesh.exe
-              bin/embermesh-studio.exe
           - os: macos-latest
             goos: darwin
             goarch: arm64
             artifacts: |
-              bin/embermesh-node
-              bin/embermesh-studio
+              bin/embermesh
           - os: ubuntu-latest
             goos: linux
             goarch: amd64
             artifacts: |
-              bin/embermesh-node
-              bin/embermesh-studio
+              bin/embermesh
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -116,24 +112,19 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Build Windows GPU-native dual binaries (CGO_ENABLED=0)
+      - name: Build Windows GPU-native unified binary (CGO_ENABLED=0)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           CGO_ENABLED: "0"
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh-node.exe ./cmd/embermesh-node
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh.exe ./cmd/embermesh
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./build/windows/patchres bin/embermesh-node.exe build/windows/icon.ico
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -Force bin/embermesh-node.exe bin/embermesh.exe
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh-studio.exe ./cmd/embermesh-studio
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./build/windows/patchres bin/embermesh-studio.exe build/windows/icon.ico
+          go run ./build/windows/patchres bin/embermesh.exe build/windows/icon.ico
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build macOS Metal-native dual binaries
+      - name: Build macOS Metal-native unified binary
         if: runner.os == 'macOS'
         env:
           CGO_ENABLED: "1"
@@ -142,17 +133,15 @@ jobs:
           CGO_LDFLAGS: "-mmacosx-version-min=12.0"
         run: |
           mkdir -p bin
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-node ./cmd/embermesh-node
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-studio ./cmd/embermesh-studio
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
 
-      - name: Build Linux Vulkan/X11-native dual binaries (CGO_ENABLED=0)
+      - name: Build Linux Vulkan/X11-native unified binary (CGO_ENABLED=0)
         if: runner.os == 'Linux'
         env:
           CGO_ENABLED: "0"
         run: |
           mkdir -p bin
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-node ./cmd/embermesh-node
-          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh-studio ./cmd/embermesh-studio
+          go build -tags "${{ env.TS_PRUNE_TAGS }}" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
