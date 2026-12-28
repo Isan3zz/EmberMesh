@@ -583,3 +583,41 @@ func TestStudioHeadlessStreamingAndThinkingIndicators(t *testing.T) {
 		t.Fatal("expected collapsed thought duration and streaming reply indicator")
 	}
 }
+
+func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	measure := func(kind, wantName string) gfx.Rect {
+		ctrl.PostUI(func() {
+			ctrl.State().ActiveAgentKind = kind
+		})
+		if !studioHasText(driver, wantName) {
+			t.Fatalf("expected active agent name %q visible in top bar", wantName)
+		}
+		return studioHitBounds(t, driver, "打开命令面板")
+	}
+
+	bClaude := measure("claude", "Claude Code")
+	bCodex := measure("codex", "Codex")
+	bAgy := measure("antigravity", "Antigravity")
+
+	if bClaude.X != bCodex.X || bClaude.X != bAgy.X || bClaude.Width != bCodex.Width || bClaude.Width != bAgy.Width {
+		t.Fatalf("top bar Mesh pill shifted across agents: claude=%+v codex=%+v antigravity=%+v", bClaude, bCodex, bAgy)
+	}
+
+	// Also verify right-side lending caption length changes do not shift the center Mesh pill.
+	ctrl.PostUI(func() {
+		ctrl.State().Config.LendingMode = config.LendingModeSharedWithReserve
+		ctrl.State().Config.ReservePrimaryPct = 20
+	})
+	bLending := studioHitBounds(t, driver, "打开命令面板")
+	if bLending.X != bClaude.X || bLending.Width != bClaude.Width {
+		t.Fatalf("top bar Mesh pill shifted when lending caption changed: before=%+v after=%+v", bClaude, bLending)
+	}
+}
