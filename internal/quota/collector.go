@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
 	"embermesh/internal/config"
@@ -18,28 +19,33 @@ import (
 )
 
 const (
-	activePollBaseInterval = 10 * time.Minute
-	activePollJitterMax    = 120 * time.Second
-	activePollTickInterval = 60 * time.Second
+	activePollBaseInterval  = 10 * time.Minute
+	activePollJitterMax     = 120 * time.Second
+	activePollRetryInterval = 30 * time.Second
+	activePollTickInterval  = 30 * time.Second
 )
 
 // Collector combines Track 1 (zero-overhead in-memory passive CPA signals) and
 // Track 2 (low-frequency jittered active usage polling via CPA's /v8/management/requests/api-call).
 type Collector struct {
-	engine     *cpa.EmbeddedEngine
-	appVersion string
+	engine      *cpa.EmbeddedEngine
+	appVersion  string
+	modelLookup func(clientID string) []string
 
-	mu          sync.RWMutex
-	activeCache map[string]*ActiveUsageSnapshot
-	nextPollAt  map[string]time.Time
-	healthy     bool
-	onChanged   func()
+	mu               sync.RWMutex
+	activeCache      map[string]*ActiveUsageSnapshot
+	nextPollAt       map[string]time.Time
+	catalogCachePath string
+	initialPollDone  bool
+	healthy          bool
+	onChanged        func()
 }
 
 func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func()) *Collector {
 	return &Collector{
 		engine:      engine,
 		appVersion:  appVersion,
+		modelLookup: defaultRegistryModelLookup,
 		activeCache: make(map[string]*ActiveUsageSnapshot),
 		nextPollAt:  make(map[string]time.Time),
 		healthy:     true,
@@ -47,15 +53,79 @@ func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func(
 	}
 }
 
+// SetCatalogCachePath loads any previously cached official model/pool skeletons and enables
+// atomic cache persistence after subsequent live active polls.
+func (c *Collector) SetCatalogCachePath(path string) {
+	if c == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	loaded := LoadModelCatalogCache(path)
+	c.mu.Lock()
+	c.catalogCachePath = path
+	for id, snap := range loaded {
+		if _, exists := c.activeCache[id]; !exists {
+			c.activeCache[id] = snap
+		}
+	}
+	c.mu.Unlock()
+}
+
+func defaultRegistryModelLookup(clientID string) []string {
+	if strings.TrimSpace(clientID) == "" {
+		return nil
+	}
+	reg := cliproxy.GlobalModelRegistry()
+	if reg == nil {
+		return nil
+	}
+	return filterRegistryModelsForCoding(reg.GetModelsForClient(clientID))
+}
+
+// filterRegistryModelsForCoding removes internal compat entries, CPA-synthesized deprecated/bare
+// reroute aliases whose real target model is already present, and non-coding media models
+// (image/audio/video/embedding).
+func filterRegistryModelsForCoding(infos []*cliproxy.ModelInfo) []string {
+	if len(infos) == 0 {
+		return nil
+	}
+	present := make(map[string]struct{}, len(infos))
+	for _, info := range infos {
+		if info == nil || info.IsCompat {
+			continue
+		}
+		if id := strings.ToLower(strings.TrimSpace(info.ID)); id != "" {
+			present[id] = struct{}{}
+		}
+	}
+
+	out := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if info == nil || info.IsCompat {
+			continue
+		}
+		id := strings.TrimSpace(info.ID)
+		if id == "" {
+			continue
+		}
+		// Drop CPA-synthesized deprecated reroute aliases (e.g. gemini-2.5-flash-thinking -> active target)
+		// whenever the canonical target model itself is present in this client's live catalog.
+		if src := strings.ToLower(strings.TrimSpace(info.SourceModelID)); src != "" && src != strings.ToLower(id) {
+			if _, targetPresent := present[src]; targetPresent {
+				continue
+			}
+		}
+		if isNonCodingModel(id, info.SupportedOutputModalities) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // Start runs the background Track 2 active usage polling loop until ctx is canceled.
 func (c *Collector) Start(ctx context.Context) {
 	go func() {
-		// Initial lightweight probe shortly after embedded CPA comes up.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(800 * time.Millisecond):
-		}
+		// Poll immediately once CPA is ready so official models & live quota fill in without delay.
 		c.pollDue(ctx, false)
 
 		ticker := time.NewTicker(activePollTickInterval)
@@ -86,7 +156,11 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	}
 
 	now := time.Now()
-	changed := false
+	type pollTarget struct {
+		auth *coreauth.Auth
+		prov string
+	}
+	var targets []pollTarget
 	for _, a := range auths {
 		if a == nil || a.Disabled {
 			continue
@@ -95,28 +169,75 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 		if prov != "codex" && prov != "claude" && !isAntigravityAuth(a) {
 			continue
 		}
-
 		if !force && !c.isPollDue(a, now) {
 			continue
 		}
-
-		pollCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		snap, err := c.fetchActiveSnapshot(pollCtx, a, prov)
-		cancel()
-
-		c.mu.Lock()
-		c.nextPollAt[a.ID] = nextJitteredPollTime(now)
-		if err == nil && snap != nil {
-			c.activeCache[a.ID] = snap
-			c.healthy = true
-			changed = true
-		} else if err != nil {
-			c.healthy = false
-		}
-		c.mu.Unlock()
+		targets = append(targets, pollTarget{auth: a, prov: prov})
 	}
 
-	if changed && c.onChanged != nil {
+	var (
+		wg          sync.WaitGroup
+		changeMu    sync.Mutex
+		changed     bool
+		cacheToSave map[string]*ActiveUsageSnapshot
+		cachePath   string
+	)
+	for _, tgt := range targets {
+		t := tgt
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			snap, err := c.fetchActiveSnapshot(pollCtx, t.auth, t.prov)
+			cancel()
+
+			c.mu.Lock()
+			if err == nil && snap != nil {
+				if prev := c.activeCache[t.auth.ID]; prev != nil {
+					if len(snap.RecommendedModels) == 0 && len(prev.RecommendedModels) > 0 {
+						snap.RecommendedModels = prev.RecommendedModels
+					}
+					if len(snap.Groups) == 0 && len(prev.Groups) > 0 {
+						snap.Groups = prev.Groups
+					}
+				}
+				c.activeCache[t.auth.ID] = snap
+				c.healthy = true
+				changeMu.Lock()
+				changed = true
+				changeMu.Unlock()
+				if len(snap.RecommendedModels) > 0 {
+					c.nextPollAt[t.auth.ID] = nextJitteredPollTime(now)
+				} else {
+					c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
+				}
+			} else {
+				c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
+				if err != nil {
+					c.healthy = false
+				}
+			}
+			c.mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	c.mu.Lock()
+	firstDoneChanged := !c.initialPollDone
+	c.initialPollDone = true
+	if changed && c.catalogCachePath != "" {
+		cachePath = c.catalogCachePath
+		cacheToSave = make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
+		for k, v := range c.activeCache {
+			cacheToSave[k] = v
+		}
+	}
+	c.mu.Unlock()
+
+	if cachePath != "" {
+		_ = SaveModelCatalogCache(cachePath, cacheToSave)
+	}
+	if (changed || firstDoneChanged) && c.onChanged != nil {
 		c.onChanged()
 	}
 }
@@ -127,12 +248,17 @@ func (c *Collector) isPollDue(a *coreauth.Auth, now time.Time) bool {
 	nextAt := c.nextPollAt[a.ID]
 	c.mu.RUnlock()
 
-	// If no passive signal and no cached active poll exist yet, poll right away.
-	if a.Quota.ObservedAt.IsZero() && cached == nil && nextAt.IsZero() {
+	// If no live active poll has completed yet (including cache-seeded skeletons with zero FetchedAt)
+	// and we haven't scheduled a retry yet, poll right away.
+	if (cached == nil || cached.FetchedAt.IsZero()) && nextAt.IsZero() {
 		return true
 	}
 	if !nextAt.IsZero() && now.Before(nextAt) {
 		return false
+	}
+	// If official models or live windows haven't been fetched yet, do not skip retry due to passive headers.
+	if cached == nil || cached.FetchedAt.IsZero() || len(cached.RecommendedModels) == 0 {
+		return true
 	}
 	// If fresh passive response headers arrived within the last 10 minutes, skip redundant active poll.
 	if !a.Quota.ObservedAt.IsZero() && now.Sub(a.Quota.ObservedAt) < activePollBaseInterval {
@@ -162,19 +288,32 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 				headers["ChatGPT-Account-Id"] = strings.TrimSpace(acctID)
 			}
 		}
-		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		var snap *ActiveUsageSnapshot
+		var err error
+		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
 			Method:    http.MethodGet,
 			URL:       "https://chatgpt.com/backend-api/wham/usage",
 			Header:    headers,
 		})
-		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, err
+		if errCall != nil {
+			err = errCall
+		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			snap, err = ParseCodexActiveUsage([]byte(resp.Body), time.Now())
 		}
-		return ParseCodexActiveUsage([]byte(resp.Body), time.Now())
+		if models := c.fetchCodexOfficialModels(ctx, authIndex, headers); len(models) > 0 {
+			if snap == nil {
+				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				err = nil
+			}
+			snap.RecommendedModels = models
+		}
+		return snap, err
 
 	case "claude":
-		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		var snap *ActiveUsageSnapshot
+		var err error
+		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
 			Method:    http.MethodGet,
 			URL:       "https://api.anthropic.com/api/oauth/usage",
@@ -183,10 +322,19 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 				"anthropic-beta": "oauth-2025-04-20",
 			},
 		})
-		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, err
+		if errCall != nil {
+			err = errCall
+		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			snap, err = ParseClaudeActiveUsage([]byte(resp.Body), time.Now())
 		}
-		return ParseClaudeActiveUsage([]byte(resp.Body), time.Now())
+		if models := c.fetchClaudeOfficialModels(ctx, authIndex); len(models) > 0 {
+			if snap == nil {
+				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				err = nil
+			}
+			snap.RecommendedModels = models
+		}
+		return snap, err
 
 	default:
 		if isAntigravityAuth(a) {
@@ -238,6 +386,7 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 	}
 
 	var lastErr error
+	var snap *ActiveUsageSnapshot
 	for _, endpoint := range endpoints {
 		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
@@ -259,16 +408,79 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			continue
 		}
-		snap, errParse := ParseAntigravityActiveUsage([]byte(resp.Body), planTier, time.Now())
+		parsed, errParse := ParseAntigravityActiveUsage([]byte(resp.Body), planTier, time.Now())
 		if errParse != nil {
 			lastErr = errParse
 			continue
 		}
-		if snap != nil && len(snap.Groups) > 0 {
-			return snap, nil
+		if parsed != nil && len(parsed.Groups) > 0 {
+			snap = parsed
+			break
 		}
 	}
+	if models := c.fetchAntigravityOfficialModels(ctx, authIndex, payload, headers); len(models) > 0 {
+		if snap == nil {
+			snap = &ActiveUsageSnapshot{FetchedAt: time.Now(), PlanType: planTier}
+		}
+		snap.RecommendedModels = models
+	}
+	if snap != nil {
+		return snap, nil
+	}
 	return nil, lastErr
+}
+
+func (c *Collector) fetchCodexOfficialModels(ctx context.Context, authIndex string, headers map[string]string) []string {
+	resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		AuthIndex: authIndex,
+		Method:    http.MethodGet,
+		URL:       "https://chatgpt.com/backend-api/codex/models?client_version=0.101.0",
+		Header:    headers,
+	})
+	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	return ParseCodexOfficialModels([]byte(resp.Body))
+}
+
+func (c *Collector) fetchClaudeOfficialModels(ctx context.Context, authIndex string) []string {
+	resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+		AuthIndex: authIndex,
+		Method:    http.MethodGet,
+		URL:       "https://api.anthropic.com/v1/models",
+		Header: map[string]string{
+			"Authorization":     "Bearer $TOKEN$",
+			"anthropic-version": "2023-06-01",
+			"anthropic-beta":    "oauth-2025-04-20",
+		},
+	})
+	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	return ParseClaudeOfficialModels([]byte(resp.Body))
+}
+
+func (c *Collector) fetchAntigravityOfficialModels(ctx context.Context, authIndex string, payload []byte, headers map[string]string) []string {
+	endpoints := []string{
+		"https://daily-cloudcode-pa.googleapis.com" + sdkauth.AntigravityModelsPath,
+		"https://cloudcode-pa.googleapis.com" + sdkauth.AntigravityModelsPath,
+	}
+	for _, endpoint := range endpoints {
+		resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
+			AuthIndex: authIndex,
+			Method:    http.MethodPost,
+			URL:       endpoint,
+			Header:    headers,
+			Data:      string(payload),
+		})
+		if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			continue
+		}
+		if models := ParseAntigravityRecommendedModels([]byte(resp.Body)); len(models) > 0 {
+			return models
+		}
+	}
+	return nil
 }
 
 func (c *Collector) probeAntigravityLoadCodeAssist(ctx context.Context, authIndex, existingProject string, headers map[string]string) (projectID, planTier string) {
@@ -350,9 +562,13 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 		cacheCopy[k] = v
 	}
 	healthy := c.healthy
+	lookup := c.modelLookup
+	if c.engine != nil && !c.initialPollDone {
+		lookup = nil
+	}
 	c.mu.RUnlock()
 
-	providers := AggregateProviders(auths, cacheCopy, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, lookup, now)
 	for i := range providers {
 		if len(providers[i].Pools) > 0 {
 			anyAllowed := false
@@ -415,6 +631,7 @@ func PoolAsProviderStatus(p *ProviderStatus, poolID string) (*ProviderStatus, bo
 			PlanType:           p.PlanType,
 			AvailableForCaller: pool.AvailableForCaller,
 			SupportedProtocols: protocols,
+			AvailableModels:    pool.AvailableModels,
 			Windows:            pool.Windows,
 			TelemetrySource:    p.TelemetrySource,
 			UpdatedAtUnix:      p.UpdatedAtUnix,
@@ -442,7 +659,7 @@ func (c *Collector) FindProviderStatus(provider string, now time.Time) (*Provide
 	}
 	c.mu.RUnlock()
 
-	providers := AggregateProviders(auths, cacheCopy, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
 	for i := range providers {
 		if providers[i].Provider == target {
 			if target == "gemini" {

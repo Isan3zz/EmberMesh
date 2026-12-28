@@ -1,0 +1,110 @@
+package quota
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type cachedPoolCatalog struct {
+	ProviderKey string   `json:"provider_key"`
+	DisplayName string   `json:"display_name"`
+	Protocols   []string `json:"protocols,omitempty"`
+}
+
+type cachedAccountCatalog struct {
+	PlanType          string              `json:"plan_type,omitempty"`
+	RecommendedModels []string            `json:"recommended_models,omitempty"`
+	Groups            []cachedPoolCatalog `json:"groups,omitempty"`
+}
+
+type modelCatalogCacheFile struct {
+	Version  int                             `json:"version"`
+	Accounts map[string]cachedAccountCatalog `json:"accounts"`
+}
+
+// LoadModelCatalogCache loads previously discovered official model lists and pool skeletons
+// (with zero FetchedAt and empty Windows so live quota polling still runs immediately).
+func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var doc modelCatalogCacheFile
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Accounts) == 0 {
+		return nil
+	}
+	out := make(map[string]*ActiveUsageSnapshot, len(doc.Accounts))
+	for authID, acct := range doc.Accounts {
+		if strings.TrimSpace(authID) == "" || len(acct.RecommendedModels) == 0 {
+			continue
+		}
+		snap := &ActiveUsageSnapshot{
+			PlanType:          acct.PlanType,
+			RecommendedModels: append([]string(nil), acct.RecommendedModels...),
+		}
+		for _, g := range acct.Groups {
+			if strings.TrimSpace(g.ProviderKey) == "" {
+				continue
+			}
+			snap.Groups = append(snap.Groups, AntigravityGroupQuota{
+				ProviderKey: g.ProviderKey,
+				DisplayName: g.DisplayName,
+				Protocols:   append([]string(nil), g.Protocols...),
+			})
+		}
+		out[authID] = snap
+	}
+	return out
+}
+
+// SaveModelCatalogCache atomically persists discovered official models and pool skeletons
+// (never persisting credentials or stale quota percentages).
+func SaveModelCatalogCache(path string, cache map[string]*ActiveUsageSnapshot) error {
+	if strings.TrimSpace(path) == "" || len(cache) == 0 {
+		return nil
+	}
+	doc := modelCatalogCacheFile{
+		Version:  1,
+		Accounts: make(map[string]cachedAccountCatalog, len(cache)),
+	}
+	for authID, snap := range cache {
+		if strings.TrimSpace(authID) == "" || snap == nil || len(snap.RecommendedModels) == 0 {
+			continue
+		}
+		entry := cachedAccountCatalog{
+			PlanType:          snap.PlanType,
+			RecommendedModels: append([]string(nil), snap.RecommendedModels...),
+		}
+		for _, g := range snap.Groups {
+			if strings.TrimSpace(g.ProviderKey) == "" {
+				continue
+			}
+			entry.Groups = append(entry.Groups, cachedPoolCatalog{
+				ProviderKey: g.ProviderKey,
+				DisplayName: g.DisplayName,
+				Protocols:   append([]string(nil), g.Protocols...),
+			})
+		}
+		doc.Accounts[authID] = entry
+	}
+	if len(doc.Accounts) == 0 {
+		return nil
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

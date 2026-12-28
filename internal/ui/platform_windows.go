@@ -5,7 +5,6 @@ package ui
 import (
 	"math"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -82,7 +81,7 @@ var (
 	enumWindowsCB   = syscall.NewCallback(enumWindowsProc)
 	enumMu          sync.Mutex
 	activeEnumQuery enumWindowQuery
-	cachedAppHWND   atomic.Uintptr
+	cachedHWNDs     = make(map[string]uintptr)
 )
 
 func enumWindowsProc(hwnd, _ uintptr) uintptr {
@@ -99,7 +98,7 @@ func enumWindowsProc(hwnd, _ uintptr) uintptr {
 			activeEnumQuery.matched = hwnd
 			return 0
 		}
-		if activeEnumQuery.fallback == 0 {
+		if activeEnumQuery.expectedTitle == "" && activeEnumQuery.fallback == 0 {
 			activeEnumQuery.fallback = hwnd
 		}
 	}
@@ -116,18 +115,19 @@ func windowTitleEquals(hwnd uintptr, expectedTitle string) bool {
 }
 
 func findAppWindow(expectedTitle string) uintptr {
-	if cached := cachedAppHWND.Load(); cached != 0 {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+
+	if cached := cachedHWNDs[expectedTitle]; cached != 0 {
 		if valid, _, _ := procIsWindow.Call(cached); valid != 0 {
 			if expectedTitle == "" || windowTitleEquals(cached, expectedTitle) {
 				return cached
 			}
 		}
-		cachedAppHWND.CompareAndSwap(cached, 0)
+		delete(cachedHWNDs, expectedTitle)
 	}
 
 	selfPID, _, _ := procGetCurrentProcessID.Call()
-
-	enumMu.Lock()
 	activeEnumQuery = enumWindowQuery{
 		selfPID:       selfPID,
 		expectedTitle: expectedTitle,
@@ -136,13 +136,15 @@ func findAppWindow(expectedTitle string) uintptr {
 	matched := activeEnumQuery.matched
 	fallback := activeEnumQuery.fallback
 	activeEnumQuery = enumWindowQuery{}
-	enumMu.Unlock()
 
 	if matched != 0 {
-		cachedAppHWND.Store(matched)
+		cachedHWNDs[expectedTitle] = matched
 		return matched
 	}
-	return fallback
+	if expectedTitle == "" {
+		return fallback
+	}
+	return 0
 }
 
 // applyPlatformAccessoryPolicy hides the frameless popover from the Windows taskbar & Alt+Tab

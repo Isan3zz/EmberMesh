@@ -1,0 +1,839 @@
+package workbench
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"embermesh/internal/gateway"
+	"embermesh/internal/quota"
+	emui "embermesh/internal/ui"
+	"embermesh/internal/workbench/bridge"
+	"embermesh/internal/workbench/harness"
+	"embermesh/internal/workbench/highlight"
+	"embermesh/internal/workbench/procutil"
+	"embermesh/internal/workbench/store"
+	wbui "embermesh/internal/workbench/ui"
+	"embermesh/internal/workbench/worktree"
+)
+
+// StudioService orchestrates the pure-Go EmberMesh Studio runtime:
+// Bridge (Attach-or-Embed) + Local Store + Harness Drivers + Turn Attribution Aggregator +
+// Git Worktree/Diff/Watcher + Pure-Go GPU Terminal + UI Hooks.
+type StudioService struct {
+	br      bridge.Bridge
+	st      *store.Store
+	dataDir string
+	drivers map[harness.HarnessKind]harness.Driver
+	attr    *harness.TurnAttributionAggregator
+	diff    *wbui.DiffPanelState
+	term    *wbui.TerminalPanelState
+	ctx     context.Context
+	cancel  context.CancelFunc
+
+	mu          sync.Mutex
+	ctrl        *wbui.StudioController
+	sessions    map[string]harness.SessionHandle // threadID -> live handle
+	watcher     *worktree.DirWatcher
+	watchDir    string
+	unsubBridge func()
+}
+
+// NewStudioService wires the bridge, local store, built-in harness drivers, worktree/diff/terminal engines,
+// and attribution aggregator.
+func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
+	procutil.EnsureSelfFallbackJob()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	dataDir := ""
+	if st != nil {
+		dataDir = st.RootDir()
+	}
+
+	svc := &StudioService{
+		br:      br,
+		st:      st,
+		dataDir: dataDir,
+		ctx:     ctx,
+		cancel:  cancel,
+		drivers: map[harness.HarnessKind]harness.Driver{
+			harness.KindClaudeCode:  harness.NewClaudeDriver(),
+			harness.KindCodex:       harness.NewCodexDriver(),
+			harness.KindAntigravity: harness.NewAntigravityDriver(),
+		},
+		diff:     wbui.NewDiffPanelState(),
+		sessions: make(map[string]harness.SessionHandle),
+	}
+
+	// Wire Phase 4 single-hunk revert (--reverse --check) and quick git actions onto the Diff panel.
+	svc.diff.OnRevertHunk = func(workDir, relPath string, hunkIndex int) error {
+		return worktree.RevertWorkingHunk(svc.ctx, workDir, relPath, hunkIndex)
+	}
+	svc.diff.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
+		switch action {
+		case "commit":
+			return worktree.QuickGitCommit(svc.ctx, workDir, commitMsg)
+		case "merge":
+			if svc.st == nil {
+				return errors.New("store unavailable")
+			}
+			for _, th := range svc.st.ListThreads("") {
+				if th.WorkDir == workDir {
+					if proj, ok := svc.st.GetProject(th.ProjectID); ok {
+						return worktree.QuickGitMergeBack(svc.ctx, proj.Path, th.WorkBranch, baseBranch)
+					}
+				}
+			}
+			return errors.New("未找到对应主仓库")
+		default:
+			return fmt.Errorf("unsupported git action: %s", action)
+		}
+	}
+
+	svc.term = wbui.NewTerminalPanelState(
+		func() string {
+			if svc.br != nil {
+				return svc.br.GatewayBaseURL()
+			}
+			return "http://127.0.0.1:17890"
+		},
+		func() {
+			svc.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {})
+			})
+		},
+	)
+
+	svc.attr = harness.NewTurnAttributionAggregator(func(sessionID string, attr harness.TurnAttribution) {
+		svc.pushLiveAttribution(sessionID, attr)
+	})
+
+	if br != nil {
+		svc.unsubBridge = br.Subscribe(bridge.EventCallbacks{
+			OnOutboundDone: func(rec quota.OutboundRecord) {
+				svc.attr.OnOutboundDone(rec)
+			},
+			OnFailover: func(ev quota.FailoverEvent) {
+				svc.attr.OnFailover(ev)
+			},
+		})
+	}
+
+	// Drain any previously locked worktree directories queued in pending_cleanup.
+	if st != nil {
+		go worktree.DrainPendingCleanup(ctx, st)
+	}
+	return svc
+}
+
+// RegisterDriver registers or overrides a Harness driver (used for Antigravity/ACP in Phase 4 and tests).
+func (s *StudioService) RegisterDriver(drv harness.Driver) {
+	if drv == nil {
+		return
+	}
+	s.mu.Lock()
+	s.drivers[drv.Kind()] = drv
+	s.mu.Unlock()
+}
+
+// AttachController binds the Viva StudioController so live harness events update UI frames.
+func (s *StudioService) AttachController(ctrl *wbui.StudioController) {
+	s.mu.Lock()
+	s.ctrl = ctrl
+	s.mu.Unlock()
+}
+
+// Hooks returns the StudioHooks table wired into wbui.NewStudioController.
+func (s *StudioService) Hooks() wbui.StudioHooks {
+	return wbui.StudioHooks{
+		ListBranches: func(projectPath string) []string {
+			return worktree.ListBranches(s.ctx, projectPath)
+		},
+		CreateOrImportProject: worktree.CreateOrImportProject,
+		HighlightCode:         highlight.MarkdownHighlighter(),
+		MaterializeAndSend:    s.materializeAndSend,
+		SendPrompt:            s.sendPrompt,
+		SwitchModel:           s.switchModel,
+		RespondPermission:     s.respondPermission,
+		InterruptThread:       s.interruptThread,
+		DeleteThreadWorkspace: s.deleteThreadWorkspace,
+		OpenInIDE: func(workDir string) error {
+			return worktree.OpenInEditor("", workDir, "", 0)
+		},
+		OnThreadSelected: s.onThreadSelected,
+		RenderDiffPane: func(pal emui.EmberPalette, th *store.ThreadMeta) {
+			s.diff.Render(pal, th, func() {
+				s.withCtrl(func(c *wbui.StudioController) {
+					c.PostLatestStream(func() {})
+				})
+			})
+		},
+		RenderTerminalPane: func(pal emui.EmberPalette, th *store.ThreadMeta) {
+			s.term.Render(pal, th, func() {
+				s.withCtrl(func(c *wbui.StudioController) {
+					c.State().TerminalOpen = false
+				})
+			})
+		},
+	}
+}
+
+// DiffPanel returns the DiffPanelState for attaching Phase 4 hunk-revert and git callbacks.
+func (s *StudioService) DiffPanel() *wbui.DiffPanelState {
+	return s.diff
+}
+
+// Close shuts down all running agent subprocess trees, watchers, PTYs, and unsubscribes from bridge events.
+func (s *StudioService) Close() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Lock()
+	unsub := s.unsubBridge
+	s.unsubBridge = nil
+	watcher := s.watcher
+	s.watcher = nil
+	s.watchDir = ""
+	handles := make([]harness.SessionHandle, 0, len(s.sessions))
+	for k, h := range s.sessions {
+		handles = append(handles, h)
+		delete(s.sessions, k)
+	}
+	s.mu.Unlock()
+
+	if unsub != nil {
+		unsub()
+	}
+	if watcher != nil {
+		_ = watcher.Close()
+	}
+	if s.term != nil {
+		s.term.CloseAll()
+	}
+	for _, h := range handles {
+		_ = h.Close()
+	}
+}
+
+func (s *StudioService) onThreadSelected(th *store.ThreadMeta) {
+	s.diff.SetThread(th, func() {
+		s.withCtrl(func(c *wbui.StudioController) {
+			c.PostLatestStream(func() {})
+		})
+	})
+
+	nextDir := ""
+	if th != nil {
+		nextDir = th.WorkDir
+	}
+	s.mu.Lock()
+	if s.watchDir == nextDir {
+		s.mu.Unlock()
+		return
+	}
+	old := s.watcher
+	s.watcher = nil
+	s.watchDir = nextDir
+	s.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+	if nextDir == "" {
+		return
+	}
+	w, err := worktree.StartDirWatcher(nextDir, 250*time.Millisecond, func() {
+		s.diff.RefreshAsync(func() {
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {})
+			})
+		})
+	})
+	if err == nil {
+		s.mu.Lock()
+		if s.watchDir == nextDir {
+			s.watcher = w
+		} else {
+			_ = w.Close()
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
+	_ = s.closeThreadSession(th.ID)
+	if s.term != nil {
+		s.term.CloseThread(th.ID)
+	}
+	if th.WorkspaceMode != store.WorkspaceModeWorktree || th.WorkDir == "" || s.st == nil {
+		return nil
+	}
+	proj, ok := s.st.GetProject(th.ProjectID)
+	if !ok || proj.Path == "" || th.WorkDir == proj.Path {
+		return nil
+	}
+	if err := worktree.RemoveWorktree(s.ctx, proj.Path, th.WorkDir, true); err != nil {
+		// Windows handle lock resilience: queue into pending_cleanup instead of blocking deletion.
+		_ = s.st.AddPendingCleanup(store.PendingCleanupEntry{
+			RepoRoot:     proj.Path,
+			WorktreeDir:  th.WorkDir,
+			WorkBranch:   th.WorkBranch,
+			LastErrorMsg: err.Error(),
+		})
+	}
+	return nil
+}
+
+func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string) (*store.ThreadMeta, error) {
+	if s.st == nil {
+		return nil, errors.New("studio store unavailable")
+	}
+
+	title := strings.TrimSpace(text)
+	if r := []rune(title); len(r) > 28 {
+		title = string(r[:28]) + "…"
+	}
+	threadID := store.NewID("thr")
+
+	var workDir, workBranch string
+	if strings.TrimSpace(draft.ProjectID) == "" {
+		// Project-free General / Scratch chat: run in a dedicated local scratch directory.
+		draft.ProjectID = ""
+		draft.BaseBranch = ""
+		draft.WorkspaceMode = store.WorkspaceModeDirect
+		if strings.TrimSpace(s.dataDir) != "" {
+			workDir = filepath.Join(s.dataDir, "studio", "scratch")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			workDir = home
+		} else {
+			workDir = os.TempDir()
+		}
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create scratch workspace: %w", err)
+		}
+	} else {
+		proj, ok := s.st.GetProject(draft.ProjectID)
+		if !ok {
+			return nil, fmt.Errorf("project not found: %s", draft.ProjectID)
+		}
+		prefs := s.st.Preferences()
+		var err error
+		workDir, workBranch, err = worktree.MaterializeWorkspace(
+			s.ctx, proj, threadID, title, draft.BaseBranch, draft.WorkspaceMode, prefs.DefaultWorktreeRoot, s.dataDir,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	th, err := s.st.UpsertThread(store.ThreadMeta{
+		ID:             threadID,
+		ProjectID:      draft.ProjectID,
+		AgentKind:      agentKind,
+		Title:          title,
+		BaseBranch:     draft.BaseBranch,
+		WorkBranch:     workBranch,
+		WorkDir:        workDir,
+		WorkspaceMode:  draft.WorkspaceMode,
+		Model:          draft.Model,
+		Effort:         draft.Effort,
+		PermissionMode: draft.PermissionMode,
+		RouteScope:     draft.RouteScope,
+		TargetNodeID:   draft.TargetNodeID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.onThreadSelected(&th)
+	// Publish the user's message bubble and switch to the materialized thread BEFORE
+	// starting/streaming the agent turn so the user message is guaranteed to render above
+	// the assistant's reply (and gives instant visual feedback while the model thinks).
+	thCopy := th
+	userTurnID := store.NewID("turn")
+	s.withCtrl(func(c *wbui.StudioController) {
+		c.PostUI(func() {
+			c.RefreshStoreData()
+			c.State().ActiveThreadID = thCopy.ID
+			c.State().RunningThreads[thCopy.ID] = true
+			c.State().MessagesByThread[thCopy.ID] = append(c.State().MessagesByThread[thCopy.ID], &wbui.ChatMessage{
+				TurnID: userTurnID,
+				Role:   "user",
+				Text:   text,
+			})
+		})
+	})
+
+	if err := s.sendPrompt(th, text); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			_ = s.st.DeleteThread(th.ID)
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					delete(c.State().RunningThreads, thCopy.ID)
+					delete(c.State().MessagesByThread, thCopy.ID)
+					if c.State().ActiveThreadID == thCopy.ID {
+						c.State().ActiveThreadID = ""
+					}
+					c.RefreshStoreData()
+				})
+			})
+			return nil, err
+		}
+		s.withCtrl(func(c *wbui.StudioController) {
+			c.PostUI(func() {
+				c.State().RunningThreads[thCopy.ID] = false
+			})
+		})
+		return &th, err
+	}
+	return &th, nil
+}
+
+func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) (harness.SessionHandle, error) {
+	s.mu.Lock()
+	if existing, ok := s.sessions[th.ID]; ok {
+		s.mu.Unlock()
+		return existing, nil
+	}
+	drv := s.drivers[harness.HarnessKind(th.AgentKind)]
+	s.mu.Unlock()
+
+	// Dynamically resolve user-registered custom ACP agents ("acp:<id>").
+	if drv == nil && strings.HasPrefix(th.AgentKind, "acp:") && s.st != nil {
+		acpID := strings.TrimPrefix(th.AgentKind, "acp:")
+		for _, ag := range s.st.ListCustomAgents() {
+			if ag.ID == acpID {
+				drv = harness.NewCustomACPDriver(ag.Command, ag.Args, ag.Env)
+				break
+			}
+		}
+	}
+
+	if drv == nil {
+		return nil, fmt.Errorf("agent harness %q is not registered yet", th.AgentKind)
+	}
+
+	// Register mutable /_s/<sid> session route policy with the local gateway BEFORE spawning subprocess.
+	if s.br != nil {
+		if _, err := s.br.SetSessionRoute(gateway.SessionRoutePolicy{
+			SessionID:    th.SessionID,
+			Scope:        gateway.SessionRouteScope(th.RouteScope),
+			TargetNodeID: th.TargetNodeID,
+			Label:        th.Title,
+			SessionToken: th.SessionToken,
+		}); err != nil {
+			return nil, fmt.Errorf("register session route: %w", err)
+		}
+	}
+
+	baseURL := "http://127.0.0.1:17890"
+	if s.br != nil && s.br.GatewayBaseURL() != "" {
+		baseURL = s.br.GatewayBaseURL()
+	}
+	runtimeDir := ""
+	if s.st != nil {
+		runtimeDir = s.st.RuntimeDir()
+	}
+
+	handle, err := drv.StartSession(ctx, harness.StartOptions{
+		ThreadID:       th.ID,
+		SessionID:      th.SessionID,
+		WorkDir:        th.WorkDir,
+		GatewayBaseURL: baseURL,
+		GatewayToken:   th.SessionToken,
+		Model:          th.Model,
+		Effort:         th.Effort,
+		PermissionMode: harness.PermissionMode(th.PermissionMode),
+		ResumeNativeID: th.NativeSessionID,
+		RuntimeDir:     runtimeDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.sessions[th.ID] = handle
+	s.mu.Unlock()
+
+	go s.consumeSessionEvents(th, handle)
+	return handle, nil
+}
+
+func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	handle, err := s.ensureSession(ctx, th)
+	if err != nil {
+		return err
+	}
+	turnID := store.NewID("turn")
+	s.attr.BeginTurn(th.SessionID, turnID)
+
+	return handle.SendPrompt(ctx, harness.PromptInput{
+		TurnID: turnID,
+		Text:   text,
+		Model:  th.Model,
+		Effort: th.Effort,
+	})
+}
+
+func (s *StudioService) switchModel(th store.ThreadMeta, model string) error {
+	s.mu.Lock()
+	handle := s.sessions[th.ID]
+	s.mu.Unlock()
+	if handle == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return handle.SetModel(ctx, model)
+}
+
+func (s *StudioService) respondPermission(threadID, requestID string, allow, remember bool) error {
+	s.mu.Lock()
+	handle := s.sessions[threadID]
+	s.mu.Unlock()
+	if handle == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return handle.RespondPermission(ctx, harness.PermissionDecision{
+		RequestID: requestID,
+		Allow:     allow,
+		Remember:  remember,
+	})
+}
+
+func (s *StudioService) interruptThread(threadID string) error {
+	s.mu.Lock()
+	handle := s.sessions[threadID]
+	s.mu.Unlock()
+	if handle == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return handle.Interrupt(ctx)
+}
+
+func (s *StudioService) closeThreadSession(threadID string) error {
+	s.mu.Lock()
+	handle := s.sessions[threadID]
+	delete(s.sessions, threadID)
+	s.mu.Unlock()
+	if handle != nil {
+		return handle.Close()
+	}
+	return nil
+}
+
+func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness.SessionHandle) {
+	lastCheckpoint := time.Now()
+	var partialText, partialThink strings.Builder
+	var activeTurnID string
+
+	for ev := range handle.Events() {
+		switch ev.Type {
+		case harness.EventSessionReady:
+			if ev.NativeSessionID != "" && s.st != nil {
+				if cur, ok := s.st.GetThread(th.ID); ok {
+					cur.NativeSessionID = ev.NativeSessionID
+					_, _ = s.st.UpsertThread(cur)
+				}
+			}
+			s.appendStoredEvent(th.ID, ev)
+
+		case harness.EventTurnStart:
+			activeTurnID = ev.TurnID
+			partialText.Reset()
+			partialThink.Reset()
+			s.appendStoredEvent(th.ID, ev)
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					c.State().RunningThreads[th.ID] = true
+					c.State().MessagesByThread[th.ID] = append(c.State().MessagesByThread[th.ID], &wbui.ChatMessage{
+						TurnID:    ev.TurnID,
+						Role:      "assistant",
+						Streaming: true,
+						StartedAt: time.Now(),
+					})
+				})
+			})
+
+		case harness.EventThinkingDelta:
+			partialThink.WriteString(ev.Delta)
+			evCopy := ev
+			fullThink := partialThink.String()
+			fullText := partialText.String()
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if evCopy.ThinkingKind == "redacted" {
+						msg.ThinkingKind = "redacted"
+					} else if fullThink != "" {
+						msg.ThinkingKind = "text"
+						msg.Thinking = fullThink
+						if msg.Streaming && fullText == "" && !msg.ThinkingUserToggled {
+							msg.ThinkingExpanded = true
+						}
+					} else if msg.ThinkingKind == "" && evCopy.ThinkingKind != "" {
+						msg.ThinkingKind = evCopy.ThinkingKind
+					}
+					if fullText != "" {
+						msg.Text = fullText
+					}
+				})
+			})
+
+		case harness.EventTextDelta:
+			partialText.WriteString(ev.Delta)
+			fullText := partialText.String()
+			fullThink := partialThink.String()
+			if time.Since(lastCheckpoint) >= 2*time.Second && s.st != nil && activeTurnID != "" {
+				lastCheckpoint = time.Now()
+				raw, _ := json.Marshal(map[string]string{
+					"text":     fullText,
+					"thinking": fullThink,
+				})
+				_ = s.st.SaveCheckpoint(th.ID, store.StoredEvent{
+					Seq:     ev.Seq,
+					Type:    "turn_checkpoint",
+					TurnID:  activeTurnID,
+					Payload: raw,
+				})
+			}
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostLatestStream(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if fullThink != "" && msg.ThinkingKind != "redacted" {
+						msg.ThinkingKind = "text"
+						msg.Thinking = fullThink
+					}
+					if fullText != "" && msg.Text == "" {
+						if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+							msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
+						}
+						if !msg.ThinkingUserToggled {
+							msg.ThinkingExpanded = false
+						}
+					}
+					msg.Text = fullText
+				})
+			})
+
+		case harness.EventToolUseStart:
+			s.appendStoredEvent(th.ID, ev)
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
+					msg.Tools = append(msg.Tools, wbui.ToolCardItem{
+						Key:          key,
+						AgentPath:    evCopy.AgentPath,
+						CallID:       evCopy.CallID,
+						MCPServer:    evCopy.MCPServer,
+						ToolName:     evCopy.ToolName,
+						InputSummary: evCopy.InputSummary,
+					})
+				})
+			})
+
+		case harness.EventToolResult:
+			s.appendStoredEvent(th.ID, ev)
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
+					for i := range msg.Tools {
+						if msg.Tools[i].Key == key {
+							msg.Tools[i].Done = true
+							msg.Tools[i].IsError = evCopy.IsError
+							msg.Tools[i].OutputPreview = evCopy.OutputPreview
+							msg.Tools[i].DurationMs = evCopy.DurationMs
+							return
+						}
+					}
+				})
+			})
+
+		case harness.EventPermissionRequest:
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					msg.Permissions = append(msg.Permissions, wbui.PermissionCardItem{
+						RequestID:     evCopy.RequestID,
+						AgentPath:     evCopy.AgentPath,
+						ToolName:      evCopy.ToolName,
+						CommandOrPath: evCopy.CommandOrPath,
+						DiffPreview:   evCopy.DiffPreview,
+					})
+				})
+			})
+
+		case harness.EventPermissionCancelled:
+			s.appendStoredEvent(th.ID, ev)
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					for i := range msg.Permissions {
+						if msg.Permissions[i].RequestID == evCopy.RequestID {
+							msg.Permissions[i].Cancelled = true
+							msg.Permissions[i].CancelReason = evCopy.Reason
+						}
+					}
+				})
+			})
+
+		case harness.EventTurnComplete:
+			// Run settle barrier so late loopback SSE outbound_done events fold into final attribution.
+			finalAttr := s.attr.FinalizeTurn(s.ctx, th.SessionID, ev.TurnID)
+			if finalAttr != nil {
+				ev.Attribution = finalAttr
+			}
+			s.appendStoredEvent(th.ID, ev)
+			if s.st != nil {
+				s.st.ClearCheckpoint(th.ID)
+			}
+			evCopy := ev
+			finalText := partialText.String()
+			finalThink := partialThink.String()
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					c.State().RunningThreads[th.ID] = false
+					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					msg.Streaming = false
+					if finalText != "" {
+						msg.Text = finalText
+					}
+					if finalThink != "" && msg.ThinkingKind != "redacted" {
+						msg.ThinkingKind = "text"
+						msg.Thinking = finalThink
+					}
+					if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+						msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
+					}
+					if !msg.ThinkingUserToggled {
+						msg.ThinkingExpanded = false
+					}
+					if evCopy.ModelApplied != "" {
+						msg.ModelApplied = evCopy.ModelApplied
+					}
+					if strings.HasPrefix(evCopy.StopReason, "error:") {
+						msg.ExitBanner = strings.TrimSpace(strings.TrimPrefix(evCopy.StopReason, "error:"))
+					}
+					if evCopy.Attribution != nil {
+						msg.Attribution = &wbui.QuotaAttributionBadge{
+							PrimaryModel:       evCopy.Attribution.PrimaryModel,
+							NodesUsed:          evCopy.Attribution.NodesUsed,
+							RequestCount:       evCopy.Attribution.RequestCount,
+							TotalDurationMs:    evCopy.Attribution.TotalDurationMs,
+							LatestRemainingPct: evCopy.Attribution.LatestRemainingPct,
+							FailoverCount:      evCopy.Attribution.FailoverCount,
+						}
+					}
+				})
+			})
+
+		case harness.EventExited:
+			s.appendStoredEvent(th.ID, ev)
+			s.mu.Lock()
+			delete(s.sessions, th.ID)
+			s.mu.Unlock()
+			evCopy := ev
+			s.withCtrl(func(c *wbui.StudioController) {
+				c.PostUI(func() {
+					c.State().RunningThreads[th.ID] = false
+					if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
+						msg := findOrCreateAssistantMsg(c.State(), th.ID, activeTurnID)
+						msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
+					}
+				})
+			})
+		}
+	}
+}
+
+func (s *StudioService) pushLiveAttribution(sessionID string, attr harness.TurnAttribution) {
+	if s.st == nil {
+		return
+	}
+	var threadID string
+	for _, th := range s.st.ListThreads("") {
+		if th.SessionID == sessionID {
+			threadID = th.ID
+			break
+		}
+	}
+	if threadID == "" {
+		return
+	}
+	aCopy := attr
+	s.withCtrl(func(c *wbui.StudioController) {
+		c.PostLatestStream(func() {
+			msg := findOrCreateAssistantMsg(c.State(), threadID, aCopy.TurnID)
+			msg.Attribution = &wbui.QuotaAttributionBadge{
+				PrimaryModel:       aCopy.PrimaryModel,
+				NodesUsed:          aCopy.NodesUsed,
+				RequestCount:       aCopy.RequestCount,
+				TotalDurationMs:    aCopy.TotalDurationMs,
+				LatestRemainingPct: aCopy.LatestRemainingPct,
+				FailoverCount:      aCopy.FailoverCount,
+			}
+		})
+	})
+}
+
+func (s *StudioService) appendStoredEvent(threadID string, ev harness.AgentEvent) {
+	if s.st == nil {
+		return
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	_ = s.st.AppendEvent(threadID, store.StoredEvent{
+		Seq:       ev.Seq,
+		Type:      string(ev.Type),
+		TurnID:    ev.TurnID,
+		Timestamp: ev.Timestamp,
+		Payload:   raw,
+	})
+}
+
+func (s *StudioService) withCtrl(fn func(*wbui.StudioController)) {
+	s.mu.Lock()
+	c := s.ctrl
+	s.mu.Unlock()
+	if c != nil {
+		fn(c)
+	}
+}
+
+func findOrCreateAssistantMsg(st *wbui.StudioState, threadID, turnID string) *wbui.ChatMessage {
+	list := st.MessagesByThread[threadID]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].Role == "assistant" && (turnID == "" || list[i].TurnID == turnID) {
+			return list[i]
+		}
+	}
+	m := &wbui.ChatMessage{
+		TurnID: turnID,
+		Role:   "assistant",
+	}
+	st.MessagesByThread[threadID] = append(list, m)
+	return m
+}

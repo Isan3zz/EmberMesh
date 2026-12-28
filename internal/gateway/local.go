@@ -37,12 +37,16 @@ type LocalGatewayDeps struct {
 	OnFailover           func(ev quota.FailoverEvent)
 	OnOutboundStart      func(cand RouteCandidate, meta RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64)
 	StatusHandler        http.HandlerFunc
+	ControlHandler       http.Handler
+	SessionStore         *SessionRouteStore
 }
 
 // LocalServer listens strictly on 127.0.0.1:<port> and provides universal multi-Agent
-// transparent streaming proxying, WebSocket downgrade guard, and 32 MiB bounded failover.
+// transparent streaming proxying, WebSocket downgrade guard, session-level dynamic routing,
+// loopback security guards, and 32 MiB bounded failover.
 type LocalServer struct {
 	deps           LocalGatewayDeps
+	sessionStore   *SessionRouteStore
 	loopbackClient *http.Client
 	mu             sync.Mutex
 	httpServer     *http.Server
@@ -51,8 +55,13 @@ type LocalServer struct {
 }
 
 func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
+	store := deps.SessionStore
+	if store == nil {
+		store = NewSessionRouteStore()
+	}
 	return &LocalServer{
-		deps: deps,
+		deps:         deps,
+		sessionStore: store,
 		loopbackClient: &http.Client{
 			Transport: &http.Transport{
 				DisableCompression:    true,
@@ -62,6 +71,11 @@ func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
 			},
 		},
 	}
+}
+
+// SessionStore returns the mutable session route store bound to this local gateway.
+func (s *LocalServer) SessionStore() *SessionRouteStore {
+	return s.sessionStore
 }
 
 // Start binds strictly to 127.0.0.1:<port> (zero physical LAN exposure) and serves in background.
@@ -109,53 +123,87 @@ func (s *LocalServer) Shutdown(ctx context.Context) error {
 }
 
 func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 0. Built-in local loopback read-only telemetry status (/_embermesh/status).
-	if s.deps.StatusHandler != nil && r.Method == http.MethodGet && r.URL.Path == "/_embermesh/status" {
-		s.deps.StatusHandler(w, r)
-		return
-	}
-	// The built-in /mcp server was removed; answer stale MCP clients (old Codex/Claude/
-	// Cursor configs or a leftover AGY plugin) locally instead of forwarding their
-	// JSON-RPC traffic to self/peer upstreams, where it would consume peer slots and
-	// pollute outbound accounting.
-	if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/") {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusGone)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"type":    "mcp_removed",
-				"message": "EmberMesh built-in MCP server has been removed; delete the embermesh MCP entry from your agent config",
-			},
-		})
+	// 0. Unified loopback Host guard across ALL endpoints (blocks DNS Rebinding).
+	if !IsAllowedLoopbackHost(r.Host) {
+		writeGatewayError(w, http.StatusForbidden, "invalid_host", "forbidden non-loopback host header")
 		return
 	}
 
-	// 1. WebSocket Downgrade Guard (TECH_SPEC §4.1): reject WS upgrades with 426 so Agents fall back to HTTP SSE.
+	// 1. Authenticated local control plane (/_embermesh/control/*).
+	if strings.HasPrefix(r.URL.Path, "/_embermesh/control/") || r.URL.Path == "/_embermesh/control" {
+		if !CheckLayeredOrigin(r, true) {
+			writeGatewayError(w, http.StatusForbidden, "forbidden_origin", "cross-origin control requests are forbidden")
+			return
+		}
+		if s.deps.ControlHandler == nil {
+			writeGatewayError(w, http.StatusNotFound, "control_unavailable", "local control plane handler is not configured")
+			return
+		}
+		s.deps.ControlHandler.ServeHTTP(w, r)
+		return
+	}
+
+	// 2. Built-in local loopback read-only telemetry status (/_embermesh/status).
+	if s.deps.StatusHandler != nil && r.Method == http.MethodGet && r.URL.Path == "/_embermesh/status" {
+		if !CheckLayeredOrigin(r, true) {
+			writeGatewayError(w, http.StatusForbidden, "forbidden_origin", "cross-origin status requests are forbidden")
+			return
+		}
+		s.deps.StatusHandler(w, r)
+		return
+	}
+
+	// The built-in /mcp server was removed; answer stale MCP clients locally.
+	if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/") {
+		writeGatewayError(w, http.StatusGone, "mcp_removed",
+			"EmberMesh built-in MCP server has been removed; delete the embermesh MCP entry from your agent config")
+		return
+	}
+
+	// 3. WebSocket Downgrade Guard (TECH_SPEC §4.1): reject WS upgrades with 426 so Agents fall back to HTTP SSE.
 	if isWebSocketUpgrade(r) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUpgradeRequired)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{
-				"type":    "websocket_disabled",
-				"message": "WebSocket transport is disabled by EmberMesh to enable stateless P2P failover; fall back to HTTP SSE",
-			},
-		})
+		writeGatewayError(w, http.StatusUpgradeRequired, "websocket_disabled",
+			"WebSocket transport is disabled by EmberMesh to enable stateless P2P failover; fall back to HTTP SSE")
+		return
+	}
+
+	// 4. Route prefix stripping & split authentication (TECH_SPEC_WORKBENCH §2.2 & §3.2):
+	//    /_s/<sid>[~term] validates per-session random session_token BEFORE global LocalGatewayAPIKey.
+	prefix := stripRoutePrefix(r.URL.Path)
+	if prefix.Malformed {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_route_prefix", "malformed EmberMesh route prefix")
 		return
 	}
 
 	cfg := s.deps.GetConfig()
+	var sessionPolicy SessionRoutePolicy
 
-	// 2. Optional local gateway API key verification.
-	if cfg.LocalGatewayAPIKey != "" && !checkLocalAPIKey(r, cfg.LocalGatewayAPIKey) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{"message": "invalid local gateway api key"},
-		})
-		return
+	if prefix.MatchedSession {
+		if !CheckLayeredOrigin(r, true) {
+			writeGatewayError(w, http.StatusForbidden, "forbidden_origin", "cross-origin session requests are forbidden")
+			return
+		}
+		pol, ok := s.sessionStore.Get(prefix.SessionID)
+		if !ok || !CheckLocalToken(r, pol.SessionToken) {
+			writeGatewayError(w, http.StatusUnauthorized, "invalid_session_token", "invalid or unknown session token")
+			return
+		}
+		sessionPolicy = pol
+	} else {
+		if !CheckLayeredOrigin(r, false) {
+			writeGatewayError(w, http.StatusForbidden, "forbidden_origin", "browser cross-origin requests are forbidden")
+			return
+		}
+		if cfg.LocalGatewayAPIKey != "" && !CheckLocalToken(r, cfg.LocalGatewayAPIKey) {
+			writeGatewayError(w, http.StatusUnauthorized, "invalid_api_key", "invalid local gateway api key")
+			return
+		}
 	}
 
-	// 3. Peek small prefix for model detection before computing candidate order.
+	forwardPath := prefix.ForwardPath
+
+	// 5. Peek small prefix for model detection (and expand up to 256 KiB when scanning JSON
+	//    requests that didn't expose top-level "model" within the first 4 KiB).
 	var prefixBuf []byte
 	var bodyRest io.Reader
 	bodyExhausted := false
@@ -169,25 +217,88 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			bodyRest = r.Body
 		}
+		// If JSON inference request didn't have top-level "model" in first 4 KiB, expand peek up to 256 KiB.
+		if !bodyExhausted && isJSONInferencePath(forwardPath) && extractTopLevelJSONModel(prefixBuf) == "" {
+			extra := make([]byte, maxVirtualModelPeekBytes-len(prefixBuf))
+			n2, err2 := io.ReadFull(bodyRest, extra)
+			if n2 > 0 {
+				combined := make([]byte, len(prefixBuf)+n2)
+				copy(combined, prefixBuf)
+				copy(combined[len(prefixBuf):], extra[:n2])
+				prefixBuf = combined
+			}
+			if err2 == io.EOF || err2 == io.ErrUnexpectedEOF {
+				bodyExhausted = true
+				bodyRest = nil
+			}
+		}
 	} else {
 		bodyExhausted = true
 	}
 
-	meta := DetectRequestMeta(r.Method, r.URL.Path, prefixBuf)
+	// 5b. Dual-carrier model@selector extraction & rewrite (TECH_SPEC_WORKBENCH §2.4):
+	//     Strip @selector BEFORE provider inference so hostname substrings never mislead provider classification.
+	virtualSelector := ""
+	virtualContentLenDelta := 0
+	if rewrittenPath, cleanModel, sel, ok := rewriteGeminiPathVirtualModel(forwardPath); ok {
+		forwardPath = rewrittenPath
+		virtualSelector = sel
+		_ = cleanModel
+	} else if isJSONInferencePath(forwardPath) && len(prefixBuf) > 0 {
+		if rewrittenBuf, _, sel, deltaRemoved, ok := rewriteTopLevelJSONVirtualModel(prefixBuf); ok {
+			prefixBuf = rewrittenBuf
+			virtualSelector = sel
+			virtualContentLenDelta = deltaRemoved
+		}
+	}
+
+	meta := DetectRequestMeta(r.Method, forwardPath, prefixBuf)
+	meta.SessionID = prefix.SessionID
+	meta.Source = prefix.Source
+
 	selfStatus := s.deps.GetSelfStatus()
 	peers := s.deps.GetPeers()
-	candidates := SelectCandidates(cfg, selfStatus, peers, meta, time.Now())
+
+	// 6. Compute request-scoped effective routing config without mutating global config.
+	effCfg := buildEffectiveRouteConfig(cfg, prefix, sessionPolicy, virtualSelector, selfStatus, peers)
+
+	// Explicit manual remote compliance check (returns 403 compliance_confirm_required).
+	if nodeID, needsConfirm := CheckExplicitTargetCompliance(effCfg, selfStatus, peers, meta); needsConfirm {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{
+				"type":    "compliance_confirm_required",
+				"node_id": nodeID,
+				"message": "external node requires corporate confidentiality confirmation before routing",
+			},
+		})
+		return
+	}
+
+	candidates := SelectCandidates(effCfg, selfStatus, peers, meta, time.Now())
 
 	if len(candidates) == 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
+		effMode, effTarget, _ := effCfg.EffectiveRoutingForProvider(meta.PreferredProvider)
+		if effMode == config.RoutingModeManual && !isSelfTarget(effCfg, effTarget, selfStatus) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"type":    "target_node_unavailable",
+					"node_id": effTarget,
+					"message": "pinned target EmberMesh node is offline or unavailable",
+				},
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": map[string]any{"message": "no available EmberMesh node for request"},
 		})
 		return
 	}
 
-	// 4. Bounded 32 MiB retry buffer (only when multiple candidates exist for failover/smart_burn).
+	// 7. Bounded 32 MiB retry buffer (only when multiple candidates exist for failover/smart_burn).
 	var bufferedBody []byte
 	canRetry := false
 	var singleShotBody io.Reader
@@ -225,7 +336,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Execute across candidates with pre-first-byte failover.
+	// 8. Execute across candidates with pre-first-byte failover.
 	attempts := candidates
 	if !canRetry && len(attempts) > 1 {
 		attempts = attempts[:1]
@@ -245,13 +356,19 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			bodyReader = singleShotBody
 			contentLen = r.ContentLength
+			if contentLen > 0 && virtualContentLenDelta != 0 {
+				contentLen -= int64(virtualContentLenDelta)
+				if contentLen < 0 {
+					contentLen = 0
+				}
+			}
 		}
 
 		if s.deps.OnOutboundStart != nil {
 			finishOutbound = s.deps.OnOutboundStart(cand, meta, i > 0)
 		}
 
-		resp, err := s.dispatchCandidate(r.Context(), r, cand, cfg, selfStatus.NodeID, bodyReader, contentLen)
+		resp, err := s.dispatchCandidate(r.Context(), r, forwardPath, cand, effCfg, selfStatus.NodeID, bodyReader, contentLen)
 		lastCandidate = cand
 
 		shouldRetry := false
@@ -279,6 +396,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.deps.OnFailover != nil {
 				s.deps.OnFailover(quota.FailoverEvent{
+					SessionID:     meta.SessionID,
 					FromNode:      cand.Hostname,
 					ToNode:        attempts[i+1].Hostname,
 					Provider:      cand.TargetProvider,
@@ -302,16 +420,13 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if finishOutbound != nil {
 			finishOutbound(http.StatusBadGateway, lastCandidate.TargetProvider, -1)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{"message": fmt.Sprintf("embermesh upstream unavailable: %v", lastErr)},
-		})
+		writeGatewayError(w, http.StatusBadGateway, "upstream_unavailable",
+			fmt.Sprintf("embermesh upstream unavailable: %v", lastErr))
 		return
 	}
 	defer lastResp.Body.Close()
 
-	// 6. Extract Piggyback telemetry from remote response headers, then strip X-EM-* before returning to Agent.
+	// 9. Extract Piggyback telemetry from remote response headers, then strip X-EM-* before returning to Agent.
 	servedProv := lastCandidate.TargetProvider
 	piggyRem := -1.0
 	if !lastCandidate.IsSelf {
@@ -345,15 +460,83 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if servedProv != "" {
 		w.Header().Set("X-EmberMesh-Provider", servedProv)
 	}
+	if meta.SessionID != "" {
+		w.Header().Set("X-EmberMesh-Session", meta.SessionID)
+	}
 	w.WriteHeader(lastResp.StatusCode)
 
-	// 7. Zero-buffer real-time SSE flush loop (equivalent to FlushInterval = -1).
+	// 10. Zero-buffer real-time SSE flush loop (equivalent to FlushInterval = -1).
 	streamResponseBody(w, lastResp.Body)
+}
+
+func buildEffectiveRouteConfig(
+	cfg config.Config,
+	prefix routePrefixInfo,
+	sessionPolicy SessionRoutePolicy,
+	virtualSelector string,
+	selfStatus quota.NodeStatus,
+	peers []quota.PeerNode,
+) config.Config {
+	eff := cfg.Clone()
+
+	// Priority 1: Mutable session policy (/_s/<sid>) when not inheriting tray defaults.
+	if prefix.MatchedSession && sessionPolicy.Scope != "" && sessionPolicy.Scope != SessionScopeInherit {
+		// Clear minimalist tray per-provider overrides so session route takes strict precedence.
+		eff.ProviderRoutes = nil
+		if sessionPolicy.AllowCrossProtocolFallback != nil {
+			eff.AllowCrossProtocolFallback = *sessionPolicy.AllowCrossProtocolFallback
+		}
+		switch sessionPolicy.Scope {
+		case SessionScopeSmartBurn:
+			eff.RoutingMode = config.RoutingModeSmartBurn
+			eff.TargetNodeID = ""
+		case SessionScopeFailover:
+			eff.RoutingMode = config.RoutingModeFailover
+			resolved, _ := resolveSelectorTarget(sessionPolicy.TargetNodeID, cfg, selfStatus, peers)
+			eff.TargetNodeID = resolved
+		default: // SessionScopeManual
+			eff.RoutingMode = config.RoutingModeManual
+			resolved, _ := resolveSelectorTarget(sessionPolicy.TargetNodeID, cfg, selfStatus, peers)
+			eff.TargetNodeID = resolved
+		}
+		return eff
+	}
+
+	// Priority 2: Stateless path selector (/_node/<selector>).
+	if prefix.MatchedNode {
+		eff.ProviderRoutes = nil
+		if isSmartBurnSelector(prefix.NodeSelector) {
+			eff.RoutingMode = config.RoutingModeSmartBurn
+			eff.TargetNodeID = ""
+		} else {
+			eff.RoutingMode = config.RoutingModeManual
+			resolved, _ := resolveSelectorTarget(prefix.NodeSelector, cfg, selfStatus, peers)
+			eff.TargetNodeID = resolved
+		}
+		return eff
+	}
+
+	// Priority 3: Virtual model suffix (model@<selector> in JSON body or Gemini URL path).
+	if sel := strings.TrimSpace(virtualSelector); sel != "" {
+		eff.ProviderRoutes = nil
+		if isSmartBurnSelector(sel) {
+			eff.RoutingMode = config.RoutingModeSmartBurn
+			eff.TargetNodeID = ""
+		} else {
+			eff.RoutingMode = config.RoutingModeManual
+			resolved, _ := resolveSelectorTarget(sel, cfg, selfStatus, peers)
+			eff.TargetNodeID = resolved
+		}
+		return eff
+	}
+
+	return eff
 }
 
 func (s *LocalServer) dispatchCandidate(
 	ctx context.Context,
 	orig *http.Request,
+	forwardPath string,
 	cand RouteCandidate,
 	cfg config.Config,
 	selfNodeID string,
@@ -365,7 +548,7 @@ func (s *LocalServer) dispatchCandidate(
 
 	if cand.IsSelf {
 		base := strings.TrimRight(s.deps.CPABaseURL(), "/")
-		targetURL = base + orig.URL.Path
+		targetURL = base + forwardPath
 		if orig.URL.RawQuery != "" {
 			targetURL += "?" + orig.URL.RawQuery
 		}
@@ -377,7 +560,7 @@ func (s *LocalServer) dispatchCandidate(
 		} else {
 			base = fmt.Sprintf("http://%s:80", cand.TailscaleIP)
 		}
-		targetURL = base + "/internal/v1/proxy" + orig.URL.Path
+		targetURL = base + "/internal/v1/proxy" + forwardPath
 		if orig.URL.RawQuery != "" {
 			targetURL += "?" + orig.URL.RawQuery
 		}
@@ -443,25 +626,6 @@ func isWebSocketUpgrade(r *http.Request) bool {
 		if strings.Contains(strings.ToLower(val), "upgrade") && strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) != "" {
 			return true
 		}
-	}
-	return false
-}
-
-func checkLocalAPIKey(r *http.Request, expected string) bool {
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-			if strings.TrimSpace(auth[7:]) == expected {
-				return true
-			}
-		} else if auth == expected {
-			return true
-		}
-	}
-	if strings.TrimSpace(r.Header.Get("X-Api-Key")) == expected {
-		return true
-	}
-	if strings.TrimSpace(r.Header.Get("X-Goog-Api-Key")) == expected {
-		return true
 	}
 	return false
 }

@@ -26,6 +26,9 @@ var oauthProviders = [4]oauthProviderCard{
 }
 
 func (c *Controller) renderDrawerHeader(pal EmberPalette, title string, onBack func()) {
+	if c.embeddedClose != nil {
+		onBack = c.embeddedClose
+	}
 	ui.Row().FillWidth().Height(42).PadX(10).Items(ui.Center).Gap(6).
 		Background(pal.BgHeader).MovesWindow().
 		Children(func() {

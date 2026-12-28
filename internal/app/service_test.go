@@ -5,12 +5,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"embermesh/internal/config"
+	"embermesh/internal/ui/assets"
 )
 
 func makeTinyPNG(t *testing.T) []byte {
@@ -281,10 +281,10 @@ func TestAdaptTrayIconForLightSurface(t *testing.T) {
 		t.Fatalf("expected transparent pixel untouched, got %+v", transparentPx)
 	}
 
-	// Verify real build/trayicon.png asset adapts cleanly without touching the orange flame.
-	realAsset, err := os.ReadFile(filepath.Join("..", "..", "build", "trayicon.png"))
-	if err != nil {
-		t.Fatalf("read build/trayicon.png: %v", err)
+	// Verify real embedded trayicon.png asset adapts cleanly without touching the orange flame.
+	realAsset := assets.TrayIconPNG
+	if len(realAsset) == 0 {
+		t.Fatal("embedded assets.TrayIconPNG is empty")
 	}
 	realAdaptedBytes := AdaptTrayIconForLightSurface(realAsset)
 	realAdapted, err := png.Decode(bytes.NewReader(realAdaptedBytes))

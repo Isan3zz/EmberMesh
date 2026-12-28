@@ -1,0 +1,724 @@
+package harness
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"embermesh/internal/workbench/procutil"
+)
+
+// CodexDriver spawns and controls OpenAI Codex CLI via JSON-RPC 2.0 `codex app-server`.
+// Per TECH_SPEC_WORKBENCH §4.3: --config flags precede `app-server` and the session token is
+// passed strictly via EMBERMESH_LOCAL_TOKEN env var (never plaintext in CLI arguments).
+type CodexDriver struct {
+	BinaryPath string
+	ExtraArgs  []string
+}
+
+func NewCodexDriver() *CodexDriver {
+	return &CodexDriver{BinaryPath: "codex"}
+}
+
+func (d *CodexDriver) Kind() HarnessKind { return KindCodex }
+
+func (d *CodexDriver) binary() string {
+	if strings.TrimSpace(d.BinaryPath) != "" {
+		return d.BinaryPath
+	}
+	return "codex"
+}
+
+func (d *CodexDriver) Detect(ctx context.Context) BinaryStatus {
+	resolved, err := ResolveBinary(KindCodex, d.binary())
+	if err != nil {
+		return BinaryStatus{Kind: KindCodex, Available: false, Error: err.Error()}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, resolved, "--version")
+	procutil.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return BinaryStatus{Kind: KindCodex, Available: true, Path: resolved, Error: err.Error()}
+	}
+	return BinaryStatus{
+		Kind:      KindCodex,
+		Available: true,
+		Path:      resolved,
+		Version:   strings.TrimSpace(string(out)),
+	}
+}
+
+func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
+	if strings.TrimSpace(opts.SessionID) == "" {
+		return nil, errors.New("codex: session_id is required")
+	}
+	resolvedBin, err := ResolveBinary(KindCodex, d.binary())
+	if err != nil {
+		return nil, err
+	}
+
+	baseURL := strings.TrimRight(opts.GatewayBaseURL, "/") + "/_s/" + opts.SessionID + "/v1"
+
+	args := append([]string(nil), d.ExtraArgs...)
+	args = append(args,
+		"--config", `model_provider="embermesh"`,
+		"--config", `model_providers.embermesh.name="EmberMesh"`,
+		"--config", fmt.Sprintf(`model_providers.embermesh.base_url=%q`, baseURL),
+		"--config", `model_providers.embermesh.wire_api="responses"`,
+		"--config", `model_providers.embermesh.supports_websockets=false`,
+		"--config", `model_providers.embermesh.env_key="EMBERMESH_LOCAL_TOKEN"`,
+		"--config", `model_reasoning_summary="auto"`,
+		"app-server",
+	)
+
+	cmd := exec.CommandContext(context.Background(), resolvedBin, args...)
+	if opts.WorkDir != "" {
+		cmd.Dir = opts.WorkDir
+	}
+
+	overrides := map[string]string{
+		"EMBERMESH_LOCAL_TOKEN": opts.GatewayToken,
+	}
+	for k, v := range opts.ExtraEnv {
+		overrides[k] = v
+	}
+	// Scrub host OPENAI_BASE_URL / OPENAI_API_KEY so Codex cannot bypass EmberMesh gateway.
+	cmd.Env = ScrubEnv(os.Environ(), []string{"OPENAI_BASE_URL", "OPENAI_API_KEY"}, overrides)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+
+	pg, err := procutil.StartInTree(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("codex: start process: %w", err)
+	}
+
+	s := &codexSession{
+		pg:           pg,
+		stdin:        stdin,
+		workDir:      opts.WorkDir,
+		events:       make(chan AgentEvent, 128),
+		doneCh:       make(chan struct{}),
+		pendingRPC:   make(map[string]chan rpcMessage),
+		permRequests: make(map[string]json.RawMessage),
+		permMode:     opts.PermissionMode,
+		model:        opts.Model,
+		effort:       strings.TrimSpace(opts.Effort),
+		nativeID:     opts.ResumeNativeID,
+	}
+
+	go s.readLoop(stdout)
+
+	// Handshake: initialize -> thread/start (or thread/resume).
+	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	if _, err := s.callRPC(initCtx, "initialize", map[string]any{
+		"clientInfo": map[string]string{
+			"name":    "embermesh-studio",
+			"version": "0.2.0",
+		},
+	}); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("codex: initialize failed: %w", err)
+	}
+
+	method := "thread/start"
+	params := map[string]any{
+		"cwd": opts.WorkDir,
+	}
+	if strings.TrimSpace(opts.ResumeNativeID) != "" {
+		method = "thread/resume"
+		params["threadId"] = strings.TrimSpace(opts.ResumeNativeID)
+	}
+	res, err := s.callRPC(initCtx, method, params)
+	if err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("codex: %s failed: %w", method, err)
+	}
+
+	var startResp struct {
+		ThreadID string `json:"threadId"`
+		Thread   struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(res, &startResp)
+	tid := startResp.ThreadID
+	if tid == "" {
+		tid = startResp.Thread.ID
+	}
+	s.stateMu.Lock()
+	if tid != "" {
+		s.nativeID = tid
+	}
+	if startResp.Model != "" && s.model == "" {
+		s.model = startResp.Model
+	}
+	modApplied := startResp.Model
+	if modApplied == "" {
+		modApplied = s.model
+	}
+	s.stateMu.Unlock()
+
+	s.emit(AgentEvent{
+		Type:            EventSessionReady,
+		Harness:         KindCodex,
+		NativeSessionID: tid,
+		ModelApplied:    modApplied,
+	})
+
+	return s, nil
+}
+
+type rpcMessage struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type codexSession struct {
+	pg      *procutil.ProcessGroup
+	stdin   io.WriteCloser
+	workDir string
+	events  chan AgentEvent
+	doneCh  chan struct{}
+
+	writeMu sync.Mutex
+	rpcMu   sync.Mutex
+	stateMu sync.Mutex
+
+	seq          atomic.Uint64
+	rpcSeq       atomic.Uint64
+	pendingRPC   map[string]chan rpcMessage
+	permRequests map[string]json.RawMessage // requestID -> raw JSON-RPC id
+	permMode     PermissionMode
+	nativeID     string
+	model        string
+	effort       string
+	turnID       string
+	closed       bool
+}
+
+func (s *codexSession) Events() <-chan AgentEvent { return s.events }
+
+func (s *codexSession) NativeSessionID() string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.nativeID
+}
+
+func (s *codexSession) emit(ev AgentEvent) {
+	ev.Seq = s.seq.Add(1)
+	if ev.Timestamp <= 0 {
+		ev.Timestamp = time.Now().Unix()
+	}
+	select {
+	case s.events <- ev:
+	case <-s.doneCh:
+	}
+}
+
+func (s *codexSession) writeJSON(payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.stdin.Write(raw)
+	return err
+}
+
+func (s *codexSession) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	idNum := s.rpcSeq.Add(1)
+	idKey := fmt.Sprintf("%d", idNum)
+	ch := make(chan rpcMessage, 1)
+
+	s.rpcMu.Lock()
+	s.pendingRPC[idKey] = ch
+	s.rpcMu.Unlock()
+
+	defer func() {
+		s.rpcMu.Lock()
+		delete(s.pendingRPC, idKey)
+		s.rpcMu.Unlock()
+	}()
+
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      idNum,
+		"method":  method,
+		"params":  params,
+	}
+	if err := s.writeJSON(req); err != nil {
+		return nil, err
+	}
+
+	select {
+	case msg := <-ch:
+		if msg.Error != nil {
+			return nil, fmt.Errorf("rpc %s (%d): %s", method, msg.Error.Code, msg.Error.Message)
+		}
+		return msg.Result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.doneCh:
+		return nil, errors.New("codex session closed")
+	}
+}
+
+func codexApprovalPolicy(mode PermissionMode) string {
+	switch mode {
+	case PermAsk:
+		return "untrusted"
+	case PermAuto:
+		return "never"
+	default:
+		return "on-request"
+	}
+}
+
+func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error {
+	s.stateMu.Lock()
+	if strings.TrimSpace(input.Model) != "" {
+		s.model = strings.TrimSpace(input.Model)
+	}
+	if strings.TrimSpace(input.Effort) != "" {
+		s.effort = strings.TrimSpace(input.Effort)
+	}
+	model := s.model
+	effort := s.effort
+	threadID := s.nativeID
+	permMode := s.permMode
+	s.turnID = input.TurnID
+	s.stateMu.Unlock()
+
+	s.emit(AgentEvent{
+		Type:     EventTurnStart,
+		TurnID:   input.TurnID,
+		UserText: input.Text,
+	})
+
+	params := map[string]any{
+		"threadId":       threadID,
+		"input":          []map[string]string{{"type": "text", "text": input.Text}},
+		"approvalPolicy": codexApprovalPolicy(permMode),
+		"sandbox":        "workspace-write",
+		"summary":        "auto",
+	}
+	if model != "" {
+		params["model"] = model
+	}
+	if effort != "" {
+		params["effort"] = effort
+	}
+
+	_, err := s.callRPC(ctx, "turn/start", params)
+	return err
+}
+
+// SetModel updates the active model in memory so the very next turn/start applies it with zero restart.
+func (s *codexSession) SetModel(ctx context.Context, model string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		s.stateMu.Lock()
+		s.model = m
+		s.stateMu.Unlock()
+	}
+	return nil
+}
+
+func (s *codexSession) RespondPermission(ctx context.Context, dec PermissionDecision) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.rpcMu.Lock()
+	rawID, ok := s.permRequests[dec.RequestID]
+	delete(s.permRequests, dec.RequestID)
+	s.rpcMu.Unlock()
+	if !ok {
+		rawID = json.RawMessage(fmt.Sprintf("%q", dec.RequestID))
+	}
+
+	decision := "decline"
+	if dec.Allow {
+		if dec.Remember {
+			decision = "acceptForSession"
+		} else {
+			decision = "accept"
+		}
+	}
+	return s.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rawID,
+		"result": map[string]any{
+			"decision": decision,
+		},
+	})
+}
+
+func (s *codexSession) Interrupt(ctx context.Context) error {
+	s.stateMu.Lock()
+	tid := s.nativeID
+	s.stateMu.Unlock()
+	_, err := s.callRPC(ctx, "turn/interrupt", map[string]any{"threadId": tid})
+	return err
+}
+
+func (s *codexSession) Close() error {
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.stateMu.Unlock()
+
+	_ = s.stdin.Close()
+	return s.pg.Kill()
+}
+
+func (s *codexSession) currentTurnID() string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.turnID
+}
+
+func (s *codexSession) readLoop(stdout io.Reader) {
+	defer func() {
+		waitErr := s.pg.Wait()
+		code := 0
+		reason := ""
+		if waitErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(waitErr, &exitErr) {
+				code = exitErr.ExitCode()
+			} else {
+				code = 1
+			}
+			reason = waitErr.Error()
+		}
+		s.emit(AgentEvent{
+			Type:     EventExited,
+			ExitCode: &code,
+			Reason:   reason,
+		})
+		close(s.doneCh)
+		close(s.events)
+	}()
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8<<20)
+
+	var textBuf, thinkBuf strings.Builder
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var msg rpcMessage
+		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+
+		// Response to a client->server RPC call (has ID and no Method).
+		if len(msg.ID) > 0 && msg.Method == "" {
+			key := strings.Trim(string(msg.ID), `" `)
+			s.rpcMu.Lock()
+			ch := s.pendingRPC[key]
+			s.rpcMu.Unlock()
+			if ch != nil {
+				ch <- msg
+			}
+			continue
+		}
+
+		s.handleNotificationOrRequest(msg, &textBuf, &thinkBuf)
+	}
+}
+
+func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thinkBuf *strings.Builder) {
+	var params map[string]any
+	_ = json.Unmarshal(msg.Params, &params)
+	tid := s.currentTurnID()
+
+	switch msg.Method {
+	case "item/agentMessage/delta":
+		delta, _ := params["delta"].(string)
+		msgID, _ := params["itemId"].(string)
+		if delta != "" {
+			textBuf.WriteString(delta)
+			s.emit(AgentEvent{
+				Type:      EventTextDelta,
+				TurnID:    tid,
+				MessageID: msgID,
+				Delta:     delta,
+			})
+		}
+
+	case "item/reasoning/summaryPartAdded":
+		if thinkBuf.Len() > 0 && !strings.HasSuffix(thinkBuf.String(), "\n\n") {
+			thinkBuf.WriteString("\n\n")
+			msgID, _ := params["itemId"].(string)
+			s.emit(AgentEvent{
+				Type:         EventThinkingDelta,
+				TurnID:       tid,
+				MessageID:    msgID,
+				ThinkingKind: "text",
+				Delta:        "\n\n",
+			})
+		}
+
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		delta, _ := params["delta"].(string)
+		msgID, _ := params["itemId"].(string)
+		kind := "text"
+		if delta == "" {
+			kind = "empty"
+		} else {
+			thinkBuf.WriteString(delta)
+		}
+		s.emit(AgentEvent{
+			Type:         EventThinkingDelta,
+			TurnID:       tid,
+			MessageID:    msgID,
+			ThinkingKind: kind,
+			Delta:        delta,
+		})
+
+	case "item/started":
+		item, _ := params["item"].(map[string]any)
+		if item == nil {
+			return
+		}
+		itemType, _ := item["type"].(string)
+		if itemType == "reasoning" {
+			msgID, _ := item["id"].(string)
+			s.emit(AgentEvent{
+				Type:         EventThinkingDelta,
+				TurnID:       tid,
+				MessageID:    msgID,
+				ThinkingKind: "empty",
+			})
+			return
+		}
+		if itemType == "commandExecution" || itemType == "fileChange" || itemType == "mcpToolCall" {
+			callID, _ := item["id"].(string)
+			toolName, _ := item["tool"].(string)
+			if toolName == "" {
+				toolName = itemType
+			}
+			mcpSrv, _ := item["server"].(string)
+			summary, _ := item["command"].(string)
+			if summary == "" {
+				if b, err := json.Marshal(item); err == nil {
+					summary = TruncatePreview(string(b), 160)
+				}
+			}
+			s.emit(AgentEvent{
+				Type:         EventToolUseStart,
+				TurnID:       tid,
+				CallID:       callID,
+				MCPServer:    mcpSrv,
+				ToolName:     toolName,
+				InputSummary: summary,
+			})
+		}
+
+	case "item/completed":
+		item, _ := params["item"].(map[string]any)
+		if item == nil {
+			return
+		}
+		itemType, _ := item["type"].(string)
+		if itemType == "reasoning" {
+			msgID, _ := item["id"].(string)
+			if thinkBuf.Len() == 0 {
+				var parts []string
+				if rawSum, ok := item["summary"].([]any); ok {
+					for _, entry := range rawSum {
+						switch v := entry.(type) {
+						case string:
+							if strings.TrimSpace(v) != "" {
+								parts = append(parts, v)
+							}
+						case map[string]any:
+							if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
+								parts = append(parts, t)
+							}
+						}
+					}
+				}
+				if len(parts) == 0 {
+					if rawContent, ok := item["content"].([]any); ok {
+						for _, entry := range rawContent {
+							if sVal, ok := entry.(string); ok && strings.TrimSpace(sVal) != "" {
+								parts = append(parts, sVal)
+							}
+						}
+					}
+				}
+				if len(parts) > 0 {
+					joined := strings.Join(parts, "\n")
+					thinkBuf.WriteString(joined)
+					s.emit(AgentEvent{
+						Type:         EventThinkingDelta,
+						TurnID:       tid,
+						MessageID:    msgID,
+						ThinkingKind: "text",
+						Delta:        joined,
+					})
+				} else if enc, _ := item["encrypted_content"].(string); enc != "" {
+					s.emit(AgentEvent{
+						Type:         EventThinkingDelta,
+						TurnID:       tid,
+						MessageID:    msgID,
+						ThinkingKind: "redacted",
+					})
+				}
+			}
+			return
+		}
+		if itemType == "commandExecution" || itemType == "fileChange" || itemType == "mcpToolCall" {
+			callID, _ := item["id"].(string)
+			status, _ := item["status"].(string)
+			output, _ := item["aggregatedOutput"].(string)
+			if output == "" {
+				output, _ = item["output"].(string)
+			}
+			s.emit(AgentEvent{
+				Type:          EventToolResult,
+				TurnID:        tid,
+				CallID:        callID,
+				IsError:       strings.EqualFold(status, "failed") || strings.EqualFold(status, "declined"),
+				OutputPreview: TruncatePreview(output, MaxToolPreviewBytes),
+			})
+		}
+
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		reqID := strings.Trim(string(msg.ID), `" `)
+		s.rpcMu.Lock()
+		s.permRequests[reqID] = append(json.RawMessage(nil), msg.ID...)
+		s.rpcMu.Unlock()
+		toolName := "commandExecution"
+		if strings.Contains(msg.Method, "fileChange") {
+			toolName = "fileChange"
+		}
+		cmdStr, _ := params["command"].(string)
+		if cmdStr == "" {
+			if b, err := json.Marshal(params); err == nil {
+				cmdStr = TruncatePreview(string(b), 512)
+			}
+		}
+		s.emit(AgentEvent{
+			Type:          EventPermissionRequest,
+			TurnID:        tid,
+			RequestID:     reqID,
+			ToolName:      toolName,
+			CommandOrPath: cmdStr,
+		})
+
+	case "$/cancelRequest":
+		reqID := strings.Trim(fmt.Sprintf("%v", params["id"]), `" `)
+		s.rpcMu.Lock()
+		delete(s.permRequests, reqID)
+		s.rpcMu.Unlock()
+		s.emit(AgentEvent{
+			Type:      EventPermissionCancelled,
+			TurnID:    tid,
+			RequestID: reqID,
+			Reason:    "cancelled_by_server",
+		})
+
+	case "thread/tokenUsage/updated":
+		usage := parseCodexUsage(params)
+		mod, _ := params["model"].(string)
+		effort, _ := params["reasoningEffort"].(string)
+		s.emit(AgentEvent{
+			Type:         EventRuntimeState,
+			TurnID:       tid,
+			ModelApplied: mod,
+			Effort:       effort,
+			Usage:        usage,
+		})
+
+	case "turn/completed":
+		usage := parseCodexUsage(params["usage"])
+		mod, _ := params["model"].(string)
+		stopReason, _ := params["status"].(string)
+		s.emit(AgentEvent{
+			Type:           EventTurnComplete,
+			TurnID:         tid,
+			ModelApplied:   mod,
+			MergedThinking: thinkBuf.String(),
+			MergedText:     textBuf.String(),
+			StopReason:     stopReason,
+			Usage:          usage,
+		})
+		textBuf.Reset()
+		thinkBuf.Reset()
+	}
+}
+
+func parseCodexUsage(raw any) *TokenUsage {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return nil
+	}
+	u := &TokenUsage{}
+	hasAny := false
+	read := func(keys ...string) *int {
+		for _, k := range keys {
+			if v, exists := m[k]; exists {
+				if f, ok := v.(float64); ok {
+					hasAny = true
+					n := int(f)
+					return &n
+				}
+			}
+		}
+		return nil
+	}
+	u.Input = read("inputTokens", "input_tokens")
+	u.Output = read("outputTokens", "output_tokens")
+	u.Reasoning = read("reasoningOutputTokens", "reasoning_tokens")
+	u.CacheRead = read("cachedInputTokens", "cache_read_tokens")
+	u.ContextUsed = read("contextUsed", "totalTokens")
+	u.ContextWindow = read("modelContextWindow", "context_window")
+	if !hasAny {
+		return nil
+	}
+	return u
+}

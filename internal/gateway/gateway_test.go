@@ -99,6 +99,7 @@ func TestSmartBurnCandidateOrdering(t *testing.T) {
 	now := time.Unix(1766564500, 0)
 	cfg := config.Default()
 	cfg.RoutingMode = config.RoutingModeSmartBurn
+	cfg.ApproveExternalNodes("peer-slow-reset", "peer-expiring-soon")
 
 	selfStatus := quota.NodeStatus{
 		NodeID:   "self-node",
@@ -302,6 +303,7 @@ func TestLocalGatewayFailoverAndPiggyback(t *testing.T) {
 	cfg := config.Default()
 	cfg.RoutingMode = config.RoutingModeFailover
 	cfg.TargetNodeID = "peer-1"
+	cfg.ApproveExternalNodes("peer-1", "peer-2")
 
 	var failoverEvents []quota.FailoverEvent
 	var piggyNode, piggyProv string
@@ -391,6 +393,7 @@ func TestAntigravitySubPoolRouting(t *testing.T) {
 	now := time.Now()
 	cfg := config.Default()
 	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.ApproveExternalNode("peer-agy")
 
 	// Node has only a Gemini Ultra container whose Gemini 5h pool is exhausted,
 	// while its Claude & GPT sub-pool still has 63% remaining.
@@ -483,6 +486,7 @@ func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
 	cfg := config.Default()
 	cfg.RoutingMode = config.RoutingModeManual
 	cfg.TargetNodeID = "self"
+	cfg.ApproveExternalNodes("peer-codex", "peer-claude")
 	// Antigravity (gemini) -> self, Codex -> peer-codex, Claude -> peer-claude
 	cfg.SetProviderRoute("gemini", config.RoutingModeManual, "self")
 	cfg.SetProviderRoute("codex", config.RoutingModeManual, "peer-codex")
@@ -583,7 +587,7 @@ func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
 
 	// 1. Gemini/Antigravity request -> routed to self
 	recGem := httptest.NewRecorder()
-	reqGem := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+	reqGem := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
 	gw.ServeHTTP(recGem, reqGem)
 	if recGem.Code != http.StatusOK || recGem.Header().Get("X-EmberMesh-Node") != "em-local" || hitLocal != 1 {
 		t.Fatalf("expected gemini routed to self, got code=%d node=%q hitLocal=%d", recGem.Code, recGem.Header().Get("X-EmberMesh-Node"), hitLocal)
@@ -591,7 +595,7 @@ func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
 
 	// 2. Codex request -> routed to peer-codex
 	recCodex := httptest.NewRecorder()
-	reqCodex := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+	reqCodex := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
 	gw.ServeHTTP(recCodex, reqCodex)
 	if recCodex.Code != http.StatusOK || recCodex.Header().Get("X-EmberMesh-Node") != "Codex-Box" || hitCodexPeer != 1 {
 		t.Fatalf("expected codex routed to Codex-Box, got code=%d node=%q hitCodex=%d", recCodex.Code, recCodex.Header().Get("X-EmberMesh-Node"), hitCodexPeer)
@@ -599,7 +603,7 @@ func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
 
 	// 3. Claude Code request -> routed to peer-claude
 	recClaude := httptest.NewRecorder()
-	reqClaude := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
+	reqClaude := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
 	gw.ServeHTTP(recClaude, reqClaude)
 	if recClaude.Code != http.StatusOK || recClaude.Header().Get("X-EmberMesh-Node") != "Claude-Box" || hitClaudePeer != 1 {
 		t.Fatalf("expected claude routed to Claude-Box, got code=%d node=%q hitClaude=%d", recClaude.Code, recClaude.Header().Get("X-EmberMesh-Node"), hitClaudePeer)

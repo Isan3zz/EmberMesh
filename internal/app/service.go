@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -57,24 +58,26 @@ type AppInfo struct {
 }
 
 type MeshSnapshot struct {
-	GatewayAddr    string                                `json:"gateway_addr"`
-	GatewayRunning bool                                  `json:"gateway_running"`
-	MeshState      string                                `json:"mesh_state"`
-	MeshAuthURL    string                                `json:"mesh_auth_url,omitempty"`
-	ThemeMode      string                                `json:"theme_mode"`
-	RoutingMode    string                                `json:"routing_mode"`
-	TargetNodeID   string                                `json:"target_node_id"`
-	ProviderRoutes map[string]config.ProviderRoutePolicy `json:"provider_routes,omitempty"`
-	KeepAwake      bool                                  `json:"keep_awake"`
-	WindowPinned   bool                                  `json:"window_pinned"`
-	MiniMode       bool                                  `json:"mini_mode"`
-	Self           quota.PeerNode                        `json:"self"`
-	Peers          []quota.PeerNode                      `json:"peers"`
-	ActiveStreams  []quota.ActiveStreamInfo              `json:"active_streams"`
-	Outbound       quota.OutboundActivity                `json:"outbound"`
-	Stats          config.LocalContributionStats         `json:"stats"`
-	LastFailover   *quota.FailoverEvent                  `json:"last_failover,omitempty"`
-	UpdatedAtUnix  int64                                 `json:"updated_at_unix"`
+	GatewayAddr              string                                `json:"gateway_addr"`
+	GatewayRunning           bool                                  `json:"gateway_running"`
+	MeshState                string                                `json:"mesh_state"`
+	MeshAuthURL              string                                `json:"mesh_auth_url,omitempty"`
+	ThemeMode                string                                `json:"theme_mode"`
+	RoutingMode              string                                `json:"routing_mode"`
+	TargetNodeID             string                                `json:"target_node_id"`
+	ProviderRoutes           map[string]config.ProviderRoutePolicy `json:"provider_routes,omitempty"`
+	NodeAliases              map[string]string                     `json:"node_aliases,omitempty"`
+	PendingComplianceNodeIDs []string                              `json:"pending_compliance_node_ids,omitempty"`
+	KeepAwake                bool                                  `json:"keep_awake"`
+	WindowPinned             bool                                  `json:"window_pinned"`
+	MiniMode                 bool                                  `json:"mini_mode"`
+	Self                     quota.PeerNode                        `json:"self"`
+	Peers                    []quota.PeerNode                      `json:"peers"`
+	ActiveStreams            []quota.ActiveStreamInfo              `json:"active_streams"`
+	Outbound                 quota.OutboundActivity                `json:"outbound"`
+	Stats                    config.LocalContributionStats         `json:"stats"`
+	LastFailover             *quota.FailoverEvent                  `json:"last_failover,omitempty"`
+	UpdatedAtUnix            int64                                 `json:"updated_at_unix"`
 }
 
 type HostPolicyInput struct {
@@ -121,6 +124,13 @@ type AppService struct {
 	collector          *quota.Collector
 	inbound            *gateway.InboundHandler
 	localGW            *gateway.LocalServer
+	sessionStore       *gateway.SessionRouteStore
+	eventBus           *ControlEventBus
+	kernelLock         *KernelLock
+	kernelRole         string
+	controlToken       string
+	startedAtUnix      int64
+	peersOverride      func() []quota.PeerNode // optional test override for peer injection
 	keepAwakeMgr       *keepawake.Manager
 	hooks              *RuntimeHooks
 	baseTrayIcon       []byte
@@ -155,12 +165,17 @@ func NewAppService(
 	hooks *RuntimeHooks,
 ) *AppService {
 	cfg.Normalize()
+	tok, _ := GenerateControlToken()
 	svc := &AppService{
 		cfg:              cfg,
 		configDir:        configDir,
 		configPath:       filepath.Join(configDir, "config.json"),
 		node:             node,
 		engine:           engine,
+		sessionStore:     gateway.NewSessionRouteStore(),
+		eventBus:         NewControlEventBus(),
+		kernelRole:       "node",
+		controlToken:     tok,
 		keepAwakeMgr:     keepawake.NewManager(),
 		baseTrayIcon:     baseTrayIcon,
 		lightTrayIcon:    AdaptTrayIconForLightSurface(baseTrayIcon),
@@ -202,6 +217,7 @@ func NewAppService(
 		},
 		OnActiveChanged: func(streams []quota.ActiveStreamInfo) {
 			svc.emit("mesh:active_streams", streams)
+			svc.eventBus.Publish("active_streams", streams)
 			svc.emitMeshSnapshot()
 		},
 		OnRequestServed: func(durationMs int64) {
@@ -217,10 +233,7 @@ func NewAppService(
 			return svc.GetSelfStatus()
 		},
 		GetPeers: func() []quota.PeerNode {
-			if svc.node == nil {
-				return nil
-			}
-			return svc.node.Peers()
+			return svc.currentPeers()
 		},
 		CPABaseURL: func() string {
 			if svc.engine == nil {
@@ -248,6 +261,7 @@ func NewAppService(
 		OnFailover: func(ev quota.FailoverEvent) {
 			svc.recordFailover(ev)
 			svc.emit("mesh:failover_triggered", ev)
+			svc.eventBus.Publish("failover", ev)
 		},
 		OnOutboundStart: func(cand gateway.RouteCandidate, meta gateway.RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64) {
 			return svc.trackOutboundRequest(cand, meta, wasFailover)
@@ -257,6 +271,8 @@ func NewAppService(
 			w.Header().Set("Cache-Control", "no-store")
 			_ = json.NewEncoder(w).Encode(svc.buildSnapshot())
 		},
+		ControlHandler: svc.ControlHandler(),
+		SessionStore:   svc.sessionStore,
 	})
 
 	svc.attachRuntime(node, engine)
@@ -271,6 +287,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	s.collector = quota.NewCollector(engine, AppVersion, func() {
 		s.emitMeshSnapshot()
 	})
+	if s.configDir != "" {
+		s.collector.SetCatalogCachePath(filepath.Join(s.configDir, "model_catalog_cache.json"))
+	}
 	cfg := s.cfg.Clone()
 	s.mu.Unlock()
 
@@ -279,6 +298,9 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 		node.SetCallbacks(
 			func(authURL string) {
 				s.emit("mesh:login_required", authURL)
+				if authURL != "" {
+					s.eventBus.Publish("login_url", map[string]string{"url": authURL})
+				}
 				if s.hooks != nil && s.hooks.OnLoginURL != nil && authURL != "" {
 					s.hooks.OnLoginURL(authURL)
 				}
@@ -291,12 +313,86 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	}
 }
 
-// Start initializes and launches the embedded CPA engine, keep-awake manager, quota collector,
-// tsnet mesh node, and local universal streaming gateway.
+// SetKernelRole records the host role written into runtime.json ("node" or "studio").
+func (s *AppService) SetKernelRole(role string) {
+	s.mu.Lock()
+	if trimmed := strings.TrimSpace(role); trimmed != "" {
+		s.kernelRole = trimmed
+	}
+	s.mu.Unlock()
+}
+
+// AttachKernelLock binds an already-acquired KernelLock onto AppService before Start().
+func (s *AppService) AttachKernelLock(lock *KernelLock, role string) {
+	s.mu.Lock()
+	s.kernelLock = lock
+	if trimmed := strings.TrimSpace(role); trimmed != "" {
+		s.kernelRole = trimmed
+	}
+	s.mu.Unlock()
+}
+
+// ControlToken returns the active loopback control plane bearer token.
+func (s *AppService) ControlToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.controlToken
+}
+
+// LocalGateway returns the bound local HTTP gateway server.
+func (s *AppService) LocalGateway() *gateway.LocalServer {
+	return s.localGW
+}
+
+// EventBus returns the control plane SSE event bus.
+func (s *AppService) EventBus() *ControlEventBus {
+	return s.eventBus
+}
+
+// SetSessionRoute registers or hot-updates a session-level routing policy.
+func (s *AppService) SetSessionRoute(pol gateway.SessionRoutePolicy) gateway.SessionRoutePolicy {
+	return s.sessionStore.Set(pol)
+}
+
+// DeleteSessionRoute removes an active session routing policy.
+func (s *AppService) DeleteSessionRoute(sessionID string) {
+	s.sessionStore.Delete(sessionID)
+}
+
+// ListSessionRoutes returns all active session routing policies with session_token redacted.
+func (s *AppService) ListSessionRoutes() []gateway.SessionRoutePolicy {
+	return s.sessionStore.ListSanitized()
+}
+
+// Start acquires kernel.lock (if not already held), then initializes and launches the embedded CPA engine,
+// keep-awake manager, quota collector, tsnet mesh node, local universal streaming gateway, and runtime.json.
 func (s *AppService) Start(ctx context.Context) error {
+	// 0. Enforce kernel.lock BEFORE touching tsnet state or embedded cpa-config.yaml (TECH_SPEC_WORKBENCH §3.1).
+	if s.configDir != "" {
+		s.mu.Lock()
+		lock := s.kernelLock
+		if lock == nil {
+			lock = NewKernelLock(s.configDir)
+		}
+		s.mu.Unlock()
+		if !lock.Locked() {
+			acquired, err := lock.TryAcquire()
+			if err != nil {
+				return fmt.Errorf("acquire kernel lock: %w", err)
+			}
+			if !acquired {
+				return ErrKernelLocked
+			}
+			s.mu.Lock()
+			s.kernelLock = lock
+			s.mu.Unlock()
+		}
+	}
+
 	if s.node == nil && s.engine == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
 		node, engine, err := s.hooks.InitRuntime()
 		if err != nil {
+			s.releaseKernelLock()
 			return fmt.Errorf("init runtime: %w", err)
 		}
 		s.attachRuntime(node, engine)
@@ -305,7 +401,16 @@ func (s *AppService) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.cancel = cancel
+	s.startedAtUnix = time.Now().Unix()
+	if s.controlToken == "" {
+		if tok, err := GenerateControlToken(); err == nil {
+			s.controlToken = tok
+		}
+	}
 	cfg := s.cfg.Clone()
+	role := s.kernelRole
+	controlToken := s.controlToken
+	startedAt := s.startedAtUnix
 	s.mu.Unlock()
 
 	// 1. Start embedded CLIProxyAPI/v8 SDK engine on internal loopback port.
@@ -349,6 +454,18 @@ func (s *AppService) Start(ctx context.Context) error {
 			s.mu.Lock()
 			s.gatewayReady = true
 			s.mu.Unlock()
+			if s.configDir != "" {
+				if err := WriteRuntimeInfo(s.configDir, RuntimeInfo{
+					PID:           os.Getpid(),
+					Role:          role,
+					Version:       AppVersion,
+					GatewayAddr:   s.localGW.Addr(),
+					ControlToken:  controlToken,
+					StartedAtUnix: startedAt,
+				}); err != nil {
+					log.Printf("embermesh: write runtime.json warning: %v", err)
+				}
+			}
 		}
 	}
 
@@ -356,13 +473,27 @@ func (s *AppService) Start(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown cleanly stops the local gateway, keep-awake state, tsnet node, and embedded CPA engine.
+func (s *AppService) releaseKernelLock() {
+	s.mu.Lock()
+	lock := s.kernelLock
+	s.kernelLock = nil
+	s.mu.Unlock()
+	if lock != nil {
+		_ = lock.Release()
+	}
+}
+
+// Shutdown cleanly stops the local gateway, SSE event bus, keep-awake state, tsnet node,
+// embedded CPA engine, runtime.json metadata, and kernel.lock.
 func (s *AppService) Shutdown() error {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if s.eventBus != nil {
+		s.eventBus.Close()
 	}
 
 	shutdownCtx, done := context.WithTimeout(context.Background(), 4*time.Second)
@@ -380,6 +511,10 @@ func (s *AppService) Shutdown() error {
 	if s.engine != nil {
 		_ = s.engine.Shutdown(shutdownCtx)
 	}
+	if s.configDir != "" {
+		_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
+	}
+	s.releaseKernelLock()
 	return nil
 }
 
@@ -451,17 +586,18 @@ func (s *AppService) setGlobalRoutingPolicy(mode string, targetNodeID string, co
 	target := strings.TrimSpace(targetNodeID)
 	selfID, selfHost := s.selfIdentity()
 	isRemote := target != "" && target != "self" && target != selfID && target != selfHost
+	canonicalTarget := s.resolveCanonicalPeerID(target)
 
 	s.mu.Lock()
-	if isRemote && !s.cfg.IsExternalNodeApproved(target) {
+	if isRemote && !s.cfg.IsExternalNodeApproved(canonicalTarget) && !s.cfg.IsExternalNodeApproved(target) {
 		if !confirmExternal {
 			s.mu.Unlock()
 			return errors.New(ErrComplianceConfirmRequired)
 		}
-		s.cfg.ApproveExternalNode(target)
+		s.cfg.ApproveExternalNode(canonicalTarget)
 	}
 	s.cfg.RoutingMode = rm
-	s.cfg.TargetNodeID = target
+	s.cfg.TargetNodeID = canonicalTarget
 	if clearOverrides {
 		s.cfg.ClearAllProviderRoutes()
 	}
@@ -490,16 +626,17 @@ func (s *AppService) SetProviderRoutingPolicy(provider, mode, targetNodeID strin
 	target := strings.TrimSpace(targetNodeID)
 	selfID, selfHost := s.selfIdentity()
 	isRemote := target != "" && target != "self" && target != selfID && target != selfHost
+	canonicalTarget := s.resolveCanonicalPeerID(target)
 
 	s.mu.Lock()
-	if isRemote && !s.cfg.IsExternalNodeApproved(target) {
+	if isRemote && !s.cfg.IsExternalNodeApproved(canonicalTarget) && !s.cfg.IsExternalNodeApproved(target) {
 		if !confirmExternal {
 			s.mu.Unlock()
 			return errors.New(ErrComplianceConfirmRequired)
 		}
-		s.cfg.ApproveExternalNode(target)
+		s.cfg.ApproveExternalNode(canonicalTarget)
 	}
-	s.cfg.SetProviderRoute(prov, rm, target)
+	s.cfg.SetProviderRoute(prov, rm, canonicalTarget)
 	s.mu.Unlock()
 
 	if err := s.saveCurrentConfig(); err != nil {
@@ -526,6 +663,111 @@ func (s *AppService) ClearProviderRoutingPolicy(provider string) error {
 	}
 	s.emitMeshSnapshot()
 	return nil
+}
+
+// ApproveExternalNodes records one or more external nodes as confidentiality-approved,
+// canonicalizing peer hostnames/aliases to NodeIDs whenever online metadata is available.
+func (s *AppService) ApproveExternalNodes(nodeIDs []string) error {
+	if len(nodeIDs) == 0 {
+		return fmt.Errorf("at least one node_id is required")
+	}
+	canonical := make([]string, 0, len(nodeIDs))
+	for _, raw := range nodeIDs {
+		id := s.resolveCanonicalPeerID(raw)
+		if id != "" && id != "self" {
+			canonical = append(canonical, id)
+		}
+	}
+	if len(canonical) == 0 {
+		return fmt.Errorf("no valid external node_id supplied")
+	}
+
+	s.mu.Lock()
+	s.cfg.ApproveExternalNodes(canonical...)
+	s.mu.Unlock()
+
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+// SetNodeAlias updates or clears a local display alias for nodeID (or "self").
+func (s *AppService) SetNodeAlias(nodeID, alias string) error {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return fmt.Errorf("node_id is required")
+	}
+	selfID, selfHost := s.selfIdentity()
+	if strings.EqualFold(id, "self") || id == selfID || (selfHost != "" && strings.EqualFold(id, selfHost)) {
+		id = "self"
+	} else {
+		id = s.resolveCanonicalPeerID(id)
+	}
+
+	s.mu.Lock()
+	s.cfg.SetNodeAlias(id, alias)
+	s.mu.Unlock()
+
+	if err := s.saveCurrentConfig(); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
+func (s *AppService) resolveCanonicalPeerID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" || strings.EqualFold(id, "self") {
+		return id
+	}
+	peers := s.currentPeers()
+	for _, p := range peers {
+		if p.NodeID == id {
+			return p.NodeID
+		}
+	}
+	cfg := s.GetConfig()
+	if mapped, ok := cfg.ResolveNodeAlias(id); ok {
+		return mapped
+	}
+	for _, p := range peers {
+		if p.Hostname != "" && strings.EqualFold(p.Hostname, id) && p.NodeID != "" {
+			return p.NodeID
+		}
+	}
+	return id
+}
+
+func (s *AppService) currentPeers() []quota.PeerNode {
+	if s.peersOverride != nil {
+		return s.peersOverride()
+	}
+	if s.node == nil {
+		return nil
+	}
+	return s.node.Peers()
+}
+
+func (s *AppService) migrateLegacyApprovedHostnames(peers []quota.PeerNode) {
+	if len(peers) == 0 {
+		return
+	}
+	changed := false
+	s.mu.Lock()
+	for _, p := range peers {
+		if p.NodeID == "" || p.Hostname == "" || p.NodeID == p.Hostname {
+			continue
+		}
+		if s.cfg.MigrateApprovedExternalNode(p.Hostname, p.NodeID) {
+			changed = true
+		}
+	}
+	s.mu.Unlock()
+	if changed {
+		_ = s.saveCurrentConfig()
+	}
 }
 
 func parseRoutingMode(mode string) (config.RoutingMode, error) {
@@ -1151,6 +1393,7 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 	var once sync.Once
 	return func(statusCode int, servedProvider string, remainingPct float64) {
 		once.Do(func() {
+			var completedRec *quota.OutboundRecord
 			s.mu.Lock()
 			delete(s.outboundInFlight, id)
 			if statusCode > 0 {
@@ -1165,6 +1408,8 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 				}
 				rec := quota.OutboundRecord{
 					ID:            fmt.Sprintf("req-%d", id),
+					SessionID:     meta.SessionID,
+					Source:        meta.Source,
 					TimestampUnix: time.Now().Unix(),
 					NodeID:        cand.NodeID,
 					NodeName:      cand.Hostname,
@@ -1180,6 +1425,7 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 				if remainingPct >= 0 {
 					rec.RemainingPct = remainingPct
 				}
+				completedRec = &rec
 				// Prepend newest record and cap ring buffer at maxRecentOutboundRecords.
 				s.outboundRecords = append([]quota.OutboundRecord{rec}, s.outboundRecords...)
 				if len(s.outboundRecords) > maxRecentOutboundRecords {
@@ -1188,9 +1434,13 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 			}
 			s.mu.Unlock()
 
+			if completedRec != nil {
+				s.eventBus.Publish("outbound_done", *completedRec)
+			}
 			after := s.buildSnapshot()
 			s.emit("mesh:outbound_updated", after.Outbound)
 			s.emit("mesh:peers_updated", after)
+			s.eventBus.Publish("snapshot", after)
 			s.updateTrayUIWithSnapshot(after)
 		})
 	}
@@ -1205,7 +1455,6 @@ func (s *AppService) selfIdentity() (string, string) {
 }
 
 func (s *AppService) buildSnapshot() *MeshSnapshot {
-	cfg := s.GetConfig()
 	now := time.Now()
 
 	meshState := "Offline"
@@ -1213,15 +1462,38 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	selfNodeID := "self"
 	selfHost := "local"
 	selfIP := ""
-	var peers []quota.PeerNode
 
 	if s.node != nil {
 		meshState, authURL, selfNodeID, selfHost, selfIP = s.node.State()
-		peers = s.node.Peers()
 	}
-	if peers == nil {
-		peers = []quota.PeerNode{}
+	rawPeers := s.currentPeers()
+	s.migrateLegacyApprovedHostnames(rawPeers)
+
+	cfg := s.GetConfig()
+	peers := make([]quota.PeerNode, len(rawPeers))
+	copy(peers, rawPeers)
+
+	autoRoutingActive := cfg.RoutingMode == config.RoutingModeFailover || cfg.RoutingMode == config.RoutingModeSmartBurn
+	if !autoRoutingActive {
+		for _, pol := range cfg.ProviderRoutes {
+			if pol.RoutingMode == config.RoutingModeFailover || pol.RoutingMode == config.RoutingModeSmartBurn {
+				autoRoutingActive = true
+				break
+			}
+		}
 	}
+
+	var pendingCompliance []string
+	for i := range peers {
+		peers[i].Alias = cfg.GetNodeAlias(peers[i].NodeID)
+		approved := cfg.IsExternalNodeApproved(peers[i].NodeID) ||
+			(peers[i].Hostname != "" && cfg.IsExternalNodeApproved(peers[i].Hostname))
+		peers[i].IsApproved = approved
+		if autoRoutingActive && peers[i].Online && !peers[i].IsBlocked && !approved && peers[i].NodeID != "" {
+			pendingCompliance = append(pendingCompliance, peers[i].NodeID)
+		}
+	}
+	slices.Sort(pendingCompliance)
 
 	var activeStreams []quota.ActiveStreamInfo
 	if s.inbound != nil {
@@ -1231,12 +1503,18 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		activeStreams = []quota.ActiveStreamInfo{}
 	}
 
+	selfAlias := cfg.GetNodeAlias("self")
+	if selfAlias == "" && selfNodeID != "" {
+		selfAlias = cfg.GetNodeAlias(selfNodeID)
+	}
 	selfStatus := s.collector.BuildSelfNodeStatus(selfNodeID, selfHost, cfg, len(activeStreams), now)
 	selfPeer := quota.PeerNode{
 		NodeID:         selfNodeID,
 		Hostname:       selfHost,
+		Alias:          selfAlias,
 		TailscaleIP:    selfIP,
 		IsSelf:         true,
+		IsApproved:     true,
 		Online:         true,
 		ConnectionMode: "local",
 		LatencyMs:      0,
@@ -1301,24 +1579,26 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	}
 
 	return &MeshSnapshot{
-		GatewayAddr:    gwAddr,
-		GatewayRunning: gwReady,
-		MeshState:      meshState,
-		MeshAuthURL:    authURL,
-		ThemeMode:      string(cfg.ThemeMode),
-		RoutingMode:    string(cfg.RoutingMode),
-		TargetNodeID:   target,
-		ProviderRoutes: cfg.ProviderRoutes,
-		KeepAwake:      cfg.KeepAwake,
-		WindowPinned:   pinned,
-		MiniMode:       mini,
-		Self:           selfPeer,
-		Peers:          peers,
-		ActiveStreams:  activeStreams,
-		Outbound:       outbound,
-		Stats:          stats,
-		LastFailover:   lastFO,
-		UpdatedAtUnix:  now.Unix(),
+		GatewayAddr:              gwAddr,
+		GatewayRunning:           gwReady,
+		MeshState:                meshState,
+		MeshAuthURL:              authURL,
+		ThemeMode:                string(cfg.ThemeMode),
+		RoutingMode:              string(cfg.RoutingMode),
+		TargetNodeID:             target,
+		ProviderRoutes:           cfg.ProviderRoutes,
+		NodeAliases:              cfg.NodeAliases,
+		PendingComplianceNodeIDs: pendingCompliance,
+		KeepAwake:                cfg.KeepAwake,
+		WindowPinned:             pinned,
+		MiniMode:                 mini,
+		Self:                     selfPeer,
+		Peers:                    peers,
+		ActiveStreams:            activeStreams,
+		Outbound:                 outbound,
+		Stats:                    stats,
+		LastFailover:             lastFO,
+		UpdatedAtUnix:            now.Unix(),
 	}
 }
 
@@ -1369,6 +1649,7 @@ func (s *AppService) emit(name string, data any) {
 func (s *AppService) emitMeshSnapshot() {
 	snap := s.buildSnapshot()
 	s.emit("mesh:peers_updated", snap)
+	s.eventBus.Publish("snapshot", snap)
 	if s.hooks != nil && s.hooks.OnSnapshot != nil {
 		s.hooks.OnSnapshot(snap)
 	}

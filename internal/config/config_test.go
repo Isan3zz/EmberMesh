@@ -164,3 +164,53 @@ func TestProviderRoutesRoundTripNormalizeAndClone(t *testing.T) {
 		t.Fatalf("expected all provider routes cleared, got %+v", got.ProviderRoutes)
 	}
 }
+
+func TestNodeAliasesAndApprovalMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	want := Default()
+	want.SetNodeAlias("self", "公司 Mac")
+	want.SetNodeAlias("node-home-1", "Home-PC")
+	want.SetNodeAlias("node-empty", "   ")
+	want.ApproveExternalNodes("em-legacy-host", "node-peer-2")
+
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if got.GetNodeAlias("self") != "公司 Mac" || got.GetNodeAlias("node-home-1") != "Home-PC" {
+		t.Fatalf("unexpected node aliases: %+v", got.NodeAliases)
+	}
+	if _, exists := got.NodeAliases["node-empty"]; exists {
+		t.Fatalf("expected whitespace-only alias stripped, got %+v", got.NodeAliases)
+	}
+	if id, ok := got.ResolveNodeAlias("home-pc"); !ok || id != "node-home-1" {
+		t.Fatalf("case-insensitive ResolveNodeAlias failed: id=%q ok=%v", id, ok)
+	}
+
+	cloned := got.Clone()
+	cloned.SetNodeAlias("node-home-1", "Mutated")
+	if got.GetNodeAlias("node-home-1") != "Home-PC" {
+		t.Fatalf("Clone mutated original NodeAliases: got %q", got.GetNodeAlias("node-home-1"))
+	}
+
+	// Clearing alias removes entry and nil-outs empty map.
+	cloned.SetNodeAlias("self", "")
+	cloned.SetNodeAlias("node-home-1", "")
+	if len(cloned.NodeAliases) != 0 {
+		t.Fatalf("expected cleared NodeAliases, got %+v", cloned.NodeAliases)
+	}
+
+	// Legacy hostname migration replaces hostname with canonical node ID.
+	if !got.MigrateApprovedExternalNode("em-legacy-host", "node-legacy-id") {
+		t.Fatal("expected MigrateApprovedExternalNode to return true")
+	}
+	if got.IsExternalNodeApproved("em-legacy-host") || !got.IsExternalNodeApproved("node-legacy-id") {
+		t.Fatalf("unexpected approved list after migration: %+v", got.ApprovedExternalNodeIDs)
+	}
+}

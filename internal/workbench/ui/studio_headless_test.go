@@ -1,0 +1,585 @@
+package ui
+
+import (
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+
+	"embermesh/internal/agentcfg"
+	emapp "embermesh/internal/app"
+	"embermesh/internal/config"
+	"embermesh/internal/cpa"
+	"embermesh/internal/gateway"
+	"embermesh/internal/quota"
+	"embermesh/internal/workbench/bridge"
+	"embermesh/internal/workbench/store"
+)
+
+type fakeBridge struct {
+	mu          sync.Mutex
+	cfg         config.Config
+	snap        *emapp.MeshSnapshot
+	approvedIDs []string
+	aliases     map[string]string
+	sessions    map[string]gateway.SessionRoutePolicy
+	subs        []bridge.EventCallbacks
+}
+
+func newFakeBridge() *fakeBridge {
+	cfg := config.Default()
+	cfg.ThemeMode = config.ThemeModeDark
+	cfg.ApproveExternalNode("peer-home")
+	now := time.Now().Unix()
+
+	snap := &emapp.MeshSnapshot{
+		GatewayAddr:              "127.0.0.1:17890",
+		GatewayRunning:           true,
+		MeshState:                "Running",
+		ThemeMode:                string(cfg.ThemeMode),
+		RoutingMode:              string(cfg.RoutingMode),
+		TargetNodeID:             "self",
+		NodeAliases:              map[string]string{"peer-home": "Home-PC"},
+		PendingComplianceNodeIDs: []string{"peer-partner"},
+		Self: quota.PeerNode{
+			NodeID:     "self-id",
+			Hostname:   "em-work",
+			IsSelf:     true,
+			IsApproved: true,
+			Online:     true,
+			Status: &quota.NodeStatus{
+				NodeID:   "self-id",
+				Hostname: "em-work",
+				Providers: []quota.ProviderStatus{
+					{
+						Provider:        "claude",
+						AvailableModels: []string{"claude-opus-4-7", "claude-sonnet-4-6"},
+						Windows:         []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 82, ResetAtUnix: now + 7200}},
+					},
+					{
+						Provider:        "codex",
+						AvailableModels: []string{"gpt-5.4", "gpt-5.3-codex"},
+						Windows:         []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 68, ResetAtUnix: now + 5400}},
+					},
+					{
+						Provider:        "gemini",
+						AvailableModels: []string{"gemini-4-neon-high", "gemini-4-carbon"},
+						Windows:         []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 91, ResetAtUnix: now + 9000}},
+					},
+				},
+			},
+		},
+		Peers: []quota.PeerNode{
+			{
+				NodeID:     "peer-home",
+				Hostname:   "em-home",
+				Alias:      "Home-PC",
+				IsApproved: true,
+				Online:     true,
+				LatencyMs:  12,
+				Status: &quota.NodeStatus{
+					NodeID:   "peer-home",
+					Hostname: "em-home",
+					Providers: []quota.ProviderStatus{
+						{
+							Provider:           "claude",
+							AvailableForCaller: true,
+							AvailableModels:    []string{"claude-sonnet-4-6"},
+							Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 74, ResetAtUnix: now + 3600}},
+						},
+					},
+				},
+			},
+			{
+				NodeID:     "peer-partner",
+				Hostname:   "em-alex",
+				IsPartner:  true,
+				IsApproved: false,
+				Online:     true,
+				LatencyMs:  28,
+				Status: &quota.NodeStatus{
+					NodeID:   "peer-partner",
+					Hostname: "em-alex",
+					Providers: []quota.ProviderStatus{
+						{
+							Provider:           "claude",
+							AvailableForCaller: true,
+							AvailableModels:    []string{"claude-opus-4-7"},
+							Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 55, ResetAtUnix: now + 1800}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	return &fakeBridge{
+		cfg:      cfg,
+		snap:     snap,
+		aliases:  map[string]string{"peer-home": "Home-PC"},
+		sessions: map[string]gateway.SessionRoutePolicy{},
+	}
+}
+
+func (f *fakeBridge) GatewayBaseURL() string         { return "http://127.0.0.1:17890" }
+func (f *fakeBridge) HasActiveBorrowedStreams() bool { return false }
+func (f *fakeBridge) Close() error                   { return nil }
+func (f *fakeBridge) GetConfig() config.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cfg.Clone()
+}
+func (f *fakeBridge) GetMeshSnapshot() (*emapp.MeshSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := *f.snap
+	return &cp, nil
+}
+func (f *fakeBridge) RefreshMesh() (*emapp.MeshSnapshot, error)                      { return f.GetMeshSnapshot() }
+func (f *fakeBridge) SetRoutingPolicy(string, string, bool) error                    { return nil }
+func (f *fakeBridge) SetUnifiedRoutingPolicy(string, string, bool) error             { return nil }
+func (f *fakeBridge) SetProviderRoutingPolicy(string, string, string, bool) error    { return nil }
+func (f *fakeBridge) ClearProviderRoutingPolicy(string) error                        { return nil }
+func (f *fakeBridge) PatchHostPolicy(emapp.HostPolicyPatch) error                    { return nil }
+func (f *fakeBridge) KillBorrowedStreams() (int, error)                              { return 0, nil }
+func (f *fakeBridge) SetPeerBlocked(string, bool) error                              { return nil }
+func (f *fakeBridge) GeneratePairingSecret() (string, error)                         { return "em_pair_test", nil }
+func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error             { return nil }
+func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                       { return "", nil }
+func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error)         { return nil, nil }
+func (f *fakeBridge) DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error)       { return nil, nil }
+func (f *fakeBridge) SyncLocalCredentials(string) ([]string, error)                  { return nil, nil }
+func (f *fakeBridge) RemoveLocalCredential(string) error                             { return nil }
+func (f *fakeBridge) StartProviderOAuth(string, bool) (*cpa.OAuthStartResult, error) { return nil, nil }
+func (f *fakeBridge) PollProviderOAuth(string) (*cpa.OAuthStatusResult, error)       { return nil, nil }
+func (f *fakeBridge) SubmitProviderOAuthCallback(string, string, string) error       { return nil }
+func (f *fakeBridge) GetAgentConfigSnippets() ([]agentcfg.AgentSnippet, error)       { return nil, nil }
+func (f *fakeBridge) ApplyAgentConfig(string) (*agentcfg.ApplyResult, error)         { return nil, nil }
+func (f *fakeBridge) DeleteSessionRoute(id string) error {
+	f.mu.Lock()
+	delete(f.sessions, id)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeBridge) ListSessionRoutes() ([]gateway.SessionRoutePolicy, error) { return nil, nil }
+
+func (f *fakeBridge) SetSessionRoute(pol gateway.SessionRoutePolicy) (gateway.SessionRoutePolicy, error) {
+	f.mu.Lock()
+	f.sessions[pol.SessionID] = pol
+	f.mu.Unlock()
+	return pol, nil
+}
+
+func (f *fakeBridge) SetThemeMode(mode string) error {
+	f.mu.Lock()
+	f.cfg.ThemeMode = config.ThemeMode(mode)
+	f.snap.ThemeMode = mode
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridge) ApproveExternalNodes(nodeIDs []string) error {
+	f.mu.Lock()
+	f.approvedIDs = append(f.approvedIDs, nodeIDs...)
+	for i := range f.snap.Peers {
+		for _, id := range nodeIDs {
+			if f.snap.Peers[i].NodeID == id {
+				f.snap.Peers[i].IsApproved = true
+			}
+		}
+	}
+	f.snap.PendingComplianceNodeIDs = nil
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridge) SetNodeAlias(nodeID, alias string) error {
+	f.mu.Lock()
+	f.aliases[nodeID] = alias
+	if f.snap.NodeAliases == nil {
+		f.snap.NodeAliases = map[string]string{}
+	}
+	f.snap.NodeAliases[nodeID] = alias
+	for i := range f.snap.Peers {
+		if f.snap.Peers[i].NodeID == nodeID {
+			f.snap.Peers[i].Alias = alias
+		}
+	}
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridge) Subscribe(cb bridge.EventCallbacks) func() {
+	f.mu.Lock()
+	f.subs = append(f.subs, cb)
+	f.mu.Unlock()
+	return func() {}
+}
+
+func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks StudioHooks) (*StudioController, *vapp.Driver) {
+	t.Helper()
+	ctrl := NewStudioController(br, st, hooks)
+	t.Cleanup(ctrl.Close)
+
+	page := ui.NewPage(ctrl.PageConfig())
+	driver, err := vapp.NewDriver(desktop.Configure(page, ctrl.AttachWindowSync(vapp.Config{
+		Title:  StudioWindowTitle,
+		Width:  1280,
+		Height: 800,
+	})), nil)
+	if err != nil {
+		t.Fatalf("NewDriver failed: %v", err)
+	}
+	t.Cleanup(driver.Close)
+	_ = driver.Pump()
+	return ctrl, driver
+}
+
+func studioHasText(driver *vapp.Driver, sub string) bool {
+	_ = driver.Pump()
+	snap := driver.Snapshot()
+	for _, lbl := range snap.Labels {
+		if strings.Contains(lbl.Value, sub) {
+			return true
+		}
+	}
+	for _, txt := range snap.Texts {
+		if strings.Contains(txt.Value, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func studioClickHit(t *testing.T, driver *vapp.Driver, substr string) {
+	t.Helper()
+	_ = driver.Pump()
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, substr) {
+			b := hit.Bounds
+			if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatalf("click %q failed: %v", hit.Label, err)
+			}
+			_ = driver.Pump()
+			return
+		}
+	}
+	var avail []string
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label != "" {
+			avail = append(avail, hit.Label)
+		}
+	}
+	t.Fatalf("no hit matching %q; available: %v", substr, avail)
+}
+
+func waitStudio(t *testing.T, driver *vapp.Driver, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = driver.Pump()
+		if cond() {
+			_ = driver.Pump()
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := t.TempDir()
+	proj, err := st.UpsertProject(store.Project{
+		Name:          "demo-app",
+		Path:          projDir,
+		IsGitRepo:     true,
+		DefaultBranch: "main",
+		HasCommits:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertThread(store.ThreadMeta{
+		ProjectID:     proj.ID,
+		AgentKind:     "claude",
+		Title:         "Claude重构任务",
+		BaseBranch:    "main",
+		WorkBranch:    "ember/claude-a1b2",
+		WorkspaceMode: store.WorkspaceModeWorktree,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertThread(store.ThreadMeta{
+		ProjectID:     proj.ID,
+		AgentKind:     "codex",
+		Title:         "Codex性能优化",
+		BaseBranch:    "main",
+		WorkspaceMode: store.WorkspaceModeDirect,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
+		ListBranches: func(string) []string {
+			return []string{"main", "feat/workbench", "release/v0.2"}
+		},
+	})
+
+	// Initial state: Claude agent active -> shows Claude thread, not Codex thread.
+	if !studioHasText(driver, "Claude重构任务") {
+		t.Fatal("expected Claude thread visible in sidebar")
+	}
+	if studioHasText(driver, "Codex性能优化") {
+		t.Fatal("did not expect Codex thread visible while Claude agent is active")
+	}
+
+	// Switch Agent rail to Codex -> filters sidebar to Codex threads.
+	studioClickHit(t, driver, "Agent Codex")
+	if !studioHasText(driver, "Codex性能优化") {
+		t.Fatal("expected Codex thread visible after switching Agent rail")
+	}
+	if studioHasText(driver, "Claude重构任务") {
+		t.Fatal("did not expect Claude thread visible while Codex agent is active")
+	}
+
+	// Click "新建对话" opens direct Draft New Chat page and lets us switch base branch.
+	studioClickHit(t, driver, "新建对话")
+	if !studioHasText(driver, "Codex 已就绪") {
+		t.Fatal("expected direct Draft New Chat welcome view")
+	}
+	studioClickHit(t, driver, "选择基线分支")
+	studioClickHit(t, driver, "选用分支 feat/workbench")
+	if ctrl.State().Draft.BaseBranch != "feat/workbench" {
+		t.Fatalf("expected Draft BaseBranch=feat/workbench, got %q", ctrl.State().Draft.BaseBranch)
+	}
+
+	// Add a new local project via "+ 项目" dialog and verify immediate sync to sidebar & draft selector.
+	newProjDir := t.TempDir()
+	studioClickHit(t, driver, "新建项目")
+	ctrl.State().NewProjName = "second-repo"
+	ctrl.State().NewProjPath = newProjDir
+	studioClickHit(t, driver, "确认添加")
+	if !studioHasText(driver, "second-repo") {
+		t.Fatal("expected newly added project second-repo visible in sidebar")
+	}
+
+	// Theme toggle persists to bridge.
+	studioClickHit(t, driver, "切换深浅外观")
+	waitStudio(t, driver, func() bool {
+		return br.GetConfig().ThemeMode != config.ThemeModeDark
+	}, "theme switch persisted to bridge")
+}
+
+func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	// 1. Open Unified Compute Selector popover.
+	studioClickHit(t, driver, "选择算力节点与模型")
+	if !studioHasText(driver, "Home-PC") || !studioHasText(driver, "临期优先") {
+		t.Fatal("expected Home-PC and Smart Burn in compute selector popover")
+	}
+
+	// 2. Inline rename Home-PC -> Lab-Mac.
+	studioClickHit(t, driver, "重命名节点 peer-home")
+	ctrl.State().EditingAliasInput = "Lab-Mac"
+	studioClickHit(t, driver, "保存")
+	waitStudio(t, driver, func() bool {
+		s, _ := br.GetMeshSnapshot()
+		return s.NodeAliases["peer-home"] == "Lab-Mac"
+	}, "node alias updated via bridge")
+
+	// 3. Toggle strict manual vs failover, Smart Burn (stays open), and clicking failover from Smart Burn.
+	studioClickHit(t, driver, "切换自动转移")
+	if ctrl.State().Draft.RouteScope != "manual" {
+		t.Fatalf("expected Draft.RouteScope=manual after toggling failover off, got %q", ctrl.State().Draft.RouteScope)
+	}
+	studioClickHit(t, driver, "临期优先策略")
+	if ctrl.State().Draft.RouteScope != "smart_burn" {
+		t.Fatalf("expected Draft.RouteScope=smart_burn, got %q", ctrl.State().Draft.RouteScope)
+	}
+	if !ctrl.State().ShowComputePopover {
+		t.Fatal("clicking Smart Burn must keep the compute popover open")
+	}
+	// Clicking failover while in Smart Burn switches cleanly to pinned-node failover (never dead/unclickable).
+	studioClickHit(t, driver, "切换自动转移")
+	if ctrl.State().Draft.RouteScope != "failover" {
+		t.Fatalf("expected Draft.RouteScope=failover after clicking failover from smart_burn, got %q", ctrl.State().Draft.RouteScope)
+	}
+
+	// 4. Selecting unapproved partner node (popover is still open) opens Compliance Confirmation modal.
+	studioClickHit(t, driver, "选择模型 peer-partner claude-opus-4-7")
+	if ctrl.State().PendingCompliance == nil || ctrl.State().PendingCompliance.SingleNode.NodeID != "peer-partner" {
+		t.Fatalf("expected compliance modal for peer-partner, got %+v", ctrl.State().PendingCompliance)
+	}
+	studioClickHit(t, driver, "确认并切换")
+	waitStudio(t, driver, func() bool {
+		return ctrl.State().Draft.TargetNodeID == "peer-partner" && ctrl.State().Draft.Model == "claude-opus-4-7"
+	}, "compliance approval and route binding")
+}
+
+func studioHitBounds(t *testing.T, driver *vapp.Driver, substr string) gfx.Rect {
+	t.Helper()
+	_ = driver.Pump()
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, substr) {
+			return hit.Bounds
+		}
+	}
+	t.Fatalf("hit %q not found", substr)
+	return gfx.Rect{}
+}
+
+func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	studioClickHit(t, driver, "选择算力节点与模型")
+	before := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+
+	// 1st click expands right-side Thinking Effort sub-list without shifting or widening the left pane.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	if !ctrl.State().ShowComputePopover || !ctrl.State().ComputeEffortSubOpen {
+		t.Fatal("expected right-side effort sub-list expanded after 1st click")
+	}
+	if !studioHasText(driver, "思考强度") {
+		t.Fatal("expected 思考强度 sub-list visible in popover")
+	}
+	expanded := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+	if expanded.X != before.X || expanded.Width != before.Width {
+		t.Fatalf("left model pane shifted/resized on expand: before=(x=%.1f w=%.1f) after=(x=%.1f w=%.1f)",
+			before.X, before.Width, expanded.X, expanded.Width)
+	}
+	effRect := studioHitBounds(t, driver, "思考强度 max")
+	if effRect.X <= expanded.X+expanded.Width || effRect.Width < 120 {
+		t.Fatalf("right effort sub-pane misaligned or clipped: model=%+v effort=%+v", expanded, effRect)
+	}
+
+	// 2nd click collapses right-side sub-list mid-frame without nil-pointer panic.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	if !ctrl.State().ShowComputePopover || ctrl.State().ComputeEffortSubOpen {
+		t.Fatal("expected right-side effort sub-list collapsed after 2nd click while popover remains open")
+	}
+	collapsed := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
+	if collapsed.X != before.X || collapsed.Width != before.Width {
+		t.Fatalf("left model pane shifted/resized on collapse: before=(x=%.1f w=%.1f) after=(x=%.1f w=%.1f)",
+			before.X, before.Width, collapsed.X, collapsed.Width)
+	}
+
+	// 3rd click re-expands sub-list, collapsing the node card collapses both node and sub-list cleanly.
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	studioClickHit(t, driver, "折叠节点 self")
+	if !ctrl.State().CollapsedComputeNodes["self"] || ctrl.State().ComputeEffortSubOpen {
+		t.Fatalf("expected self node collapsed and effort sub-list closed, got collapsed=%v subOpen=%v",
+			ctrl.State().CollapsedComputeNodes["self"], ctrl.State().ComputeEffortSubOpen)
+	}
+	// Expand self node back, expand effort sub-list, then selecting an effort closes the popover cleanly.
+	studioClickHit(t, driver, "折叠节点 self")
+	if ctrl.State().CollapsedComputeNodes["self"] {
+		t.Fatal("expected self node expanded after 2nd toggle click")
+	}
+	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
+	studioClickHit(t, driver, "思考强度 max")
+	if ctrl.State().ShowComputePopover || ctrl.State().Draft.Effort != "max" {
+		t.Fatalf("expected popover closed with Effort=max, got open=%v effort=%q", ctrl.State().ShowComputePopover, ctrl.State().Draft.Effort)
+	}
+}
+
+func TestStudioHeadlessSendWithoutProjectCreatesGeneralChat(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	if len(ctrl.State().Projects) != 0 || ctrl.State().Draft.ProjectID != "" {
+		t.Fatalf("expected clean state without projects, got projects=%d draftProj=%q", len(ctrl.State().Projects), ctrl.State().Draft.ProjectID)
+	}
+	ctrl.State().ComposerText = "你好"
+	studioClickHit(t, driver, "发送消息")
+
+	if ctrl.State().ActiveThreadID == "" {
+		t.Fatalf("expected general thread created without selecting a project, toast=%q", ctrl.State().ToastText)
+	}
+	th := ctrl.State().activeThread()
+	if th == nil || th.ProjectID != "" || th.WorkspaceMode != store.WorkspaceModeDirect {
+		t.Fatalf("unexpected general chat thread: %+v", th)
+	}
+	if !studioHasText(driver, "自由对话") {
+		t.Fatal("expected 自由对话 visible in workspace/sidebar")
+	}
+}
+
+func TestStudioHeadlessStreamingAndThinkingIndicators(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "你好呀"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+	if tid == "" {
+		t.Fatal("expected thread created")
+	}
+
+	// 1. Connecting/starting phase before EventTurnStart.
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[tid] = true
+	})
+	if !studioHasText(driver, "正在连接并思考…") {
+		t.Fatal("expected connecting indicator before EventTurnStart")
+	}
+
+	// 2. Live thinking phase with auto-expanded thinking content.
+	msg := &ChatMessage{
+		TurnID:           "turn_1",
+		Role:             "assistant",
+		Streaming:        true,
+		Thinking:         "先分析用户的意图",
+		ThinkingKind:     "text",
+		ThinkingExpanded: true,
+	}
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	if !studioHasText(driver, "思考中…") || !studioHasText(driver, "先分析用户的意图") {
+		t.Fatal("expected live thinking indicator and expanded thinking text")
+	}
+
+	// 3. Reply streaming phase collapses thinking to 已思考 and shows 正在生成….
+	ctrl.PostUI(func() {
+		msg.ThinkingExpanded = false
+		msg.ThinkingDurationMs = 1800
+		msg.Text = "你好！我可以帮你写代码。"
+	})
+	if !studioHasText(driver, "已思考 · 1.8s") || !studioHasText(driver, "正在生成…") {
+		t.Fatal("expected collapsed thought duration and streaming reply indicator")
+	}
+}

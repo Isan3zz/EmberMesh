@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
 	"embermesh/internal/config"
@@ -309,5 +310,107 @@ func TestAntigravityMultiGroupQuotaParsingAndNormalization(t *testing.T) {
 	}, nil, now)
 	if len(unpolled) != 1 || unpolled[0].PlanType != "" || unpolled[0].Provider != "gemini" {
 		t.Fatalf("unexpected unpolled antigravity status: %+v", unpolled)
+	}
+}
+
+func TestAggregateProvidersWithModelsPopulatesPools(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	agySnap, err := ParseAntigravityActiveUsage([]byte(`{
+		"response": {
+			"groups": [
+				{
+					"displayName": "Gemini Models",
+					"buckets": [{"bucketId": "gemini-5h", "remaining": {"remainingFraction": 0.9}, "resetTime": "2026-12-26T16:00:00Z"}]
+				},
+				{
+					"displayName": "Claude & GPT",
+					"buckets": [{"bucketId": "claude-5h", "remaining": {"remainingFraction": 0.65}, "resetTime": "2026-12-26T15:00:00Z"}]
+				}
+			]
+		}
+	}`), "g1-ultra-tier", now)
+	if err != nil {
+		t.Fatalf("ParseAntigravityActiveUsage: %v", err)
+	}
+
+	auths := []*coreauth.Auth{
+		{ID: "auth-claude-1", Provider: "claude"},
+		{ID: "auth-codex-1", Provider: "codex"},
+		{ID: "auth-agy-1", Provider: "antigravity"},
+	}
+	lookup := func(clientID string) []string {
+		switch clientID {
+		case "auth-claude-1":
+			return []string{"claude-opus-4-7", "claude-sonnet-4-6"}
+		case "auth-codex-1":
+			return []string{"gpt-5.4", "gpt-5.3-codex"}
+		case "auth-agy-1":
+			return []string{"gemini-4-neon-high", "gemini-4-carbon", "claude-sonnet-4-6", "gpt-5.3-codex"}
+		default:
+			return nil
+		}
+	}
+
+	provs := AggregateProvidersWithModels(auths, map[string]*ActiveUsageSnapshot{
+		"auth-agy-1": agySnap,
+	}, lookup, now)
+	if len(provs) != 3 {
+		t.Fatalf("expected 3 providers, got %d", len(provs))
+	}
+
+	byProv := map[string]ProviderStatus{}
+	for _, p := range provs {
+		byProv[p.Provider] = p
+	}
+	if len(byProv["claude"].AvailableModels) != 2 || byProv["claude"].AvailableModels[0] != "claude-opus-4-7" {
+		t.Fatalf("unexpected claude models: %+v", byProv["claude"].AvailableModels)
+	}
+	// Version-descending: gpt-5.4 ranks before gpt-5.3-codex.
+	if len(byProv["codex"].AvailableModels) != 2 || byProv["codex"].AvailableModels[0] != "gpt-5.4" {
+		t.Fatalf("unexpected codex models: %+v", byProv["codex"].AvailableModels)
+	}
+	agy := byProv["gemini"]
+	if len(agy.AvailableModels) != 4 || len(agy.Pools) != 2 {
+		t.Fatalf("unexpected antigravity models/pools: models=%+v pools=%+v", agy.AvailableModels, agy.Pools)
+	}
+	gemPool, okGem := PoolAsProviderStatus(&agy, "gemini")
+	cgPool, okCG := PoolAsProviderStatus(&agy, "claude_gpt")
+	if !okGem || !okCG {
+		t.Fatalf("expected both gemini and claude_gpt pools")
+	}
+	// Flagship tier descending: neon-high ranks before carbon.
+	if len(gemPool.AvailableModels) != 2 || gemPool.AvailableModels[0] != "gemini-4-neon-high" || gemPool.AvailableModels[1] != "gemini-4-carbon" {
+		t.Fatalf("unexpected gemini sub-pool models: %+v", gemPool.AvailableModels)
+	}
+	if len(cgPool.AvailableModels) != 2 || cgPool.AvailableModels[0] != "gpt-5.3-codex" || cgPool.AvailableModels[1] != "claude-sonnet-4-6" {
+		t.Fatalf("unexpected claude_gpt sub-pool models: %+v", cgPool.AvailableModels)
+	}
+}
+
+func TestFilterRegistryModelsForCodingRemovesDeprecatedAliasesAndMedia(t *testing.T) {
+	infos := []*cliproxy.ModelInfo{
+		{ID: "gemini-2.5-flash", SourceModelID: "gemini-3.5-flash"},
+		{ID: "gemini-2.5-flash-thinking", SourceModelID: "gemini-3.5-flash"},
+		{ID: "gemini-3.1-flash-image", SupportedOutputModalities: []string{"IMAGE"}},
+		{ID: "internal-compat-alias", IsCompat: true},
+		{ID: "gemini-3.5-flash"},
+		{ID: "gemini-3.5-pro"},
+		{ID: "gemini-4-neon-high"},
+		{ID: "gemini-2.5-flash-lite"},
+	}
+	got := filterRegistryModelsForCoding(infos)
+	set := make(map[string]struct{}, len(got))
+	for _, m := range got {
+		set[m] = struct{}{}
+	}
+	ranked := sortCodingModels(set)
+	want := []string{"gemini-4-neon-high", "gemini-3.5-pro", "gemini-3.5-flash", "gemini-2.5-flash-lite"}
+	if len(ranked) != len(want) {
+		t.Fatalf("expected %v, got %v", want, ranked)
+	}
+	for i := range want {
+		if ranked[i] != want[i] {
+			t.Fatalf("rank[%d] = %q, want %q (all=%v)", i, ranked[i], want[i], ranked)
+		}
 	}
 }

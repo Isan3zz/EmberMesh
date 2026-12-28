@@ -313,6 +313,13 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 
 				ui.Row().Width(1).Height(13).MarginX(1.5).Background(pal.BorderSubtle)
 
+				if c.shellHooks.OpenStudio != nil {
+					if ToolbarIconBtn(pal, IconTerminal, 13, "切换至 Studio 工作台", false, false).Clicked() {
+						c.hidePanel(false)
+						c.shellHooks.OpenStudio()
+					}
+				}
+
 				if ToolbarIconBtn(pal, IconKey, 13, "订阅凭证管理", false, false).Clicked() {
 					c.openDrawer(DrawerAccounts)
 				}
@@ -537,15 +544,46 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 	ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
 }
 
+func (c *Controller) approvePendingNodesAsync(nodeIDs []string) {
+	ids := append([]string(nil), nodeIDs...)
+	go func() {
+		err := c.svc.ApproveExternalNodes(ids)
+		snap, _ := c.svc.GetMeshSnapshot()
+		c.postUI(func() {
+			if err != nil {
+				c.state.ErrorToast = err.Error()
+			} else if snap != nil {
+				c.applySnapshotOnUI(snap)
+			}
+			c.wake.Invalidate()
+		})
+	}()
+}
+
 func (c *Controller) renderOnboardingAndAlerts(pal EmberPalette, snap *emapp.MeshSnapshot) {
 	needMeshStrip := snap != nil && snap.MeshState != "Running"
+	hasPendingComp := snap != nil && len(snap.PendingComplianceNodeIDs) > 0
 	hasFailover := c.state.FailoverToast != nil
 	hasErr := c.state.ErrorToast != ""
-	if !needMeshStrip && !hasFailover && !hasErr {
+	if !needMeshStrip && !hasPendingComp && !hasFailover && !hasErr {
 		return
 	}
 
 	ui.Column().FillWidth().PadX(14).PadTop(8).Gap(6).Children(func() {
+		if hasPendingComp {
+			pendingIDs := snap.PendingComplianceNodeIDs
+			ui.Row().FillWidth().PadX(10).PadY(8).Items(ui.Center).Justify(ui.Between).Gap(8).Radius(10).
+				Background(pal.AmberSoftBg).Border(1, pal.AmberBorder).
+				Children(func() {
+					ui.Column().Grow(1).Gap(1).Children(func() {
+						ui.Text(fmt.Sprintf("%d 台远端节点待合规确认", len(pendingIDs))).FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.AmberText)
+						ui.Text("确认前不会参与临期优先或自动转移候选").FontSize(10).Color(pal.TextSecondary)
+					})
+					if SmallActionBtn(pal, "全部确认", true, false, false).Clicked() {
+						c.approvePendingNodesAsync(pendingIDs)
+					}
+				})
+		}
 		if needMeshStrip {
 			title := "组网 · " + snap.MeshState
 			if snap.MeshState == "NeedsLogin" {

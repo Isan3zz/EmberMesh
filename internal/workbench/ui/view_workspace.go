@@ -1,0 +1,800 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/markdown"
+
+	emui "embermesh/internal/ui"
+	"embermesh/internal/workbench/store"
+)
+
+const studioReadingMaxW float32 = 760
+
+func (c *StudioController) renderCenterColumn(pal emui.EmberPalette) {
+	sp := c.studioPalette()
+	ui.Column().Fill().Background(sp.BgCanvas).Children(func() {
+		if c.state.TerminalOpen {
+			ui.Column().Height(c.termSplit.Pos).FillWidth().Children(func() {
+				c.renderChatArea(pal)
+			})
+			ui.Splitter(&c.termSplit).Mins(240, 140)
+			ui.Column().Grow(1).FillWidth().Background(sp.BgTerminal).Children(func() {
+				c.renderTerminalPane(pal)
+			})
+		} else {
+			ui.Column().Grow(1).FillWidth().Children(func() {
+				c.renderChatArea(pal)
+			})
+		}
+	})
+}
+
+func (c *StudioController) renderChatArea(pal emui.EmberPalette) {
+	sp := c.studioPalette()
+	ui.Column().Fill().Background(sp.BgCanvas).Children(func() {
+		c.renderContextBar(sp)
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+
+		if c.state.ToastText != "" {
+			ui.Column().FillWidth().PadX(16).PadTop(8).Children(func() {
+				emui.FeedbackBanner(pal, c.state.ToastOK, c.state.ToastText, func() {
+					c.state.ToastText = ""
+				})
+			})
+		}
+
+		if th := c.state.activeThread(); th == nil {
+			c.renderDraftWelcome(sp)
+		} else {
+			c.renderThreadMessages(pal, sp, th)
+		}
+
+		// Floating centered Composer Dock (no harsh full-width divider, exact prototype look)
+		c.renderComposer(pal)
+	})
+}
+
+func (c *StudioController) renderContextBar(sp StudioPalette) {
+	th := c.state.activeThread()
+
+	ui.Row().FillWidth().Height(40).PadX(16).Items(ui.Center).Justify(ui.Between).Gap(8).
+		Background(sp.BgCanvas).
+		Children(func() {
+			if th == nil {
+				c.renderDraftContextControls(sp)
+			} else {
+				c.renderThreadContextBadges(sp, th)
+			}
+
+			// Right: Open in External IDE (VS Code)
+			workDir := ""
+			if th != nil {
+				workDir = th.WorkDir
+			} else if p, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
+				workDir = p.Path
+			}
+			ideBtn := ui.Row().Height(28).PadX(9).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
+				Hit(ui.ID(), "在外部编辑器中打开").
+				Tooltip("在外部编辑器中打开当前工作区").
+				Hover(ui.Look{}.Background(sp.BgHover))
+			ideBtn.Children(func() {
+				ui.Icon(IconExternalLink).Size(13, 13).Color(sp.Ink3)
+				ui.Text("VS Code").FontSize(11.5).Color(sp.Ink2)
+			})
+			if ideBtn.Clicked() && c.hooks.OpenInIDE != nil && workDir != "" {
+				dir := workDir
+				go func() { _ = c.hooks.OpenInIDE(dir) }()
+			}
+		})
+}
+
+func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
+	selectedProj, hasProj := c.state.projectByID(c.state.Draft.ProjectID)
+
+	ui.Row().Items(ui.Center).Gap(6).Children(func() {
+		c.renderDraftProjectPicker(sp, selectedProj, hasProj)
+		if !hasProj {
+			c.state.Draft.WorkspaceMode = store.WorkspaceModeDirect
+			return
+		}
+		ui.Text("/").FontSize(12).Color(sp.Ink4)
+		c.renderDraftBranchPicker(sp, selectedProj, hasProj)
+
+		// Workspace Mode toggle pill
+		canWorktree := hasProj && selectedProj.IsGitRepo && selectedProj.HasCommits
+		if !canWorktree {
+			c.state.Draft.WorkspaceMode = store.WorkspaceModeDirect
+		}
+		isWT := c.state.Draft.WorkspaceMode == store.WorkspaceModeWorktree
+		wmLabel := "Direct"
+		wmDot := sp.AccSky
+		if isWT {
+			wmLabel = "Worktree"
+			wmDot = sp.AccEmerald
+		}
+		wmBtn := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).Shrink(0).
+			Hit(ui.ID(), "切换工作区模式").
+			Tooltip("切换工作区模式：隔离 Worktree 或 直接工作区").
+			Hover(ui.Look{}.Background(sp.BgHover))
+		wmBtn.Children(func() {
+			emui.StatusDot(6, wmDot)
+			ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
+		})
+		if wmBtn.Clicked() && canWorktree {
+			if isWT {
+				c.state.Draft.WorkspaceMode = store.WorkspaceModeDirect
+			} else {
+				c.state.Draft.WorkspaceMode = store.WorkspaceModeWorktree
+			}
+		}
+	})
+}
+
+func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected store.Project, hasProj bool) {
+	projLabel := "自由对话"
+	if hasProj {
+		projLabel = selected.Name
+	}
+
+	projAnchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(6).Shrink(0).
+		Hit(ui.ID(), "选择项目下拉").
+		Hover(ui.Look{}.Background(sp.BgHover))
+	projAnchor.Children(func() {
+		ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink2)
+		ui.Text(projLabel).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
+	})
+	if projAnchor.Clicked() {
+		c.state.ShowProjectMenu = !c.state.ShowProjectMenu
+		c.state.ShowBranchMenu = false
+	}
+
+	ui.Popover(projAnchor, &c.state.ShowProjectMenu, ui.PopoverSpec{
+		Side:    style.PopoverBottom,
+		Width:   272,
+		Padding: 0,
+	}, func() {
+		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
+			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
+				ui.Text("选择已建立的项目").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d", len(c.state.Projects))).FontSize(11).Mono().Color(sp.Ink3)
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Scroll().FillWidth().MaxHeight(220).Children(func() {
+				ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+					freeSel := strings.TrimSpace(c.state.Draft.ProjectID) == ""
+					freeRow := ui.Row().FillWidth().PadX(10).PadY(7).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+						Hit(ui.ID(), "选用项目 自由对话").
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if freeSel {
+						freeRow.Background(sp.BgActive)
+					}
+					freeRow.Children(func() {
+						ui.Column().Grow(1).Gap(2).Children(func() {
+							ui.Text("自由对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+							ui.Text("不绑定本地项目目录，直接对话").FontSize(10.5).Color(sp.Ink3)
+						})
+						if freeSel {
+							emui.StatusDot(6, sp.AccEmerald)
+						}
+					})
+					if freeRow.Clicked() {
+						c.selectDraftProject("")
+						c.state.ShowProjectMenu = false
+					}
+
+					for _, p := range c.state.Projects {
+						proj := p
+						sel := proj.ID == c.state.Draft.ProjectID
+						row := ui.Row().FillWidth().PadX(10).PadY(7).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+							Hit(ui.ID(), "选用项目 "+proj.Name).
+							Hover(ui.Look{}.Background(sp.BgHover))
+						if sel {
+							row.Background(sp.BgActive)
+						}
+						row.Children(func() {
+							ui.Column().Grow(1).Gap(2).Children(func() {
+								ui.Text(proj.Name).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
+								ui.Text(proj.Path).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+							})
+							if sel {
+								emui.StatusDot(6, sp.AccEmerald)
+							}
+						})
+						if row.Clicked() {
+							c.selectDraftProject(proj.ID)
+							c.state.ShowProjectMenu = false
+						}
+					}
+				})
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Column().FillWidth().Pad(6).Children(func() {
+				addRow := ui.Row().FillWidth().PadX(10).PadY(7).Radius(8).Items(ui.Center).Gap(7).
+					Hit(ui.ID(), "下拉新建项目").
+					Hover(ui.Look{}.Background(sp.BgHover))
+				addRow.Children(func() {
+					ui.Icon(IconPlus).Size(13, 13).Color(sp.AccEmerald)
+					ui.Text("新建或导入项目…").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+				})
+				if addRow.Clicked() {
+					c.state.ShowProjectMenu = false
+					c.state.NewProjError = ""
+					c.state.ShowNewProjectDlg = true
+				}
+			})
+		})
+	})
+}
+
+func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.Project, hasProj bool) {
+	brLabel := "非 Git 目录"
+	editable := hasProj && proj.IsGitRepo && proj.HasCommits
+	if hasProj && proj.IsGitRepo {
+		b := c.state.Draft.BaseBranch
+		if b == "" {
+			b = proj.DefaultBranch
+		}
+		if b == "" {
+			b = "main"
+		}
+		brLabel = b
+	}
+
+	brAnchor := ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(6).Shrink(0).
+		Hit(ui.ID(), "选择基线分支").
+		Hover(ui.Look{}.Background(sp.BgHover))
+	brAnchor.Children(func() {
+		ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink2)
+		ui.Text(brLabel).FontSize(12).Mono().Color(sp.Ink1)
+		if editable {
+			ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
+		}
+	})
+	if brAnchor.Clicked() && editable {
+		c.state.ShowBranchMenu = !c.state.ShowBranchMenu
+		c.state.ShowProjectMenu = false
+		c.state.BranchSearch = ""
+	}
+
+	ui.Popover(brAnchor, &c.state.ShowBranchMenu, ui.PopoverSpec{
+		Side:    style.PopoverBottom,
+		Width:   280,
+		Padding: 0,
+	}, func() {
+		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
+			ui.Column().FillWidth().Pad(8).Children(func() {
+				ui.TextField(&c.state.BranchSearch, "筛选已有分支", "筛选已有分支…").FillWidth().FontSize(11.5)
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Scroll().FillWidth().MaxHeight(210).Children(func() {
+				ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
+					q := strings.ToLower(strings.TrimSpace(c.state.BranchSearch))
+					matched := 0
+					for _, b := range c.state.Draft.AvailableBranches {
+						if q != "" && !strings.Contains(strings.ToLower(b), q) {
+							continue
+						}
+						matched++
+						br := b
+						sel := br == c.state.Draft.BaseBranch
+						row := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+							Hit(ui.ID(), "选用分支 "+br).
+							Hover(ui.Look{}.Background(sp.BgHover))
+						if sel {
+							row.Background(sp.BgActive)
+						}
+						row.Children(func() {
+							ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+								ui.Icon(IconGitBranch).Size(12, 12).Color(sp.Ink3)
+								ui.Text(br).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+							})
+							if sel {
+								emui.StatusDot(6, sp.AccEmerald)
+							}
+						})
+						if row.Clicked() {
+							c.state.Draft.BaseBranch = br
+							c.state.ShowBranchMenu = false
+						}
+					}
+					if matched == 0 {
+						ui.Row().FillWidth().PadY(12).Center().Children(func() {
+							ui.Text("未匹配到已有分支").FontSize(11.5).Color(sp.Ink3)
+						})
+					}
+				})
+			})
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			ui.Column().FillWidth().PadX(12).PadY(7).Background(sp.BgSidebar).Children(func() {
+				ui.Wrap("隔离 Worktree 模式将基于所选分支派生 ember/* 工作分支").FontSize(10.5).Color(sp.Ink3)
+			})
+		})
+	})
+}
+
+func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store.ThreadMeta) {
+	if strings.TrimSpace(th.ProjectID) == "" {
+		ui.Row().Items(ui.Center).Gap(6).Children(func() {
+			ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).Children(func() {
+				emui.StatusDot(5.5, sp.AccSky)
+				ui.Text("自由对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+			})
+		})
+		return
+	}
+	projName := th.ProjectID
+	if p, ok := c.state.projectByID(th.ProjectID); ok {
+		projName = p.Name
+	}
+	brDisplay := th.BaseBranch
+	if th.WorkspaceMode == store.WorkspaceModeWorktree && th.WorkBranch != "" {
+		brDisplay = th.WorkBranch + " ← " + th.BaseBranch
+	}
+	wmLabel := "直接工作区"
+	wmDot := sp.AccSky
+	if th.WorkspaceMode == store.WorkspaceModeWorktree {
+		wmLabel = "隔离 Worktree"
+		wmDot = sp.AccEmerald
+	}
+
+	ui.Row().Items(ui.Center).Gap(6).Children(func() {
+		ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).
+			Hover(ui.Look{}.Background(sp.BgHover)).
+			Children(func() {
+				ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink3)
+				ui.Text(projName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+			})
+		ui.Text("/").FontSize(12).Color(sp.Ink4)
+		if brDisplay != "" {
+			ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).
+				Hover(ui.Look{}.Background(sp.BgHover)).
+				Children(func() {
+					ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink3)
+					ui.Text(brDisplay).FontSize(12).Mono().Color(sp.Ink1)
+				})
+		}
+		ui.Row().Height(26).PadX(8).Radius(7).Items(ui.Center).Gap(5).
+			Children(func() {
+				emui.StatusDot(5.5, wmDot)
+				ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
+			})
+	})
+}
+
+func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
+	ag := c.state.activeAgent()
+	projName := "自由对话"
+	isGit := false
+	if p, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
+		projName = p.Name
+		isGit = p.IsGitRepo
+	}
+	br := c.state.Draft.BaseBranch
+	if br == "" {
+		br = "main"
+	}
+
+	scope, targetNodeID, _ := c.state.currentRoute()
+	nodeLabel := "本机"
+	if scope == "smart_burn" {
+		nodeLabel = "临期优先"
+	} else if c.state.Snapshot != nil {
+		if targetNodeID == "" || targetNodeID == "self" || targetNodeID == c.state.Snapshot.Self.NodeID {
+			nodeLabel = nodeDisplayName(c.state.Snapshot.Self, c.state.Snapshot.NodeAliases)
+		} else {
+			for _, p := range c.state.Snapshot.Peers {
+				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
+					nodeLabel = nodeDisplayName(p, c.state.Snapshot.NodeAliases)
+					break
+				}
+			}
+		}
+	}
+
+	modeText := "直接工作区"
+	if isGit && c.state.Draft.WorkspaceMode == store.WorkspaceModeWorktree {
+		modeText = "隔离 Worktree"
+	}
+	subLine := fmt.Sprintf("%s · %s · %s", projName, nodeLabel, modeText)
+	if isGit {
+		subLine = fmt.Sprintf("%s / %s · %s · %s", projName, br, nodeLabel, modeText)
+	}
+
+	starters := []struct{ label, prompt string }{
+		{"审查当前分支改动", fmt.Sprintf("检查 %s 当前 %s 的代码变更，指出潜在竞态或边界问题。", projName, br)},
+		{"定位并修复单测", fmt.Sprintf("运行 %s 的单元测试，定位失败用例并直接给出最小修复。", projName)},
+		{"梳理核心模块结构", fmt.Sprintf("快速梳理 %s 的目录与核心调用链，整理一份简洁阅读路径。", projName)},
+	}
+
+	accent := sp.Ink1
+	if ag.StudioAccent != nil {
+		accent = ag.StudioAccent(sp)
+	}
+
+	ui.Column().Grow(1).FillWidth().Center().PadX(24).Children(func() {
+		ui.Column().MaxWidth(540).FillWidth().Items(ui.Center).Gap(16).Children(func() {
+			// Airy Cindy-style brand mark halo (no heavy card clutter)
+			ui.Row().Size(50, 50).Center().Radius(16).
+				Background(sp.BgPill).
+				Children(func() {
+					ui.Icon(ag.Icon).Size(24, 24).Color(accent)
+				})
+
+			ui.Column().Items(ui.Center).Gap(6).Children(func() {
+				ui.Text(ag.Name + " 已就绪").FontSize(20).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+				ui.Text(subLine).FontSize(12.5).Color(sp.Ink3)
+			})
+
+			// Whisper-light Starter Prompt Pills
+			ui.Row().Items(ui.Center).Gap(8).PadTop(6).Children(func() {
+				for _, st := range starters {
+					item := st
+					pill := ui.Row().Height(30).PadX(14).Center().Radius(99).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Hit(ui.ID(), "快捷提示 "+item.label).
+						Hover(ui.Look{}.Background(sp.BgActive))
+					pill.Children(func() {
+						ui.Text(item.label).FontSize(12).Color(sp.Ink2)
+					})
+					if pill.Clicked() {
+						c.state.ComposerText = item.prompt
+					}
+				}
+			})
+		})
+	})
+}
+
+func (c *StudioController) renderThreadMessages(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta) {
+	msgs := c.state.MessagesByThread[th.ID]
+
+	ui.Scroll().Grow(1).FillWidth().Children(func() {
+		ui.Column().FillWidth().Items(ui.Center).PadX(24).PadY(18).Children(func() {
+			ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Gap(18).Children(func() {
+				if len(msgs) == 0 {
+					ui.Text("会话已就绪，输入指令开始协作。").FontSize(12.5).Color(sp.Ink3)
+					return
+				}
+				for _, m := range msgs {
+					c.renderChatMessage(pal, sp, th, m)
+				}
+				if c.state.RunningThreads[th.ID] {
+					last := msgs[len(msgs)-1]
+					if last.Role != "assistant" || !last.Streaming {
+						ui.Row().PadX(6).PadY(4).Items(ui.Center).Gap(8).Children(func() {
+							ui.Spinner().Size(13, 13)
+							ui.Text("正在连接并思考…").FontSize(12).Color(sp.Ink3)
+						})
+					}
+				}
+			})
+		})
+	})
+}
+
+func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, m *ChatMessage) {
+	if m.Role == "user" {
+		ui.Row().FillWidth().Justify(ui.End).Children(func() {
+			ui.Column().MaxWidth(580).PadX(16).PadY(10).Radius(16).
+				Background(sp.BgUserBubble).Border(1, sp.LineSubtle).
+				Children(func() {
+					ui.Wrap(m.Text).FontSize(13.5).LineHeight(21).Color(sp.Ink1)
+				})
+		})
+		return
+	}
+
+	// Assistant editorial frameless turn block (matching prototype & Codex/Antigravity)
+	ui.Column().FillWidth().Gap(10).Children(func() {
+		if m.Streaming && m.Text == "" {
+			if m.Thinking != "" {
+				chev := emui.IconChevronRight
+				if m.ThinkingExpanded {
+					chev = emui.IconChevronDown
+				}
+				thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+					Hit(ui.ID(), "展开思考过程 "+m.TurnID).
+					Hover(ui.Look{}.Background(sp.BgHover))
+				thinkHdr.Children(func() {
+					ui.Spinner().Size(12, 12)
+					ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
+					ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+				})
+				if thinkHdr.Clicked() {
+					m.ThinkingExpanded = !m.ThinkingExpanded
+					m.ThinkingUserToggled = true
+				}
+				if m.ThinkingExpanded {
+					ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
+						ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
+						ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
+					})
+				}
+			} else {
+				statusLbl := "思考中…"
+				if len(m.Tools) > 0 {
+					statusLbl = "正在执行工具…"
+				}
+				ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
+					ui.Spinner().Size(13, 13)
+					ui.Text(statusLbl).FontSize(12).Color(sp.Ink3)
+				})
+			}
+		} else if m.Thinking != "" || m.ThinkingKind == "redacted" {
+			chev := emui.IconChevronRight
+			if m.ThinkingExpanded {
+				chev = emui.IconChevronDown
+			}
+			thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+				Hit(ui.ID(), "展开思考过程 "+m.TurnID).
+				Hover(ui.Look{}.Background(sp.BgHover))
+			thinkHdr.Children(func() {
+				ui.Icon(chev).Size(12, 12).Color(sp.Ink3)
+				lbl := "已思考"
+				if m.ThinkingKind == "redacted" {
+					lbl = "已思考（加密推理过程）"
+				} else if m.ThinkingDurationMs >= 500 {
+					lbl = fmt.Sprintf("已思考 · %.1fs", float64(m.ThinkingDurationMs)/1000.0)
+				}
+				ui.Text(lbl).FontSize(12).Color(sp.Ink3)
+			})
+			if thinkHdr.Clicked() && m.ThinkingKind != "redacted" {
+				m.ThinkingExpanded = !m.ThinkingExpanded
+				m.ThinkingUserToggled = true
+			}
+			if m.ThinkingExpanded && m.Thinking != "" {
+				ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
+					ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
+					ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
+				})
+			}
+		}
+
+		for _, fo := range m.Failovers {
+			ui.Row().FillWidth().PadX(12).PadY(8).Radius(10).Items(ui.Center).Gap(8).
+				Background(sp.TintAmber).
+				Children(func() {
+					ui.Icon(IconSwap).Size(13, 13).Color(sp.AccAmber)
+					ui.Text("算力自动转移：" + fo).FontSize(12).Weight(gfx.WeightMedium).Color(sp.AccAmber)
+				})
+		}
+
+		if len(m.Tools) > 0 {
+			ui.Column().FillWidth().Gap(4).Children(func() {
+				for i := range m.Tools {
+					c.renderToolCallRow(sp, &m.Tools[i])
+				}
+			})
+		}
+
+		if m.Text != "" {
+			if m.mdState == nil {
+				m.mdState = &markdown.State{
+					Style: markdown.Style{
+						Size:       13.5,
+						LineHeight: 22,
+						Highlight:  c.hooks.HighlightCode,
+					},
+				}
+			}
+			m.mdState.Source = m.Text
+			h := m.mdState.Height()
+			if h <= 0 {
+				estLines := strings.Count(m.Text, "\n") + 2
+				h = float32(estLines) * 24
+				c.wake.Invalidate()
+			}
+			markdown.View("回复正文 "+m.TurnID, m.mdState).FillWidth().Height(h)
+			if m.Streaming {
+				ui.Row().PadX(4).Items(ui.Center).Gap(6).Children(func() {
+					ui.Spinner().Size(11, 11)
+					ui.Text("正在生成…").FontSize(11).Color(sp.Ink3)
+				})
+			}
+		}
+
+		for i := range m.Permissions {
+			c.renderPermissionCard(pal, sp, th, &m.Permissions[i])
+		}
+
+		if m.RetryNotice != "" {
+			ui.Text("重试中：" + m.RetryNotice).FontSize(11).Color(sp.AccAmber)
+		}
+		if m.ExitBanner != "" {
+			ui.Row().FillWidth().PadX(12).PadY(8).Radius(10).
+				Background(sp.TintRose).Border(1, sp.AccRose).
+				Children(func() {
+					ui.Text(m.ExitBanner).FontSize(11.5).Color(sp.AccRose)
+				})
+		}
+
+		if m.Attribution != nil {
+			c.renderAttributionFooter(sp, m.Attribution)
+		}
+	})
+}
+
+func (c *StudioController) renderToolCallRow(sp StudioPalette, tool *ToolCardItem) {
+	dot := sp.AccAmber
+	if tool.Done {
+		dot = sp.AccEmerald
+		if tool.IsError {
+			dot = sp.AccRose
+		}
+	}
+	title := tool.ToolName
+	if tool.MCPServer != "" {
+		title = tool.MCPServer + "/" + title
+	}
+
+	tHdr := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
+		Background(sp.BgPill).
+		Hit(ui.ID(), "工具调用 "+tool.Key).
+		Hover(ui.Look{}.Background(sp.BgHover))
+	tHdr.Children(func() {
+		ui.Row().Grow(1).Items(ui.Center).Gap(8).Children(func() {
+			emui.StatusDot(6, dot)
+			ui.Text(title).FontSize(12).Weight(gfx.WeightMedium).Mono().Color(sp.Ink2)
+			if tool.InputSummary != "" {
+				ui.Text(tool.InputSummary).FontSize(12).Mono().Color(sp.Ink1).Ellipsis()
+			}
+		})
+		if tool.DurationMs > 0 {
+			ui.Text(fmt.Sprintf("%d ms", tool.DurationMs)).FontSize(11).Mono().Color(sp.Ink3)
+		}
+	})
+	if tHdr.Clicked() {
+		tool.Expanded = !tool.Expanded
+	}
+	if tool.Expanded && tool.OutputPreview != "" {
+		ui.Column().FillWidth().Pad(10).Radius(8).Background(sp.BgCode).Border(1, sp.LineSubtle).Children(func() {
+			ui.Wrap(tool.OutputPreview).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink2)
+		})
+	}
+}
+
+func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {
+	if perm.Cancelled {
+		return
+	}
+	ui.Column().FillWidth().Pad(14).Gap(10).Radius(12).
+		Background(sp.BgElevated).Border(1, sp.LineDefault).
+		Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
+				ui.Row().Items(ui.Center).Gap(7).Children(func() {
+					emui.StatusDot(6, sp.AccAmber)
+					ui.Text("请求执行命令 · " + perm.ToolName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+				})
+				ui.Text("Worktree 范围").FontSize(11).Color(sp.Ink3)
+			})
+			if perm.CommandOrPath != "" {
+				ui.Column().FillWidth().PadX(12).PadY(8).Radius(8).
+					Background(sp.BgCode).Border(1, sp.LineSubtle).
+					Children(func() {
+						ui.Wrap(perm.CommandOrPath).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink1)
+					})
+			}
+			if !perm.Resolved {
+				ui.Row().Items(ui.Center).Gap(8).Children(func() {
+					allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+						Background(sp.BtnPrimaryBg).
+						Hit(ui.ID(), "允许一次 "+perm.RequestID).
+						Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+					allowBtn.Children(func() {
+						ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+					})
+					if allowBtn.Clicked() {
+						perm.Resolved = true
+						perm.Allowed = true
+						if c.hooks.RespondPermission != nil {
+							reqID := perm.RequestID
+							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, true, false) }()
+						}
+					}
+
+					alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Hit(ui.ID(), "本线程自动允许 "+perm.RequestID).
+						Hover(ui.Look{}.Background(sp.BgActive))
+					alwaysBtn.Children(func() {
+						ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
+					})
+					if alwaysBtn.Clicked() {
+						perm.Resolved = true
+						perm.Allowed = true
+						if c.hooks.RespondPermission != nil {
+							reqID := perm.RequestID
+							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, true, true) }()
+						}
+					}
+
+					denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
+						Hit(ui.ID(), "拒绝 "+perm.RequestID).
+						Hover(ui.Look{}.Background(sp.TintRose))
+					denyBtn.Children(func() {
+						ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
+					})
+					if denyBtn.Clicked() {
+						perm.Resolved = true
+						perm.Allowed = false
+						if c.hooks.RespondPermission != nil {
+							reqID := perm.RequestID
+							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, false, false) }()
+						}
+					}
+				})
+			} else {
+				lbl := "已拒绝执行"
+				col := sp.AccRose
+				if perm.Allowed {
+					lbl = "已允许执行"
+					col = sp.AccEmerald
+				}
+				ui.Text(lbl).FontSize(11).Color(col)
+			}
+		})
+}
+
+func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAttributionBadge) {
+	nodesText := "本机"
+	if len(a.NodesUsed) > 0 {
+		nodesText = strings.Join(a.NodesUsed, " → ")
+	}
+	summary := fmt.Sprintf("%s · %s · %d次请求 · %.1fs",
+		nodesText, a.PrimaryModel, a.RequestCount, float64(a.TotalDurationMs)/1000.0)
+	if a.LatestRemainingPct >= 0 {
+		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
+	}
+	ui.Row().Items(ui.Center).Gap(6).PadTop(2).Children(func() {
+		emui.StatusDot(5.5, sp.AccSky)
+		ui.Text(summary).FontSize(11).Mono().Color(sp.Ink3)
+	})
+}
+
+func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
+	if c.hooks.RenderDiffPane != nil {
+		c.hooks.RenderDiffPane(pal, c.state.activeThread())
+		return
+	}
+	sp := c.studioPalette()
+	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
+		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
+			ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
+			ui.Text("0").FontSize(11).Mono().Color(sp.Ink3)
+		})
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+		ui.Column().Grow(1).FillWidth().Center().Pad(16).Gap(6).Children(func() {
+			ui.Text("工作区干净，暂无未提交变更").FontSize(12).Color(sp.Ink3)
+		})
+	})
+}
+
+func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
+	if c.hooks.RenderTerminalPane != nil {
+		c.hooks.RenderTerminalPane(pal, c.state.activeThread())
+		return
+	}
+	sp := c.studioPalette()
+	ui.Column().Fill().Background(sp.BgTerminal).Children(func() {
+		ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
+			ui.Row().Items(ui.Center).Gap(6).Children(func() {
+				ui.Icon(emui.IconTerminal).Size(12, 12).Color(sp.AccEmerald)
+				ui.Text("pwsh").FontSize(11.5).Mono().Color(sp.Ink1)
+			})
+			if studioGhostIconBtn(sp, emui.IconChevronDown, 13, "收起终端", false).Clicked() {
+				c.state.TerminalOpen = false
+				c.persistLayoutPrefs()
+			}
+		})
+		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+		ui.Column().Grow(1).FillWidth().Center().Children(func() {
+			ui.Text("终端未启动").FontSize(11.5).Mono().Color(sp.Ink3)
+		})
+	})
+}

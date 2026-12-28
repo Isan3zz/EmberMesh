@@ -10,18 +10,18 @@ vars:
 
 tasks:
   build:
-    summary: Builds the native GPU desktop application for the target OS
+    summary: Builds the unified single-process EmberMesh binary (Minimalist Tray + Studio Workbench)
     cmds:
       - task: "build:{{.GOOS}}"
 
   build:windows:
-    summary: Builds standalone Windows single-binary .exe (CGO_ENABLED=0) and patches PE icon/version resources
+    summary: Builds Windows single-binary EmberMesh executable (CGO_ENABLED=0) with PE icon resources
     cmds:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
         platforms: [windows]
       - cmd: mkdir -p "{{.BIN_DIR}}"
         platforms: [linux, darwin]
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe" .
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s -H windowsgui" -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe" ./cmd/embermesh
       - go run ./build/windows/patchres "{{.BIN_DIR}}/{{.APP_NAME}}.exe" build/windows/icon.ico
     env:
       GOOS: windows
@@ -29,10 +29,10 @@ tasks:
       CGO_ENABLED: "0"
 
   build:darwin:
-    summary: Builds macOS Metal/Cocoa native binary (CGO_ENABLED=1)
+    summary: Builds macOS Metal/Cocoa unified binary (CGO_ENABLED=1)
     cmds:
       - mkdir -p "{{.BIN_DIR}}"
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" ./cmd/embermesh
     env:
       GOOS: darwin
       GOARCH: '{{.GOARCH}}'
@@ -42,38 +42,48 @@ tasks:
       CGO_LDFLAGS: "-mmacosx-version-min=12.0"
 
   build:linux:
-    summary: Builds Linux X11/Vulkan native binary (CGO_ENABLED=0)
+    summary: Builds Linux X11/Vulkan unified binary (CGO_ENABLED=0)
     cmds:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null"
         platforms: [windows]
       - cmd: mkdir -p "{{.BIN_DIR}}"
         platforms: [linux, darwin]
-      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" .
+      - go build -tags "{{.TS_PRUNE_TAGS}}" -trimpath -ldflags="-w -s" -o "{{.BIN_DIR}}/{{.APP_NAME}}" ./cmd/embermesh
     env:
       GOOS: linux
       GOARCH: '{{.GOARCH}}'
       CGO_ENABLED: "0"
 
   package:darwin:
-    summary: Packages macOS .app bundle with LSUIElement menu-bar accessory policy
+    summary: Packages unified macOS EmberMesh.app bundle (Menu-bar Tray + Studio Workbench)
     deps:
       - task: build:darwin
     cmds:
-      - rm -rf "{{.BIN_DIR}}/{{.APP_NAME}}.app"
-      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS"
-      - mkdir -p "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources"
-      - cp build/darwin/icons.icns "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Resources/"
-      - cp build/darwin/Info.plist "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/Info.plist"
-      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}.app/Contents/MacOS/{{.APP_NAME}}"
+      - rm -rf "{{.BIN_DIR}}/EmberMesh.app"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh.app/Contents/MacOS"
+      - mkdir -p "{{.BIN_DIR}}/EmberMesh.app/Contents/Resources"
+      - cp build/darwin/icons.icns "{{.BIN_DIR}}/EmberMesh.app/Contents/Resources/"
+      - cp build/darwin/Info.plist "{{.BIN_DIR}}/EmberMesh.app/Contents/Info.plist"
+      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/EmberMesh.app/Contents/MacOS/{{.APP_NAME}}"
 
   run:
-    summary: Builds and runs EmberMesh natively
+    summary: Builds and runs unified EmberMesh natively
     deps:
       - task: build
     cmds:
       - cmd: '{{.BIN_DIR}}\{{.APP_NAME}}.exe'
         platforms: [windows]
       - cmd: './{{.BIN_DIR}}/{{.APP_NAME}}'
+        platforms: [linux, darwin]
+
+  run:dashboard:
+    summary: Builds and runs EmberMesh opening directly in Minimalist Dashboard shell
+    deps:
+      - task: build
+    cmds:
+      - cmd: '{{.BIN_DIR}}\{{.APP_NAME}}.exe --dashboard'
+        platforms: [windows]
+      - cmd: './{{.BIN_DIR}}/{{.APP_NAME}} --dashboard'
         platforms: [linux, darwin]
 
   test:
@@ -98,7 +108,7 @@ tasks:
   lint:go:cross-vet:
     summary: Runs cross-OS go vet (CGO_ENABLED=0) covering Windows, Linux, and macOS pure-Go packages
     vars:
-      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./build/windows/patchres"
+      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets ./internal/workbench/bridge ./internal/workbench/store ./internal/workbench/procutil ./internal/workbench/harness ./internal/workbench/worktree ./internal/workbench/pty ./build/windows/patchres"
     cmds:
       - CGO_ENABLED=0 GOOS=windows go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
       - CGO_ENABLED=0 GOOS=linux go vet -tags "{{.TS_PRUNE_TAGS}}" ./...

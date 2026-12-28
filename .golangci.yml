@@ -69,8 +69,8 @@ linters:
           - noctx
           - bodyclose
           - forbidigo
-      # Win32 FFI (advapi32 CredReadW/CredFree, user32 window/tray) legitimately requires unsafe pointers.
-      - path: '^internal/(cpa/local_keyring|ui/platform)_windows\.go$'
+      # Win32 FFI (advapi32 CredReadW/CredFree, user32 window/tray, kernel32 Job Object) legitimately requires unsafe pointers.
+      - path: '^internal/(cpa/local_keyring|ui/platform|workbench/procutil/procutil)_windows\.go$'
         text: 'G103:'
         linters:
           - gosec

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"log"
 	"math"
 	"runtime"
@@ -27,21 +26,38 @@ const (
 	MiniWindowHeight = 72
 )
 
-// Controller bridges AppService and the Viva native GPU window + status item loop.
+// ShellHooks connects the minimalist tray dashboard with the sibling Studio shell
+// running inside the exact same single EmberMesh process.
+type ShellHooks struct {
+	OpenStudio        func()
+	OnShowDash        func()
+	ActiveShell       func() string // "studio" | "dashboard"
+	OnQuit            func()
+	CloseStudioWindow func()
+}
+
+// Controller bridges TrayBackend and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc           *emapp.AppService
+	svc           TrayBackend
 	baseTrayIcon  []byte
 	lightTrayIcon []byte
 	startSilent   bool
 
-	vivaApp  *vapp.Application
-	window   *vapp.Window
-	tray     *vapp.StatusItem
-	wake     vapp.Invalidator
-	delivery vapp.Delivery
+	vivaApp        *vapp.Application
+	window         *vapp.Window
+	tray           *vapp.StatusItem
+	wake           vapp.Invalidator
+	delivery       vapp.Delivery
+	deliveryMu     sync.Mutex
+	activeDelivery *vapp.Delivery
 
 	snapSlot *vapp.Latest
 	traySlot *vapp.Latest
+
+	customPostUI          func(func())
+	onExternalThemeChange func(config.ThemeMode)
+	embeddedClose         func()
+	shellHooks            ShellHooks
 
 	theme   gfx.Theme
 	palette EmberPalette
@@ -63,7 +79,7 @@ type Controller struct {
 }
 
 // NewController creates a Viva UI controller bound to svc.
-func NewController(svc *emapp.AppService, baseTrayIcon []byte, startSilent bool) *Controller {
+func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Controller {
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
 	c := &Controller{
@@ -73,10 +89,70 @@ func NewController(svc *emapp.AppService, baseTrayIcon []byte, startSilent bool)
 		startSilent:   startSilent,
 		state:         newUIState(cfg, snap),
 	}
+	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
 	c.traySlot = c.delivery.NewLatest()
 	c.recomputeTheme()
 	return c
+}
+
+func (c *Controller) bindAppDelivery(d *vapp.Delivery) {
+	if d == nil {
+		return
+	}
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	if c.snapSlot != nil {
+		c.snapSlot.Release()
+	}
+	if c.traySlot != nil {
+		c.traySlot.Release()
+	}
+	c.activeDelivery = d
+	c.snapSlot = d.NewLatest()
+	c.traySlot = d.NewLatest()
+}
+
+// SetShellHooks wires unified single-process dual-shell callbacks onto this controller.
+func (c *Controller) SetShellHooks(h ShellHooks) {
+	c.shellHooks = h
+}
+
+// FocusPlatformWindow brings an existing EmberMesh window with the given title to the foreground.
+func FocusPlatformWindow(windowTitle string) {
+	focusPlatformWindow(windowTitle)
+}
+
+// HidePanel hides the minimalist dashboard window back to the system tray.
+func (c *Controller) HidePanel() {
+	c.postUI(func() {
+		c.hidePanel(false)
+	})
+}
+
+// ShowPanelAsync safely posts ShowPanel onto the Viva UI thread.
+func (c *Controller) ShowPanelAsync(resetPos bool) {
+	c.postUI(func() {
+		c.ShowPanel(resetPos)
+	})
+}
+
+// ApplyErrorToast surfaces a startup or runtime error banner on the dashboard UI thread.
+func (c *Controller) ApplyErrorToast(msg string) {
+	c.postUI(func() {
+		c.state.ErrorToast = msg
+		c.wake.Invalidate()
+	})
+}
+
+// ApplySnapshotAsync delivers an updated MeshSnapshot onto the dashboard UI thread.
+func (c *Controller) ApplySnapshotAsync(snap *emapp.MeshSnapshot) {
+	if snap == nil {
+		return
+	}
+	c.postLatestSnapshot(func() {
+		c.applySnapshotOnUI(snap)
+	})
 }
 
 // BindHooks wires AppService's RuntimeHooks onto this controller.
@@ -146,13 +222,6 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 	hooks.IsLightTraySurface = isLightTraySurface
 }
 
-// WakeFromSecondInstance safely brings the existing panel forward when a duplicate launch occurs.
-func (c *Controller) WakeFromSecondInstance() {
-	c.postUI(func() {
-		c.ShowPanel(false)
-	})
-}
-
 func (c *Controller) recomputeTheme() {
 	mode := c.state.Config.ThemeMode
 	vapp.SetNativeAppearance(NativeAppearanceFor(mode))
@@ -193,112 +262,95 @@ func (c *Controller) AttachWindowSync(cfg vapp.Config) vapp.Config {
 	return cfg
 }
 
-// Run starts the AppService and runs the native Viva desktop event loop until Quit.
-func (c *Controller) Run(ctx context.Context) error {
-	return vapp.RunApplication(func(application *vapp.Application) error {
-		c.vivaApp = application
+// AttachApplication creates the minimalist frameless dashboard window and unified system tray
+// inside the caller's single Viva Application loop.
+func (c *Controller) AttachApplication(application *vapp.Application, showOnStart bool) error {
+	c.vivaApp = application
+	// Multi-window Viva apps must dispatch cross-goroutine updates through Application.Delivery()
+	// (backed by a message-only wake window) rather than per-window Config.Delivery, which stalls
+	// whenever a window is hidden before WM_PAINT drains its pending redraw.
+	c.bindAppDelivery(application.Delivery())
 
-		installEmbeddedFonts()
+	installEmbeddedFonts()
+	c.recomputeTheme()
+
+	winCfg := vapp.Config{
+		Title:                 WindowTitle,
+		Class:                 "embermesh",
+		Width:                 FullWindowWidth,
+		Height:                FullWindowHeight,
+		WindowMode:            vapp.WindowFrameless,
+		D3D11LowMemoryUploads: true,
+		// ClearColor is read once at window creation by Viva v0.7.1 (no dynamic SetClearColor API);
+		// renderRoot and renderMiniHUD always fill 100% of the canvas with pal.BgCanvas on every paint.
+		ClearColor: vapp.Color{
+			Red:   float64(c.palette.BgCanvas.Red),
+			Green: float64(c.palette.BgCanvas.Green),
+			Blue:  float64(c.palette.BgCanvas.Blue),
+			Alpha: 1,
+		},
+		WindowBorderColor: func() vapp.Color {
+			b := c.palette.BorderCard
+			return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
+		},
+		Invalidator: &c.wake,
+		OnPointer:   c.handleWindowPointer,
+		OnDeactivate: func() gfx.EventResult {
+			pinned := true
+			mini := false
+			if c.state.Snapshot != nil {
+				pinned = c.state.Snapshot.WindowPinned
+				mini = c.state.Snapshot.MiniMode
+			}
+			if !pinned && !mini {
+				c.hidePanel(true)
+			}
+			return gfx.EventResult{}
+		},
+		OnCloseRequest: func(_ func()) {
+			// Keep daemon alive in system tray instead of closing the owner window.
+			c.hidePanel(false)
+		},
+		OnClosed: func() {
+			c.stopAccountsOAuthPoll()
+			c.stopPolicyTunerTimer()
+			if c.stopThemeWatch != nil {
+				c.stopThemeWatch()
+				c.stopThemeWatch = nil
+			}
+		},
+	}
+
+	if x, y, ok := computeTrayPopoverPosition(FullWindowWidth, FullWindowHeight, WindowTitle); ok {
+		winCfg.Origin = &gfx.Point{X: float32(x), Y: float32(y)}
+		c.posMu.Lock()
+		c.initialPositioned = true
+		c.posMu.Unlock()
+	}
+
+	win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
+	if err != nil {
+		return err
+	}
+	c.window = win
+
+	applyPlatformAccessoryPolicy(WindowTitle)
+	_ = win.SetAlwaysOnTop(true)
+
+	c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 		c.recomputeTheme()
-
-		winCfg := vapp.Config{
-			Title:                 WindowTitle,
-			Class:                 "embermesh",
-			Width:                 FullWindowWidth,
-			Height:                FullWindowHeight,
-			WindowMode:            vapp.WindowFrameless,
-			D3D11LowMemoryUploads: true,
-			// ClearColor is read once at window creation by Viva v0.7.1 (no dynamic SetClearColor API);
-			// renderRoot and renderMiniHUD always fill 100% of the canvas with pal.BgCanvas on every paint.
-			ClearColor: vapp.Color{
-				Red:   float64(c.palette.BgCanvas.Red),
-				Green: float64(c.palette.BgCanvas.Green),
-				Blue:  float64(c.palette.BgCanvas.Blue),
-				Alpha: 1,
-			},
-			WindowBorderColor: func() vapp.Color {
-				b := c.palette.BorderCard
-				return vapp.Color{Red: float64(b.Red), Green: float64(b.Green), Blue: float64(b.Blue), Alpha: float64(b.Alpha)}
-			},
-			Invalidator: &c.wake,
-			Delivery:    &c.delivery,
-			OnPointer:   c.handleWindowPointer,
-			OnDeactivate: func() gfx.EventResult {
-				pinned := true
-				mini := false
-				if c.state.Snapshot != nil {
-					pinned = c.state.Snapshot.WindowPinned
-					mini = c.state.Snapshot.MiniMode
-				}
-				if !pinned && !mini {
-					c.hidePanel(true)
-				}
-				return gfx.EventResult{}
-			},
-			OnCloseRequest: func(_ func()) {
-				// Keep daemon alive in system tray instead of closing the owner window.
-				c.hidePanel(false)
-			},
-			OnClosed: func() {
-				c.stopAccountsOAuthPoll()
-				c.stopPolicyTunerTimer()
-				if c.stopThemeWatch != nil {
-					c.stopThemeWatch()
-					c.stopThemeWatch = nil
-				}
-			},
-		}
-
-		if x, y, ok := computeTrayPopoverPosition(FullWindowWidth, FullWindowHeight, WindowTitle); ok {
-			winCfg.Origin = &gfx.Point{X: float32(x), Y: float32(y)}
-			c.posMu.Lock()
-			c.initialPositioned = true
-			c.posMu.Unlock()
-		}
-
-		win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
-		if err != nil {
-			return err
-		}
-		c.window = win
-
-		applyPlatformAccessoryPolicy(WindowTitle)
-		_ = win.SetAlwaysOnTop(true)
-
-		c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
-			c.recomputeTheme()
-			go c.svc.RefreshTrayUI()
-			c.wake.Invalidate()
-		})
-
-		c.setupSystemTray(application)
-
-		if c.startSilent {
-			win.Hide()
-		} else {
-			focusPlatformWindow(WindowTitle)
-		}
-
-		// Launch background mesh + embedded CPA runtime without blocking initial window creation.
-		go func() {
-			if err := c.svc.Start(ctx); err != nil {
-				log.Printf("embermesh: service start error: %v", err)
-				c.postUI(func() {
-					c.state.ErrorToast = err.Error()
-					c.wake.Invalidate()
-				})
-				return
-			}
-			snap, _ := c.svc.GetMeshSnapshot()
-			if snap != nil {
-				c.postLatestSnapshot(func() {
-					c.applySnapshotOnUI(snap)
-				})
-			}
-		}()
-
-		return nil
+		go c.svc.RefreshTrayUI()
+		c.wake.Invalidate()
 	})
+
+	c.setupSystemTray(application)
+
+	if !showOnStart || c.startSilent {
+		win.Hide()
+	} else {
+		focusPlatformWindow(WindowTitle)
+	}
+	return nil
 }
 
 func (c *Controller) currentBaseTrayIcon() []byte {
@@ -317,14 +369,21 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 			if click.PanelDismissed {
 				return
 			}
+			if c.shellHooks.ActiveShell != nil && c.shellHooks.ActiveShell() == "studio" && c.shellHooks.OpenStudio != nil {
+				c.hidePanel(false)
+				c.shellHooks.OpenStudio()
+				return
+			}
 			if c.window == nil {
 				return
 			}
-			// 200ms debounce so clicking the tray icon while an unpinned panel just auto-hid on focus loss does not bounce it back open.
 			if time.Since(c.lastAutoHideAt) < 220*time.Millisecond {
 				return
 			}
 			if c.window.Hidden() {
+				if c.shellHooks.OnShowDash != nil {
+					c.shellHooks.OnShowDash()
+				}
 				c.ShowPanel(false)
 			} else {
 				c.hidePanel(false)
@@ -332,13 +391,36 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 		},
 		Menu: func() []vapp.MenuItem {
 			mode := c.state.Config.ThemeMode
-			return []vapp.MenuItem{
-				{
-					ID:       "open",
-					Title:    "打开面板",
-					OnSelect: func() { c.ShowPanel(false) },
+			activeShell := "dashboard"
+			if c.shellHooks.ActiveShell != nil && c.shellHooks.ActiveShell() != "" {
+				activeShell = c.shellHooks.ActiveShell()
+			}
+			items := []vapp.MenuItem{}
+			if c.shellHooks.OpenStudio != nil {
+				items = append(items, vapp.MenuItem{
+					ID:      "open_studio",
+					Title:   "Studio 工作台",
+					Checked: activeShell == "studio",
+					OnSelect: func() {
+						c.hidePanel(false)
+						c.shellHooks.OpenStudio()
+					},
+				})
+			}
+			items = append(items,
+				vapp.MenuItem{
+					ID:      "open_dash",
+					Title:   "极简仪表盘",
+					Checked: activeShell != "studio",
+					OnSelect: func() {
+						if c.shellHooks.OnShowDash != nil {
+							c.shellHooks.OnShowDash()
+						}
+						c.ShowPanel(false)
+					},
 				},
-				{
+				vapp.MenuItem{Separator: true},
+				vapp.MenuItem{
 					ID:    "theme",
 					Title: "外观主题",
 					Submenu: []vapp.MenuItem{
@@ -362,20 +444,25 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 						},
 					},
 				},
-				{
+				vapp.MenuItem{
 					ID:       "reset_pos",
-					Title:    "重置窗口位置",
+					Title:    "重置仪表盘位置",
 					OnSelect: func() { c.ShowPanel(true) },
 				},
-				{Separator: true},
-				{
+				vapp.MenuItem{Separator: true},
+				vapp.MenuItem{
 					ID:    "quit",
 					Title: "退出 EmberMesh",
 					OnSelect: func() {
+						if c.shellHooks.OnQuit != nil {
+							c.shellHooks.OnQuit()
+							return
+						}
 						c.Quit()
 					},
 				},
-			}
+			)
+			return items
 		},
 	})
 	if err != nil {
@@ -537,30 +624,61 @@ func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
 
 // Quit gracefully shuts down the embedded gateway/CPA/tsnet services and exits the Viva loop.
 func (c *Controller) Quit() {
+	c.QuitWithCleanup(nil)
+}
+
+// QuitWithCleanup stops dashboard UI timers, removes the tray icon on the UI thread,
+// then runs beforeShutdown and AppService.Shutdown off the UI thread before quitting Viva.
+func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 	c.stopAccountsOAuthPoll()
 	c.stopPolicyTunerTimer()
 	if c.tray != nil {
 		c.tray.Remove()
 	}
+	c.hidePanel(false)
 	appRef := c.vivaApp
+	winRef := c.window
+	closeStudio := c.shellHooks.CloseStudioWindow
 	go func() {
+		if beforeShutdown != nil {
+			beforeShutdown()
+		}
 		_ = c.svc.Shutdown()
 		if appRef != nil {
 			appRef.Quit()
+		}
+		if winRef != nil {
+			winRef.Close()
+		}
+		if closeStudio != nil {
+			closeStudio()
 		}
 	}()
 }
 
 func (c *Controller) postUI(fn func()) {
-	c.delivery.Post(func() {
+	if c.customPostUI != nil {
+		c.customPostUI(fn)
+		return
+	}
+	c.deliveryMu.Lock()
+	d := c.activeDelivery
+	c.deliveryMu.Unlock()
+	if d == nil {
+		return
+	}
+	d.Post(func() {
 		fn()
 		c.wake.Invalidate()
 	})
 }
 
 func (c *Controller) postLatestSnapshot(fn func()) {
-	if c.snapSlot != nil {
-		c.delivery.PostLatest(c.snapSlot, func() {
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.snapSlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, func() {
 			fn()
 			c.wake.Invalidate()
 		})
@@ -570,8 +688,11 @@ func (c *Controller) postLatestSnapshot(fn func()) {
 }
 
 func (c *Controller) postLatestTray(fn func()) {
-	if c.traySlot != nil {
-		c.delivery.PostLatest(c.traySlot, fn)
+	c.deliveryMu.Lock()
+	d, slot := c.activeDelivery, c.traySlot
+	c.deliveryMu.Unlock()
+	if d != nil && slot != nil {
+		d.PostLatest(slot, fn)
 	}
 }
 
@@ -587,8 +708,12 @@ func (c *Controller) postAfter(d time.Duration, fn func()) func() {
 
 func (c *Controller) setThemeAsync(mode config.ThemeMode) {
 	c.state.Config.ThemeMode = mode
-	c.recomputeTheme()
-	c.wake.Invalidate()
+	if c.onExternalThemeChange != nil {
+		c.onExternalThemeChange(mode)
+	} else {
+		c.recomputeTheme()
+		c.wake.Invalidate()
+	}
 	go func() {
 		if err := c.svc.SetThemeMode(string(mode)); err != nil {
 			c.postUI(func() {
