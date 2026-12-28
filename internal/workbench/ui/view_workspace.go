@@ -157,7 +157,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 	ui.Popover(projAnchor, &c.state.ShowProjectMenu, ui.PopoverSpec{
 		Side:    style.PopoverBottom,
 		Width:   272,
-		Padding: 0,
+		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
@@ -265,7 +265,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 	ui.Popover(brAnchor, &c.state.ShowBranchMenu, ui.PopoverSpec{
 		Side:    style.PopoverBottom,
 		Width:   280,
-		Padding: 0,
+		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Column().FillWidth().Pad(8).Children(func() {

@@ -147,8 +147,8 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 
 	ui.Popover(anchor, &c.state.ShowPermissionPopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
-		Width:   240,
-		Padding: 0,
+		Width:   252,
+		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
