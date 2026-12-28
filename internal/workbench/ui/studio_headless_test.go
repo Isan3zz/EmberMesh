@@ -336,24 +336,28 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 		},
 	})
 
-	// Initial state: Claude agent active -> shows Claude thread, not Codex thread.
-	if !studioHasText(driver, "Claude重构任务") {
-		t.Fatal("expected Claude thread visible in sidebar")
-	}
-	if studioHasText(driver, "Codex性能优化") {
-		t.Fatal("did not expect Codex thread visible while Claude agent is active")
+	// Projects & threads are shared across all Agents: both Claude and Codex threads are visible together.
+	if !studioHasText(driver, "Claude重构任务") || !studioHasText(driver, "Codex性能优化") {
+		t.Fatal("expected both Claude and Codex threads visible together in shared project sidebar")
 	}
 
-	// Switch Agent rail to Codex -> filters sidebar to Codex threads.
+	// Clicking a Codex thread while Claude is active automatically switches ActiveAgentKind to codex.
+	studioClickHit(t, driver, "会话 Codex性能优化")
+	if ctrl.State().ActiveAgentKind != "codex" {
+		t.Fatalf("expected ActiveAgentKind=codex after selecting Codex thread, got %q", ctrl.State().ActiveAgentKind)
+	}
+
+	// Switching Agent rail back to Claude keeps all shared threads visible and preserves project context.
+	studioClickHit(t, driver, "Agent Claude Code")
+	if !studioHasText(driver, "Claude重构任务") || !studioHasText(driver, "Codex性能优化") {
+		t.Fatal("expected all shared threads to remain visible after switching Agent rail")
+	}
+	if ctrl.State().Draft.ProjectID != proj.ID {
+		t.Fatalf("expected project context %q preserved when switching Agent, got %q", proj.ID, ctrl.State().Draft.ProjectID)
+	}
+
+	// Switch Agent rail to Codex and click "新建对话" to verify direct Draft New Chat page + branch switch.
 	studioClickHit(t, driver, "Agent Codex")
-	if !studioHasText(driver, "Codex性能优化") {
-		t.Fatal("expected Codex thread visible after switching Agent rail")
-	}
-	if studioHasText(driver, "Claude重构任务") {
-		t.Fatal("did not expect Claude thread visible while Codex agent is active")
-	}
-
-	// Click "新建对话" opens direct Draft New Chat page and lets us switch base branch.
 	studioClickHit(t, driver, "新建对话")
 	if !studioHasText(driver, "Codex 已就绪") {
 		t.Fatal("expected direct Draft New Chat welcome view")
@@ -581,5 +585,102 @@ func TestStudioHeadlessStreamingAndThinkingIndicators(t *testing.T) {
 	})
 	if !studioHasText(driver, "已思考 · 1.8s") || !studioHasText(driver, "正在生成…") {
 		t.Fatal("expected collapsed thought duration and streaming reply indicator")
+	}
+}
+
+func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	measure := func(kind, wantName string) gfx.Rect {
+		ctrl.PostUI(func() {
+			ctrl.State().ActiveAgentKind = kind
+		})
+		if !studioHasText(driver, wantName) {
+			t.Fatalf("expected active agent name %q visible in top bar", wantName)
+		}
+		return studioHitBounds(t, driver, "打开命令面板")
+	}
+
+	bClaude := measure("claude", "Claude Code")
+	bCodex := measure("codex", "Codex")
+	bAgy := measure("antigravity", "Antigravity")
+
+	if bClaude.X != bCodex.X || bClaude.X != bAgy.X || bClaude.Width != bCodex.Width || bClaude.Width != bAgy.Width {
+		t.Fatalf("top bar Mesh pill shifted across agents: claude=%+v codex=%+v antigravity=%+v", bClaude, bCodex, bAgy)
+	}
+
+	// Also verify right-side lending caption length changes do not shift the center Mesh pill.
+	ctrl.PostUI(func() {
+		ctrl.State().Config.LendingMode = config.LendingModeSharedWithReserve
+		ctrl.State().Config.ReservePrimaryPct = 20
+	})
+	bLending := studioHitBounds(t, driver, "打开命令面板")
+	if bLending.X != bClaude.X || bLending.Width != bClaude.Width {
+		t.Fatalf("top bar Mesh pill shifted when lending caption changed: before=%+v after=%+v", bClaude, bLending)
+	}
+}
+
+func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	th, err := st.UpsertThread(store.ThreadMeta{
+		ID:            "th_peer_1",
+		AgentKind:     "claude",
+		Title:         "重构路由模块",
+		WorkspaceMode: store.WorkspaceModeDirect,
+		RouteScope:    "manual",
+		TargetNodeID:  "peer-home",
+		Model:         "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TouchThread(th.ID, now-5*60); err != nil {
+		t.Fatal(err)
+	}
+
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	if !studioHasText(driver, "重构路由模块") || !studioHasText(driver, "5m") || !studioHasText(driver, "Home-PC") {
+		t.Fatal("expected thread title, relative time (5m), and node label (Home-PC) in sidebar")
+	}
+	// Peer-home Claude quota is 74%, which must NOT appear on sidebar thread rows.
+	if studioHasText(driver, "74%") {
+		t.Fatal("sidebar thread row must not display quota percentage")
+	}
+
+	// Verify running -> unread completion -> read clears unread highlight dot.
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[th.ID] = true
+	})
+	_ = driver.Pump()
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[th.ID] = false
+		ctrl.State().UnreadThreads[th.ID] = true
+	})
+	_ = driver.Pump()
+	if !ctrl.State().agentHasUnreadThread("claude") {
+		t.Fatal("expected claude agent to report unread completed thread")
+	}
+
+	// Opening the thread marks it read and clears the unread dot.
+	rowBounds := studioHitBounds(t, driver, "会话 重构路由模块")
+	if rowBounds.Height < 40 || rowBounds.Width < 120 {
+		t.Fatalf("unexpected stacked thread row bounds: %+v", rowBounds)
+	}
+	studioClickHit(t, driver, "会话 重构路由模块")
+	if ctrl.State().UnreadThreads[th.ID] || ctrl.State().agentHasUnreadThread("claude") {
+		t.Fatal("expected opening thread to clear unread completion highlight dot")
 	}
 }

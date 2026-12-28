@@ -392,6 +392,25 @@ func (s *Store) UpsertThread(th ThreadMeta) (ThreadMeta, error) {
 	return th, nil
 }
 
+// TouchThread updates UpdatedAtUnix for an existing thread without overwriting other metadata fields.
+func (s *Store) TouchThread(id string, unixSec int64) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	if unixSec <= 0 {
+		unixSec = time.Now().Unix()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.index.Threads {
+		if s.index.Threads[i].ID == id {
+			s.index.Threads[i].UpdatedAtUnix = unixSec
+			return s.saveIndexLocked()
+		}
+	}
+	return nil
+}
+
 func (s *Store) DeleteThread(id string) error {
 	s.mu.Lock()
 	s.index.Threads = slices.DeleteFunc(s.index.Threads, func(th ThreadMeta) bool {

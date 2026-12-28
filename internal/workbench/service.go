@@ -362,6 +362,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		c.PostUI(func() {
 			c.RefreshStoreData()
 			c.State().ActiveThreadID = thCopy.ID
+			c.State().LoadedThreads[thCopy.ID] = true
 			c.State().RunningThreads[thCopy.ID] = true
 			c.State().MessagesByThread[thCopy.ID] = append(c.State().MessagesByThread[thCopy.ID], &wbui.ChatMessage{
 				TurnID: userTurnID,
@@ -476,6 +477,7 @@ func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
 	}
 	turnID := store.NewID("turn")
 	s.attr.BeginTurn(th.SessionID, turnID)
+	s.appendStoredPayload(th.ID, "user_message", turnID, 0, time.Now().Unix(), wbui.StoredUserMessage{Text: text})
 
 	return handle.SendPrompt(ctx, harness.PromptInput{
 		TurnID: turnID,
@@ -540,6 +542,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 	lastCheckpoint := time.Now()
 	var partialText, partialThink strings.Builder
 	var activeTurnID string
+	var turnStartedAt time.Time
+	var sawRedactedThink bool
+	var thinkDurationMs int64
 
 	for ev := range handle.Events() {
 		switch ev.Type {
@@ -554,6 +559,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 
 		case harness.EventTurnStart:
 			activeTurnID = ev.TurnID
+			turnStartedAt = time.Now()
+			sawRedactedThink = false
+			thinkDurationMs = 0
 			partialText.Reset()
 			partialThink.Reset()
 			s.appendStoredEvent(th.ID, ev)
@@ -570,6 +578,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			})
 
 		case harness.EventThinkingDelta:
+			if ev.ThinkingKind == "redacted" {
+				sawRedactedThink = true
+			}
 			partialThink.WriteString(ev.Delta)
 			evCopy := ev
 			fullThink := partialThink.String()
@@ -595,6 +606,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			})
 
 		case harness.EventTextDelta:
+			if partialText.Len() == 0 && ev.Delta != "" && thinkDurationMs == 0 && !turnStartedAt.IsZero() && (partialThink.Len() > 0 || sawRedactedThink) {
+				thinkDurationMs = time.Since(turnStartedAt).Milliseconds()
+			}
 			partialText.WriteString(ev.Delta)
 			fullText := partialText.String()
 			fullThink := partialThink.String()
@@ -704,16 +718,53 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			if finalAttr != nil {
 				ev.Attribution = finalAttr
 			}
-			s.appendStoredEvent(th.ID, ev)
-			if s.st != nil {
-				s.st.ClearCheckpoint(th.ID)
-			}
-			evCopy := ev
 			finalText := partialText.String()
 			finalThink := partialThink.String()
+			thinkKind := ""
+			if sawRedactedThink {
+				thinkKind = "redacted"
+			} else if finalThink != "" {
+				thinkKind = "text"
+			}
+			if thinkDurationMs == 0 && !turnStartedAt.IsZero() && (finalThink != "" || thinkKind != "") {
+				thinkDurationMs = time.Since(turnStartedAt).Milliseconds()
+			}
+			exitBanner := ""
+			if strings.HasPrefix(ev.StopReason, "error:") {
+				exitBanner = strings.TrimSpace(strings.TrimPrefix(ev.StopReason, "error:"))
+			}
+			s.appendStoredPayload(th.ID, "assistant_message", ev.TurnID, ev.Seq, ev.Timestamp, wbui.StoredAssistantMessage{
+				Text:               finalText,
+				Thinking:           finalThink,
+				ThinkingKind:       thinkKind,
+				ThinkingDurationMs: thinkDurationMs,
+				ModelApplied:       ev.ModelApplied,
+				StopReason:         ev.StopReason,
+				ExitBanner:         exitBanner,
+				Attribution:        ev.Attribution,
+			})
+			s.appendStoredEvent(th.ID, ev)
+			nowUnix := time.Now().Unix()
+			if s.st != nil {
+				s.st.ClearCheckpoint(th.ID)
+				_ = s.st.TouchThread(th.ID, nowUnix)
+			}
+			evCopy := ev
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
+					if c.State().ActiveThreadID != th.ID {
+						if c.State().UnreadThreads == nil {
+							c.State().UnreadThreads = make(map[string]bool)
+						}
+						c.State().UnreadThreads[th.ID] = true
+					}
+					for i := range c.State().Threads {
+						if c.State().Threads[i].ID == th.ID {
+							c.State().Threads[i].UpdatedAtUnix = nowUnix
+							break
+						}
+					}
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
 					msg.Streaming = false
 					if finalText != "" {
@@ -798,18 +849,25 @@ func (s *StudioService) pushLiveAttribution(sessionID string, attr harness.TurnA
 }
 
 func (s *StudioService) appendStoredEvent(threadID string, ev harness.AgentEvent) {
+	s.appendStoredPayload(threadID, string(ev.Type), ev.TurnID, ev.Seq, ev.Timestamp, ev)
+}
+
+func (s *StudioService) appendStoredPayload(threadID, typ, turnID string, seq uint64, ts int64, payload any) {
 	if s.st == nil {
 		return
 	}
-	raw, err := json.Marshal(ev)
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
 	_ = s.st.AppendEvent(threadID, store.StoredEvent{
-		Seq:       ev.Seq,
-		Type:      string(ev.Type),
-		TurnID:    ev.TurnID,
-		Timestamp: ev.Timestamp,
+		Seq:       seq,
+		Type:      typ,
+		TurnID:    turnID,
+		Timestamp: ts,
 		Payload:   raw,
 	})
 }

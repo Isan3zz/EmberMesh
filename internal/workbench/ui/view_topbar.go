@@ -23,12 +23,12 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 
 	ui.Row().FillWidth().Height(StudioTitlebarH).
 		PadLeft(leading + 12).PadRight(trailing + 10).
-		Items(ui.Center).Justify(ui.Between).Gap(8).
+		Items(ui.Center).Gap(8).
 		Background(sp.BgRail).MovesWindow().
 		Children(func() {
-			// Left: Authentic EmberMesh Squircle + Agent breadcrumb
-			ui.Row().Items(ui.Center).Gap(7).Shrink(0).Children(func() {
-				ui.Row().Size(22, 22).Center().Radius(6).
+			// Left: Authentic EmberMesh Squircle + Agent breadcrumb (1fr)
+			ui.Row().Basis(0).Grow(1).Items(ui.Center).Gap(7).Clip().Children(func() {
+				ui.Row().Size(22, 22).Center().Shrink(0).Radius(6).
 					Background(sp.BrandSquircleBg).Border(1, sp.BrandSquircleBd).
 					Children(func() {
 						ui.Icon(pal.BrandIcon).Size(15, 15)
@@ -45,8 +45,8 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 			// Center: Quiet Mesh Telemetry Pill (click -> Command Palette)
 			c.renderCenterMeshPill(sp)
 
-			// Right: Lending Sovereignty Capsule + Shell Switch + 3 IDE Layout Toggles
-			ui.Row().Items(ui.Center).Gap(4).Shrink(0).Children(func() {
+			// Right: Lending Sovereignty Capsule + Shell Switch + 3 IDE Layout Toggles (1fr)
+			ui.Row().Basis(0).Grow(1).Items(ui.Center).Justify(ui.End).Gap(4).Children(func() {
 				c.renderLendingCapsule(sp)
 				ui.Row().Width(4)
 				if c.hooks.OnSwitchToDashboard != nil {
@@ -94,7 +94,7 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 		kbd = "⌘K"
 	}
 
-	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).
+	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
 		Hit(ui.ID(), "打开命令面板").
 		Tooltip("打开命令面板 (" + kbd + ")").
 		Hover(ui.Look{}.Background(sp.BgHover))

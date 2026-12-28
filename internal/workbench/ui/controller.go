@@ -138,6 +138,8 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			CollapsedProjects:     make(map[string]bool),
 			CollapsedComputeNodes: make(map[string]bool),
 			RunningThreads:        make(map[string]bool),
+			UnreadThreads:         make(map[string]bool),
+			LoadedThreads:         make(map[string]bool),
 			MessagesByThread:      make(map[string][]*ChatMessage),
 			SidebarOpen:           true,
 			DiffOpen:              prefs.DiffOpen,
@@ -158,11 +160,16 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
-	// Ensure ActiveThreadID exists and matches ActiveAgentKind; otherwise open Direct New Chat Draft.
+	// Ensure ActiveThreadID exists and sync ActiveAgentKind to it; otherwise open Direct New Chat Draft.
 	if c.state.ActiveThreadID != "" {
 		th := c.state.activeThread()
-		if th == nil || th.AgentKind != c.state.ActiveAgentKind {
+		if th == nil {
 			c.state.ActiveThreadID = ""
+		} else {
+			if th.AgentKind != "" {
+				c.state.ActiveAgentKind = th.AgentKind
+			}
+			c.ensureThreadMessagesLoaded(th.ID)
 		}
 	}
 
@@ -608,8 +615,11 @@ func (c *StudioController) switchAgent(agentKind string) {
 	if c.state.ActiveAgentKind == agentKind {
 		return
 	}
+	// Preserve current thread's project context when switching Agent so users never need to re-select or re-create a project.
+	if prev := c.state.activeThread(); prev != nil {
+		c.selectDraftProject(prev.ProjectID)
+	}
 	c.state.ActiveAgentKind = agentKind
-	// Switch to most recent thread for this Agent or direct Draft New Chat page.
 	c.state.ActiveThreadID = ""
 	c.closeComputePopover()
 	c.state.ShowPermissionPopover = false
@@ -628,12 +638,14 @@ func (c *StudioController) switchAgent(agentKind string) {
 }
 
 func (c *StudioController) openNewDraftChat(projectID string) {
-	c.state.ActiveThreadID = ""
 	if projectID != "" {
 		c.selectDraftProject(projectID)
+	} else if prev := c.state.activeThread(); prev != nil {
+		c.selectDraftProject(prev.ProjectID)
 	} else if c.state.Draft.ProjectID == "" && len(c.state.Projects) > 0 {
 		c.selectDraftProject(c.state.Projects[0].ID)
 	}
+	c.state.ActiveThreadID = ""
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -641,9 +653,33 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 
 func (c *StudioController) selectThread(threadID string) {
 	c.state.ActiveThreadID = threadID
+	delete(c.state.UnreadThreads, threadID)
+	if th := c.state.activeThread(); th != nil && th.AgentKind != "" {
+		c.state.ActiveAgentKind = th.AgentKind
+	}
+	c.ensureThreadMessagesLoaded(threadID)
+	c.closeComputePopover()
+	c.state.ShowPermissionPopover = false
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())
+	}
+}
+
+func (c *StudioController) ensureThreadMessagesLoaded(threadID string) {
+	if threadID == "" || c.st == nil || c.state.LoadedThreads[threadID] {
+		return
+	}
+	c.state.LoadedThreads[threadID] = true
+	if len(c.state.MessagesByThread[threadID]) > 0 {
+		return
+	}
+	evs, err := c.st.ReadEvents(threadID)
+	if err != nil || len(evs) == 0 {
+		return
+	}
+	if replayed := ReplayStoredEvents(evs); len(replayed) > 0 {
+		c.state.MessagesByThread[threadID] = replayed
 	}
 }
 
@@ -1070,8 +1106,15 @@ func (c *StudioController) sendComposerMessage() {
 	c.state.ComposerText = ""
 
 	if th := c.state.activeThread(); th != nil {
+		c.ensureThreadMessagesLoaded(th.ID)
 		turnID := store.NewID("turn")
+		nowUnix := time.Now().Unix()
+		th.UpdatedAtUnix = nowUnix
+		if c.st != nil {
+			_ = c.st.TouchThread(th.ID, nowUnix)
+		}
 		c.state.RunningThreads[th.ID] = true
+		delete(c.state.UnreadThreads, th.ID)
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 			TurnID: turnID,
 			Role:   "user",
@@ -1197,6 +1240,9 @@ func (c *StudioController) deleteThread(threadID string) {
 		c.state.ActiveThreadID = ""
 	}
 	delete(c.state.MessagesByThread, threadID)
+	delete(c.state.RunningThreads, threadID)
+	delete(c.state.UnreadThreads, threadID)
+	delete(c.state.LoadedThreads, threadID)
 	if c.st != nil {
 		_ = c.st.DeleteThread(threadID)
 		c.state.Threads = c.st.ListThreads("")

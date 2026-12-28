@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -79,6 +80,7 @@ func (c *StudioController) renderAgentRail() {
 func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDescriptor) {
 	isActive := c.state.ActiveAgentKind == desc.Kind
 	isRunning := c.state.agentHasRunningThread(desc.Kind)
+	hasUnread := c.state.agentHasUnreadThread(desc.Kind)
 	bestPct := c.bestPoolQuotaForProvider(desc.ProviderKey)
 
 	tip := desc.Name
@@ -115,6 +117,10 @@ func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDes
 				if isRunning {
 					ui.Row().Fill().Justify(ui.End).Pad(5).Children(func() {
 						emui.StatusDot(6, sp.AccAmber)
+					})
+				} else if hasUnread {
+					ui.Row().Fill().Justify(ui.End).Pad(5).Children(func() {
+						emui.StatusDot(6, sp.AccEmerald)
 					})
 				}
 			})
@@ -187,7 +193,7 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 
 func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 	ui.Column().FillWidth().PadX(8).PadY(8).Gap(10).Children(func() {
-		generalThreads := c.state.threadsForProjectAndAgent("", c.state.ActiveAgentKind)
+		generalThreads := c.state.threadsForProject("")
 		if len(generalThreads) > 0 {
 			const genKey = "__general__"
 			collapsed := c.state.CollapsedProjects[genKey]
@@ -248,7 +254,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 		for _, p := range c.state.Projects {
 			proj := p
 			collapsed := c.state.CollapsedProjects[proj.ID]
-			threads := c.state.threadsForProjectAndAgent(proj.ID, c.state.ActiveAgentKind)
+			threads := c.state.threadsForProject(proj.ID)
 			hasDraftHere := c.state.ActiveThreadID == "" && c.state.Draft.ProjectID == proj.ID
 
 			ui.Column().FillWidth().Gap(3).Children(func() {
@@ -323,86 +329,126 @@ func (c *StudioController) renderSidebarDraftRow(sp StudioPalette, proj store.Pr
 		wmText = "worktree"
 	}
 
-	ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(4).
+	ui.Stack().FillWidth().Radius(8).Clip().
 		Background(sp.BgActive).Border(1, sp.LineStrong).
 		Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
-					emui.StatusDot(6, sp.AccSky)
-					ui.Text("新对话").FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
+			renderThreadAgentEdgeWash(sp, c.state.ActiveAgentKind, true)
+
+			ui.Column().FillWidth().PadLeft(12).PadRight(10).PadY(8).Gap(5).Children(func() {
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+					ui.Text("新对话").Grow(1).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
+					ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintSky).Children(func() {
+						ui.Text("草稿").FontSize(10).Color(sp.AccSky)
+					})
 				})
-				ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintSky).Children(func() {
-					ui.Text("草稿").FontSize(10).Color(sp.AccSky)
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+					ui.Text(brText).Grow(1).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+					ui.Text(wmText).FontSize(10).Mono().Color(sp.Ink3)
 				})
-			})
-			ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Text(brText).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
-				ui.Text(wmText).FontSize(10).Mono().Color(sp.Ink3)
 			})
 		})
 }
 
+func renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) {
+	accent := studioAgentAccentColor(sp, agentKind)
+	barCol := studioWithAlpha(accent, 0.72)
+	washStart := studioWithAlpha(accent, 0.11)
+	washMid := studioWithAlpha(accent, 0.035)
+	if !sp.IsDark {
+		washStart = studioWithAlpha(accent, 0.085)
+		washMid = studioWithAlpha(accent, 0.025)
+	}
+	if active {
+		barCol = accent
+		if sp.IsDark {
+			washStart = studioWithAlpha(accent, 0.18)
+			washMid = studioWithAlpha(accent, 0.06)
+		} else {
+			washStart = studioWithAlpha(accent, 0.13)
+			washMid = studioWithAlpha(accent, 0.045)
+		}
+	}
+	washEnd := studioWithAlpha(accent, 0)
+
+	ui.Stack().Fill().Children(func() {
+		// Smooth rounded short rightward fade wash (clipped natively by GPU Radius(8))
+		ui.Row().Fill().Radius(8).GradientStops(ui.ToRight,
+			gfx.Stop(0, washStart),
+			gfx.Stop(0.11, washMid),
+			gfx.Stop(0.24, washEnd),
+			gfx.Stop(1, washEnd),
+		)
+		// Crisp inset vertical accent marker tucked inside the rounded left edge
+		ui.Row().Fill().PadLeft(2).PadY(6).Children(func() {
+			ui.Row().Width(2.5).FillHeight().Radius(2).Background(barCol)
+		})
+	})
+}
+
 func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta) {
 	isSelected := c.state.ActiveThreadID == th.ID
-	node, pct := c.resolveThreadNodeTelemetry(th)
-	dotCol := studioNodeDotColor(sp, th.RouteScope, node)
+	isRunning := c.state.RunningThreads[th.ID]
+	isUnread := c.state.UnreadThreads[th.ID]
+	nodeName := c.resolveThreadNodeLabel(th)
 
 	titleCol := sp.Ink2
-	pctCol := sp.Ink3
 	titleWeight := gfx.WeightRegular
 	if isSelected {
 		titleCol = sp.Ink1
-		pctCol = sp.Ink2
 		titleWeight = gfx.WeightMedium
 	}
 
-	nodeName := "本机"
-	if c.state.Snapshot != nil && node != nil {
-		nodeName = nodeDisplayName(*node, c.state.Snapshot.NodeAliases)
+	ts := th.UpdatedAtUnix
+	if ts <= 0 {
+		ts = th.CreatedAtUnix
 	}
-	if th.RouteScope == "smart_burn" {
-		nodeName = "临期 · " + nodeName
-	}
+	timeStr := formatThreadRelativeTime(ts, time.Now())
 
-	branchSub := th.WorkBranch
-	if branchSub == "" {
-		branchSub = th.BaseBranch
-	}
-
-	row := ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(4).
+	row := ui.Stack().FillWidth().Radius(8).Clip().
 		Hit(ui.ID(), "会话 "+th.Title).
 		Hover(ui.Look{}.Background(sp.BgHover))
 	if isSelected {
 		row.Background(sp.BgActive)
 	}
 	row.Children(func() {
-		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
-				emui.StatusDot(6, dotCol)
-				ui.Text(th.Title).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
-			})
-			ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
-				if pct >= 0 {
-					ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pctCol)
-				}
-				if isSelected {
-					delBtn := ui.Row().Size(16, 16).Center().Radius(4).
-						Hit(ui.ID(), "删除会话 "+th.Title).
-						Tooltip("删除会话").
-						Hover(ui.Look{}.Background(sp.TintRose))
-					delBtn.Children(func() {
-						ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
-					})
-					if delBtn.Clicked() {
-						c.deleteThread(th.ID)
-					}
-				}
-			})
-		})
+		renderThreadAgentEdgeWash(sp, th.AgentKind, isSelected)
 
-		ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Text(branchSub).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
-			ui.Text(nodeName).FontSize(10.5).Color(sp.Ink3)
+		ui.Column().FillWidth().PadLeft(12).PadRight(10).PadY(8).Gap(5).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Text(th.Title).Grow(1).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
+				ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
+					if timeStr != "" {
+						ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
+					}
+					if isSelected {
+						delBtn := ui.Row().Size(16, 16).Center().Radius(4).
+							Hit(ui.ID(), "删除会话 "+th.Title).
+							Tooltip("删除会话").
+							Hover(ui.Look{}.Background(sp.TintRose))
+						delBtn.Children(func() {
+							ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
+						})
+						if delBtn.Clicked() {
+							c.deleteThread(th.ID)
+						}
+					}
+				})
+			})
+
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+				ui.Text(nodeName).Grow(1).FontSize(10.5).Color(sp.Ink3).Ellipsis()
+				if isRunning || isUnread {
+					ui.Row().Shrink(0).Size(14, 14).Center().Children(func() {
+						if isRunning {
+							ui.Spinner().Size(11, 11)
+						} else {
+							ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintEmerald).Children(func() {
+								emui.StatusDot(6, sp.AccEmerald)
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 	if row.Clicked() {
@@ -417,10 +463,10 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 			portText = c.state.Snapshot.GatewayAddr[idx:]
 		}
 	}
-	agentThreads := 0
+	totalThreads := 0
 	for _, th := range c.state.Threads {
-		if th.AgentKind == c.state.ActiveAgentKind && !th.Archived {
-			agentThreads++
+		if !th.Archived {
+			totalThreads++
 		}
 	}
 
@@ -430,19 +476,26 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 			emui.StatusDot(6, sp.AccEmerald)
 			ui.Text(portText).FontSize(11).Mono().Color(sp.Ink3)
 		})
-		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), agentThreads)).FontSize(11).Color(sp.Ink3)
+		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), totalThreads)).FontSize(11).Color(sp.Ink3)
 	})
 }
 
-func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quota.PeerNode, float64) {
+func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
 	snap := c.state.Snapshot
 	if snap == nil {
-		return nil, -1
+		if th.TargetNodeID != "" && th.TargetNodeID != "self" {
+			return th.TargetNodeID
+		}
+		if th.RouteScope == "smart_burn" {
+			return "临期 · 本机"
+		}
+		return "本机"
 	}
-	provKey := c.state.activeAgent().ProviderKey
+
 	if th.RouteScope == "smart_burn" {
+		provKey := c.state.activeAgent().ProviderKey
 		best := -1.0
-		var bestNode *quota.PeerNode
+		bestName := "本机"
 		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
 		for i := range nodes {
 			n := nodes[i]
@@ -451,29 +504,25 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 			}
 			if pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model); pct > best {
 				best = pct
-				cp := n
-				bestNode = &cp
+				bestName = nodeDisplayName(n, snap.NodeAliases)
 			}
 		}
-		return bestNode, best
+		return "临期 · " + bestName
 	}
 
 	target := th.TargetNodeID
 	if target == "" || target == "self" || target == snap.Self.NodeID {
-		n := snap.Self
-		pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
-		return &n, pct
+		return "本机"
 	}
 	for _, p := range snap.Peers {
 		if p.NodeID == target || p.Hostname == target {
-			cp := p
-			pct, _, _ := nodeQuotaMetaForModel(cp, provKey, th.Model)
-			return &cp, pct
+			return nodeDisplayName(p, snap.NodeAliases)
 		}
 	}
-	n := snap.Self
-	pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
-	return &n, pct
+	if alias := strings.TrimSpace(snap.NodeAliases[target]); alias != "" {
+		return alias
+	}
+	return target
 }
 
 func (c *StudioController) bestPoolQuotaForProvider(providerKey string) float64 {

@@ -202,6 +202,24 @@ func studioNodeDotColor(sp StudioPalette, scope string, node *quota.PeerNode) gf
 	return sp.AccSky
 }
 
+func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
+	switch agentKind {
+	case "claude":
+		return sp.AgentClaude
+	case "codex":
+		return sp.AgentCodex
+	case "antigravity":
+		return sp.AgentAntigravity
+	default:
+		return sp.AgentCustom
+	}
+}
+
+func studioWithAlpha(c gfx.Color, alpha float32) gfx.Color {
+	c.Alpha = alpha
+	return c
+}
+
 func formatResetCountdown(resetUnix int64) string {
 	if resetUnix <= 0 {
 		return ""
@@ -237,6 +255,30 @@ func formatResetCountdown(resetUnix int64) string {
 		return fmt.Sprintf("%dh", h)
 	}
 	return fmt.Sprintf("%dh%02dm", h, m)
+}
+
+func formatThreadRelativeTime(unixSec int64, now time.Time) string {
+	if unixSec <= 0 {
+		return ""
+	}
+	ts := time.Unix(unixSec, 0)
+	diff := now.Sub(ts)
+	if diff < time.Minute {
+		return "刚刚"
+	}
+	if diff < time.Hour {
+		return fmt.Sprintf("%dm", int(diff.Minutes()))
+	}
+	if diff < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(diff.Hours()))
+	}
+	if diff < 7*24*time.Hour {
+		return fmt.Sprintf("%dd", int(diff.Hours()/24))
+	}
+	if ts.Year() == now.Year() {
+		return ts.Format("01-02")
+	}
+	return ts.Format("2006-01-02")
 }
 
 func nodeQuotaMetaForModel(node quota.PeerNode, providerKey, modelID string) (pct5h, pctWeek float64, resetStr string) {

@@ -185,3 +185,24 @@ func TestFormatResetCountdownDaysHoursMinutes(t *testing.T) {
 		t.Fatalf("exact days countdown = %q, want 3d", gotExactDays)
 	}
 }
+
+func TestFormatThreadRelativeTime(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.Local)
+	cases := []struct {
+		ts   int64
+		want string
+	}{
+		{0, ""},
+		{now.Add(-20 * time.Second).Unix(), "刚刚"},
+		{now.Add(-5 * time.Minute).Unix(), "5m"},
+		{now.Add(-3 * time.Hour).Unix(), "3h"},
+		{now.Add(-48 * time.Hour).Unix(), "2d"},
+		{now.Add(-10 * 24 * time.Hour).Unix(), "12-18"},
+		{time.Date(2025, 11, 5, 9, 0, 0, 0, time.Local).Unix(), "2025-11-05"},
+	}
+	for _, tc := range cases {
+		if got := formatThreadRelativeTime(tc.ts, now); got != tc.want {
+			t.Fatalf("formatThreadRelativeTime(%d) = %q, want %q", tc.ts, got, tc.want)
+		}
+	}
+}
