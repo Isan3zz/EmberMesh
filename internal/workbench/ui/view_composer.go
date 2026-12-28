@@ -199,7 +199,6 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	snap := c.state.Snapshot
 	ag := c.state.activeAgent()
 
-	var selectedNode *quota.PeerNode
 	nodeLabel := "本机"
 	pct := -1.0
 	resetStr := ""
@@ -217,24 +216,19 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 				if p5 > pct {
 					pct = p5
 					resetStr = rStr
-					cp := n
-					selectedNode = &cp
 				}
 			}
 		}
 	} else if snap != nil {
 		if targetNodeID == "" || targetNodeID == "self" || targetNodeID == snap.Self.NodeID {
 			n := snap.Self
-			selectedNode = &n
 			nodeLabel = nodeDisplayName(n, snap.NodeAliases)
 			pct, _, resetStr = nodeQuotaMetaForModel(n, ag.ProviderKey, model)
 		} else {
 			for _, p := range snap.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
-					cp := p
-					selectedNode = &cp
-					nodeLabel = nodeDisplayName(cp, snap.NodeAliases)
-					pct, _, resetStr = nodeQuotaMetaForModel(cp, ag.ProviderKey, model)
+					nodeLabel = nodeDisplayName(p, snap.NodeAliases)
+					pct, _, resetStr = nodeQuotaMetaForModel(p, ag.ProviderKey, model)
 					break
 				}
 			}
@@ -247,7 +241,6 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		}
 	}
 
-	dotCol := studioNodeDotColor(sp, scope, selectedNode)
 	displayModel, _ := SplitModelEffortSuffix(model)
 	if displayModel == "" {
 		displayModel = model
@@ -264,7 +257,6 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		Tooltip("一步切换算力节点、模型、思考强度与转移策略（0 进程重启）").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	anchor.Children(func() {
-		emui.StatusDot(6, dotCol)
 		ui.Text(nodeLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
 		ui.Text(FormatModelDisplayName(displayModel)).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
@@ -456,8 +448,6 @@ func (c *StudioController) renderComputeNodeGroup(
 			WinState: string(quota.WindowStateIdleUnstarted),
 		}}
 	}
-	dotCol := studioNodeDotColor(sp, "manual", &node)
-
 	nodeKey := node.NodeID
 	if node.IsSelf {
 		nodeKey = "self"
@@ -496,7 +486,6 @@ func (c *StudioController) renderComputeNodeGroup(
 							Hover(ui.Look{}.Background(sp.BgHover))
 						toggleBtn.Children(func() {
 							ui.Icon(chev).Size(10.5, 10.5).Color(sp.Ink3)
-							emui.StatusDot(6.5, dotCol)
 							ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
 							ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
 							if !node.IsSelf && node.LatencyMs > 0 {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -775,5 +776,205 @@ func TestStudioHeadlessProjectDialogBrowseFolderPicker(t *testing.T) {
 	waitStudio(t, driver, func() bool { return ctrl.State().NewProjPath == pickedDir }, "picked folder populated")
 	if ctrl.State().NewProjName == "" {
 		t.Fatal("expected project name auto-filled from picked directory basename")
+	}
+}
+
+func TestStudioHeadlessSidebarThreadHoverMenuRenamePinFork(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	older, err := st.UpsertThread(store.ThreadMeta{ID: "th_old", AgentKind: "codex", Title: "老会话", Model: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.TouchThread(older.ID, now-3600)
+	newer, err := st.UpsertThread(store.ThreadMeta{ID: "th_new", AgentKind: "codex", Title: "新会话", Model: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.TouchThread(newer.ID, now-60)
+
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	// Before hovering, action buttons must stay hidden.
+	for _, h := range driver.Snapshot().Hits {
+		if strings.Contains(h.Label, "更多操作 老会话") || strings.Contains(h.Label, "删除会话 老会话") {
+			t.Fatalf("expected hover actions hidden initially, found %q", h.Label)
+		}
+	}
+
+	// Hover over 老会话 -> reveals ··· and × buttons.
+	b := studioHitBounds(t, driver, "会话 老会话")
+	if err := driver.Move(b.X+24, b.Y+b.Height/2); err != nil {
+		t.Fatalf("driver.Move failed: %v", err)
+	}
+	_ = driver.Pump()
+	studioClickHit(t, driver, "更多操作 老会话")
+	if !studioHasText(driver, "重命名") || !studioHasText(driver, "置顶会话") || !studioHasText(driver, "Fork 会话") {
+		t.Fatal("expected thread action menu items visible")
+	}
+
+	// Pin via menu -> older thread jumps to top.
+	studioClickHit(t, driver, "置顶会话")
+	if len(ctrl.State().Threads) != 2 || ctrl.State().Threads[0].ID != older.ID || !ctrl.State().Threads[0].Pinned {
+		t.Fatalf("expected older thread pinned to top, got %+v", ctrl.State().Threads)
+	}
+
+	// Rename inline via menu + save check button.
+	ctrl.PostUI(func() {
+		ctrl.startRenameThread(ctrl.State().Threads[0])
+		ctrl.State().RenameThreadInput = "已改名会话"
+	})
+	studioClickHit(t, driver, "保存会话重命名 "+older.ID)
+	if ctrl.State().Threads[0].Title != "已改名会话" {
+		t.Fatalf("expected renamed title, got %q", ctrl.State().Threads[0].Title)
+	}
+
+	// Fork thread -> creates copy and selects it.
+	ctrl.PostUI(func() { ctrl.forkThread(ctrl.State().Threads[0]) })
+	_ = driver.Pump()
+	if len(ctrl.State().Threads) != 3 || ctrl.State().ActiveThreadID == older.ID {
+		t.Fatalf("expected 3 threads and forked thread selected, got len=%d active=%s", len(ctrl.State().Threads), ctrl.State().ActiveThreadID)
+	}
+}
+
+func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "检查 C 盘容量"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+
+	msg := &ChatMessage{
+		TurnID:    "turn_perm",
+		Role:      "assistant",
+		Streaming: true,
+		Tools: []ToolCardItem{{
+			Key:          "c_vol",
+			ToolKind:     "shell",
+			ToolName:     "run_command",
+			InputSummary: "Get-Volume -DriveLetter C",
+		}},
+		Permissions: []PermissionCardItem{{
+			RequestID:     "req_vol_1",
+			ToolName:      "Get-Volume -DriveLetter C",
+			CommandOrPath: "$ Get-Volume -DriveLetter C",
+		}},
+	}
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	if !studioHasText(driver, "请求执行命令") || !studioHasText(driver, "允许一次") {
+		t.Fatal("expected pending permission card visible before approval")
+	}
+
+	// Approving removes the card immediately without duplicating the running tool row.
+	studioClickHit(t, driver, "允许一次 req_vol_1")
+	if studioHasText(driver, "请求执行命令") || studioHasText(driver, "已允许执行") {
+		t.Fatal("expected approved permission card to disappear cleanly")
+	}
+	if studioHasText(driver, "运行中 ·") {
+		t.Fatal("must not duplicate running status line when tool timeline already shows running tool")
+	}
+
+	// Once tool finishes while still streaming, show reply-synthesis progress.
+	ctrl.PostUI(func() {
+		msg.Tools[0].Done = true
+		msg.Tools[0].DurationMs = 6000
+	})
+	if !studioHasText(driver, "正在思考并整理回复…") {
+		t.Fatal("expected post-tool thinking/synthesis progress indicator before reply text arrives")
+	}
+}
+
+func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "排查并修复配置"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+
+	t0 := time.Now()
+	msg := &ChatMessage{TurnID: "turn_interleaved", Role: "assistant", Streaming: true, StartedAt: t0}
+	msg.AppendThinkingDelta("text", "先检查配置文件", t0)
+	msg.UpsertToolStart(ToolCardItem{Key: "t1", ToolKind: "read", ToolName: "read_file", InputSummary: "config.yaml"}, t0.Add(time.Second))
+	msg.CompleteToolResult("t1", false, "ok", 120, t0.Add(2*time.Second))
+	msg.AppendTextDelta("我看到配置里有旧字段，接下来我运行测试确认。", t0.Add(3*time.Second))
+	msg.AppendThinkingDelta("text", "准备执行单元测试", t0.Add(4*time.Second))
+	msg.UpsertToolStart(ToolCardItem{Key: "t2", ToolKind: "shell", ToolName: "run_command", InputSummary: "go test ./..."}, t0.Add(5*time.Second))
+	msg.CompleteToolResult("t2", false, "PASS", 340, t0.Add(6*time.Second))
+	msg.AppendTextDelta("全部修复并验证通过。", t0.Add(7*time.Second))
+	msg.FinalizeSegments(t0.Add(8 * time.Second))
+
+	if len(msg.Segments) != 6 {
+		t.Fatalf("expected 6 interleaved segments, got %d: %+v", len(msg.Segments), msg.Segments)
+	}
+
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	// Finished interleaved work groups auto-collapse while keeping intermediate & final prose visible.
+	bGrp1 := studioHitBounds(t, driver, "展开执行过程 turn_interleaved_0")
+	bGrp2 := studioHitBounds(t, driver, "展开执行过程 turn_interleaved_3")
+	if !(bGrp1.Y < bGrp2.Y) {
+		t.Fatalf("expected folded group 1 above group 2, got grp1=%.1f grp2=%.1f", bGrp1.Y, bGrp2.Y)
+	}
+	if !studioHasText(driver, "我看到配置里有旧字段") || !studioHasText(driver, "全部修复并验证通过") {
+		t.Fatal("expected both intermediate prose and final reply rendered")
+	}
+
+	// Expanding both groups reveals inner thinking & tool rows in strict chronological order.
+	studioClickHit(t, driver, "展开执行过程 turn_interleaved_0")
+	studioClickHit(t, driver, "展开执行过程 turn_interleaved_3")
+	bThink1 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_0")
+	bTool1 := studioHitBounds(t, driver, "工具调用 t1")
+	bThink2 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_3")
+	bTool2 := studioHitBounds(t, driver, "工具调用 t2")
+	if !(bThink1.Y < bTool1.Y && bTool1.Y < bThink2.Y && bThink2.Y < bTool2.Y) {
+		t.Fatalf("expected strictly increasing Y order, got think1=%.1f tool1=%.1f think2=%.1f tool2=%.1f", bThink1.Y, bTool1.Y, bThink2.Y, bTool2.Y)
+	}
+	// Clicking collapse header folds the group back.
+	studioClickHit(t, driver, "收起执行过程 turn_interleaved_0")
+	_ = studioHitBounds(t, driver, "展开执行过程 turn_interleaved_0")
+
+	// Verify persistence round-trip preserves exact 6-segment order.
+	raw, _ := json.Marshal(StoredAssistantMessage{Segments: msg.SnapshotSegments()})
+	replayed := ReplayStoredEvents([]store.StoredEvent{{Type: "assistant_message", TurnID: "turn_interleaved", Payload: raw}})
+	if len(replayed) != 1 || len(replayed[0].Segments) != 6 || replayed[0].Segments[2].Text != "我看到配置里有旧字段，接下来我运行测试确认。" || replayed[0].Segments[5].Text != "全部修复并验证通过。" {
+		t.Fatalf("unexpected replayed interleaved segments: %+v", replayed)
+	}
+
+	// Regression: late coalesced update to an earlier thinking segment must NOT re-expand it,
+	// and CloneForFork must strip active streaming/pending permissions.
+	live := &ChatMessage{TurnID: "turn_live", Role: "assistant", Streaming: true, StartedAt: t0}
+	live.AppendThinkingDelta("text", "第一段思考", t0)
+	live.UpsertToolStart(ToolCardItem{Key: "k1", ToolKind: "shell", ToolName: "run_command", InputSummary: "echo hi"}, t0.Add(time.Second))
+	live.Permissions = []PermissionCardItem{{RequestID: "p1", ToolName: "run_command"}}
+	if live.Segments[0].ThinkingExpanded {
+		t.Fatal("expected earlier thinking segment collapsed once tool starts")
+	}
+	live.SetSegmentContent(0, SegmentThinking, "text", "第一段思考补全", t0.Add(2*time.Second))
+	if live.Segments[0].ThinkingExpanded {
+		t.Fatal("late update to non-last thinking segment must not re-expand it")
+	}
+	cloned := live.CloneForFork()
+	if cloned.Streaming || len(cloned.Permissions) != 0 || !cloned.Segments[1].Tools[0].Done {
+		t.Fatalf("CloneForFork leaked active runtime state: streaming=%v perms=%d toolDone=%v", cloned.Streaming, len(cloned.Permissions), cloned.Segments[1].Tools[0].Done)
 	}
 }

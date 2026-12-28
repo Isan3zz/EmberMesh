@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui/markdown"
 
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
@@ -72,45 +74,45 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 	if pal.IsDark {
 		return StudioPalette{
 			IsDark:           true,
-			BgRail:           gfx.RGB(13, 14, 17), // #0D0E11
-			BgApp:            gfx.RGB(15, 16, 20), // #0F1014
-			BgSidebar:        gfx.RGB(17, 18, 22), // #111216
-			BgCanvas:         gfx.RGB(21, 22, 27), // #15161B
-			BgElevated:       gfx.RGB(27, 29, 36), // #1B1D24
-			BgPopover:        gfx.RGB(28, 30, 38), // #1C1E26
-			BgComposer:       gfx.RGB(27, 28, 34), // #1B1C22
-			BgCode:           gfx.RGB(16, 17, 21), // #101115
-			BgTerminal:       gfx.RGB(15, 16, 20), // #0F1014
-			BgHover:          gfx.RGBA(255, 255, 255, 0.045),
-			BgActive:         gfx.RGBA(255, 255, 255, 0.075),
-			BgPill:           gfx.RGBA(255, 255, 255, 0.04),
-			BgUserBubble:     gfx.RGB(32, 34, 42), // #20222A
-			LineSubtle:       gfx.RGBA(255, 255, 255, 0.055),
-			LineDefault:      gfx.RGBA(255, 255, 255, 0.085),
-			LineStrong:       gfx.RGBA(255, 255, 255, 0.14),
-			Ink1:             gfx.RGB(237, 237, 240), // #EDEDF0
-			Ink2:             gfx.RGB(156, 156, 168), // #9C9CA8
-			Ink3:             gfx.RGB(102, 103, 117), // #666775
-			Ink4:             gfx.RGB(70, 71, 82),    // #464752
-			BtnPrimaryBg:     gfx.RGB(237, 237, 240), // #EDEDF0
-			BtnPrimaryFg:     gfx.RGB(17, 18, 22),    // #111216
-			AccEmerald:       gfx.RGB(52, 211, 153),  // #34D399
-			AccAmber:         gfx.RGB(245, 158, 11),  // #F59E0B
-			AccOrange:        gfx.RGB(249, 115, 22),  // #F97316
-			AccViolet:        gfx.RGB(167, 139, 250), // #A78BFA
-			AccSky:           gfx.RGB(56, 189, 248),  // #38BDF8
-			AccRose:          gfx.RGB(251, 113, 133), // #FB7185
-			TintEmerald:      gfx.RGBA(52, 211, 153, 0.10),
-			TintAmber:        gfx.RGBA(245, 158, 11, 0.11),
-			TintOrange:       gfx.RGBA(249, 115, 22, 0.11),
-			TintRose:         gfx.RGBA(251, 113, 133, 0.11),
-			TintSky:          gfx.RGBA(56, 189, 248, 0.10),
-			BrandSquircleBg:  gfx.RGB(32, 34, 42),
-			BrandSquircleBd:  gfx.RGBA(255, 255, 255, 0.08),
+			BgRail:           gfx.RGB(16, 15, 16), // #100F10
+			BgApp:            gfx.RGB(20, 19, 20), // #141314
+			BgSidebar:        gfx.RGB(23, 22, 24), // #171618
+			BgCanvas:         gfx.RGB(28, 27, 29), // #1C1B1D
+			BgElevated:       gfx.RGB(36, 34, 37), // #242225
+			BgPopover:        gfx.RGB(35, 33, 36), // #232124
+			BgComposer:       gfx.RGB(37, 35, 38), // #252326
+			BgCode:           gfx.RGB(19, 18, 20), // #131214
+			BgTerminal:       gfx.RGB(17, 16, 18), // #111012
+			BgHover:          gfx.RGBA(255, 240, 236, 0.048),
+			BgActive:         gfx.RGBA(255, 240, 236, 0.088),
+			BgPill:           gfx.RGBA(255, 240, 236, 0.045),
+			BgUserBubble:     gfx.RGB(43, 41, 45), // #2B292D
+			LineSubtle:       gfx.RGBA(255, 240, 236, 0.062),
+			LineDefault:      gfx.RGBA(255, 240, 236, 0.105),
+			LineStrong:       gfx.RGBA(255, 240, 236, 0.17),
+			Ink1:             gfx.RGB(245, 241, 240), // #F5F1F0
+			Ink2:             gfx.RGB(169, 161, 160), // #A9A1A0
+			Ink3:             gfx.RGB(120, 112, 112), // #787070
+			Ink4:             gfx.RGB(82, 76, 77),    // #524C4D
+			BtnPrimaryBg:     gfx.RGB(245, 241, 240), // #F5F1F0
+			BtnPrimaryFg:     gfx.RGB(20, 19, 20),    // #141314
+			AccEmerald:       gfx.RGB(74, 222, 128),  // #4ADE80
+			AccAmber:         gfx.RGB(232, 164, 76),  // #E8A44C
+			AccOrange:        gfx.RGB(224, 123, 83),  // #E07B53
+			AccViolet:        gfx.RGB(182, 157, 248), // #B69DF8
+			AccSky:           gfx.RGB(108, 182, 232), // #6CB6E8
+			AccRose:          gfx.RGB(232, 122, 130), // #E87A82
+			TintEmerald:      gfx.RGBA(74, 222, 128, 0.10),
+			TintAmber:        gfx.RGBA(232, 164, 76, 0.12),
+			TintOrange:       gfx.RGBA(224, 123, 83, 0.12),
+			TintRose:         gfx.RGBA(232, 122, 130, 0.12),
+			TintSky:          gfx.RGBA(108, 182, 232, 0.11),
+			BrandSquircleBg:  gfx.RGB(38, 35, 39),
+			BrandSquircleBd:  gfx.RGBA(255, 240, 236, 0.11),
 			AgentClaude:      gfx.RGB(217, 119, 87),  // #D97757
 			AgentCodex:       gfx.RGB(16, 163, 127),  // #10A37F
 			AgentAntigravity: gfx.RGB(59, 130, 246),  // #3B82F6
-			AgentCustom:      gfx.RGB(167, 139, 250), // #A78BFA
+			AgentCustom:      gfx.RGB(182, 157, 248), // #B69DF8
 		}
 	}
 	return StudioPalette{
@@ -123,7 +125,7 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 		BgPopover:        gfx.RGB(255, 255, 255), // #FFFFFF
 		BgComposer:       gfx.RGB(255, 255, 255), // #FFFFFF
 		BgCode:           gfx.RGB(250, 249, 246), // #FAF9F6
-		BgTerminal:       gfx.RGB(21, 22, 27),    // #15161B
+		BgTerminal:       gfx.RGB(17, 16, 18),    // #111012
 		BgHover:          gfx.RGBA(28, 25, 23, 0.045),
 		BgActive:         gfx.RGBA(28, 25, 23, 0.075),
 		BgPill:           gfx.RGBA(28, 25, 23, 0.04),
@@ -189,19 +191,6 @@ func (c *StudioController) studioPalette() StudioPalette {
 	return c.studio
 }
 
-func studioNodeDotColor(sp StudioPalette, scope string, node *quota.PeerNode) gfx.Color {
-	if scope == "smart_burn" {
-		return sp.AccOrange
-	}
-	if node == nil || node.IsSelf {
-		return sp.AccEmerald
-	}
-	if node.IsPartner {
-		return sp.AccViolet
-	}
-	return sp.AccSky
-}
-
 func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 	switch agentKind {
 	case "claude":
@@ -218,6 +207,48 @@ func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 func studioWithAlpha(c gfx.Color, alpha float32) gfx.Color {
 	c.Alpha = alpha
 	return c
+}
+
+func studioMarkdownLook(sp StudioPalette) markdown.Look {
+	look := markdown.Look{
+		Text:           sp.Ink1,
+		Muted:          sp.Ink2,
+		Link:           sp.AccSky,
+		CodeFill:       sp.BgCode,
+		InlineCodeFill: studioWithAlpha(sp.AccSky, 0.14),
+		Line:           sp.LineStrong,
+		Selection:      studioWithAlpha(sp.AccSky, 0.28),
+		Radius:         8,
+	}
+	if sp.IsDark {
+		look.Text = gfx.RGB(217, 211, 210)                 // #D9D3D2 Volcanic Carbon prose
+		look.InlineCodeFill = gfx.RGBA(235, 138, 92, 0.14) // subtle warm copper pill
+		look.Selection = gfx.RGBA(235, 138, 92, 0.28)
+		look.Code[components.CodeComment] = gfx.RGB(120, 112, 112)
+		look.Code[components.CodeString] = gfx.RGB(158, 206, 106)
+		look.Code[components.CodeNumber] = gfx.RGB(235, 160, 104)
+		look.Code[components.CodeKeyword] = gfx.RGB(210, 168, 255)
+		look.Code[components.CodeFunction] = gfx.RGB(125, 196, 228)
+		look.Code[components.CodeVariable] = gfx.RGB(232, 199, 123)
+		look.Code[components.CodeFlag] = gfx.RGB(137, 220, 235)
+		look.Code[components.CodeKey] = gfx.RGB(240, 176, 144)
+		look.Code[components.CodeAdded] = sp.AccEmerald
+		look.Code[components.CodeRemoved] = sp.AccRose
+		return look
+	}
+	look.Text = gfx.RGB(36, 41, 52) // #242934
+	look.InlineCodeFill = studioWithAlpha(sp.AccSky, 0.12)
+	look.Code[components.CodeComment] = gfx.RGB(110, 119, 129)
+	look.Code[components.CodeString] = gfx.RGB(17, 99, 41)
+	look.Code[components.CodeNumber] = gfx.RGB(149, 56, 0)
+	look.Code[components.CodeKeyword] = gfx.RGB(130, 80, 223)
+	look.Code[components.CodeFunction] = gfx.RGB(5, 80, 174)
+	look.Code[components.CodeVariable] = gfx.RGB(154, 103, 0)
+	look.Code[components.CodeFlag] = gfx.RGB(14, 116, 144)
+	look.Code[components.CodeKey] = gfx.RGB(10, 48, 105)
+	look.Code[components.CodeAdded] = sp.AccEmerald
+	look.Code[components.CodeRemoved] = sp.AccRose
+	return look
 }
 
 func formatResetCountdown(resetUnix int64) string {

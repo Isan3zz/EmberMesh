@@ -105,3 +105,82 @@ func TestStoreIndexProjectsThreadsEventsAndRuntimeSweep(t *testing.T) {
 		t.Fatalf("expected 1 committed event after checkpoint cleared, got %+v err=%v", evs2, err)
 	}
 }
+
+func TestStorePinRenameAndForkThread(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	older, err := st.UpsertThread(ThreadMeta{
+		AgentKind:       "codex",
+		Title:           "老会话",
+		Model:           "gpt-6-luna",
+		NativeSessionID: "native-old-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MutateThread(older.ID, func(th *ThreadMeta) {
+		th.UpdatedAtUnix = 1000
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := st.UpsertThread(ThreadMeta{
+		AgentKind: "codex",
+		Title:     "新会话",
+		Model:     "gpt-6-luna",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MutateThread(newer.ID, func(th *ThreadMeta) {
+		th.UpdatedAtUnix = 2000
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin + rename older without bumping UpdatedAtUnix; older must sort ahead of newer.
+	if err := st.MutateThread(older.ID, func(th *ThreadMeta) {
+		th.Pinned = true
+		th.Title = "已置顶重命名"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listed := st.ListThreads("")
+	if len(listed) != 2 || listed[0].ID != older.ID || !listed[0].Pinned || listed[0].Title != "已置顶重命名" || listed[0].UpdatedAtUnix != 1000 {
+		t.Fatalf("unexpected pinned/renamed ordering: %+v", listed)
+	}
+
+	if err := st.AppendEvent(older.ID, StoredEvent{Seq: 1, Type: "user_message", TurnID: "t1", Payload: json.RawMessage(`{"text":"hi"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	forked, err := st.ForkThread(older.ID, "", older.WorkDir, "ember/fork-1", WorkspaceModeWorktree)
+	if err != nil {
+		t.Fatalf("ForkThread failed: %v", err)
+	}
+	if forked.ID == older.ID || forked.SessionID == older.SessionID || forked.SessionToken == older.SessionToken {
+		t.Fatalf("forked thread must have fresh identifiers: src=%+v forked=%+v", older, forked)
+	}
+	if forked.Pinned || forked.NativeSessionID != "" || forked.Title != "已置顶重命名 (Fork)" {
+		t.Fatalf("unexpected forked metadata: %+v", forked)
+	}
+	forkEvs, err := st.ReadEvents(forked.ID)
+	if err != nil || len(forkEvs) != 1 || forkEvs[0].Type != "user_message" {
+		t.Fatalf("expected forked JSONL history copied, got %+v err=%v", forkEvs, err)
+	}
+
+	// Empty title fallback must produce "新对话 (Fork)" without leading whitespace.
+	untitled, err := st.UpsertThread(ThreadMeta{AgentKind: "codex", Title: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untitledFork, err := st.ForkThread(untitled.ID, "", "", "", WorkspaceModeDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untitledFork.Title != "新对话 (Fork)" {
+		t.Fatalf("expected fallback fork title %q, got %q", "新对话 (Fork)", untitledFork.Title)
+	}
+}

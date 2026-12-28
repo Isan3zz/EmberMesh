@@ -55,6 +55,7 @@ type ThreadMeta struct {
 	TargetNodeID    string        `json:"target_node_id,omitempty"`
 	CreatedAtUnix   int64         `json:"created_at_unix"`
 	UpdatedAtUnix   int64         `json:"updated_at_unix"`
+	Pinned          bool          `json:"pinned,omitempty"`
 	Archived        bool          `json:"archived,omitempty"`
 }
 
@@ -326,6 +327,12 @@ func (s *Store) ListThreads(agentKind string) []ThreadMeta {
 		out = append(out, th)
 	}
 	slices.SortFunc(out, func(a, b ThreadMeta) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
 		if a.UpdatedAtUnix != b.UpdatedAtUnix {
 			if a.UpdatedAtUnix > b.UpdatedAtUnix {
 				return -1
@@ -409,6 +416,79 @@ func (s *Store) TouchThread(id string, unixSec int64) error {
 		}
 	}
 	return nil
+}
+
+// MutateThread updates metadata fields on an existing thread in place without changing UpdatedAtUnix.
+func (s *Store) MutateThread(id string, fn func(*ThreadMeta)) error {
+	if strings.TrimSpace(id) == "" || fn == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.index.Threads {
+		if s.index.Threads[i].ID == id {
+			fn(&s.index.Threads[i])
+			return s.saveIndexLocked()
+		}
+	}
+	return nil
+}
+
+// ForkThread duplicates an existing thread's metadata and persisted JSONL event history
+// into a fresh independent thread ID/session.
+func (s *Store) ForkThread(srcID, newTitle, workDir, workBranch string, mode WorkspaceMode) (ThreadMeta, error) {
+	src, ok := s.GetThread(srcID)
+	if !ok {
+		return ThreadMeta{}, fmt.Errorf("thread not found: %s", srcID)
+	}
+	title := strings.TrimSpace(newTitle)
+	if title == "" {
+		baseTitle := strings.TrimSpace(src.Title)
+		if baseTitle == "" {
+			baseTitle = "新对话"
+		}
+		title = baseTitle + " (Fork)"
+	}
+	cloned := src
+	cloned.ID = NewID("thr")
+	cloned.SessionID = NewID("sess")
+	cloned.SessionToken = NewSessionToken()
+	cloned.NativeSessionID = ""
+	cloned.Title = title
+	cloned.Pinned = false
+	cloned.Archived = false
+	cloned.CreatedAtUnix = 0
+	cloned.UpdatedAtUnix = 0
+	if workDir != "" {
+		cloned.WorkDir = workDir
+	}
+	if workBranch != "" {
+		cloned.WorkBranch = workBranch
+	}
+	if mode != "" {
+		cloned.WorkspaceMode = mode
+	}
+	saved, err := s.UpsertThread(cloned)
+	if err != nil {
+		return ThreadMeta{}, err
+	}
+	s.mu.Lock()
+	raw, readErr := os.ReadFile(s.threadLogPath(srcID))
+	var writeErr error
+	if readErr == nil && len(raw) > 0 {
+		dstPath := s.threadLogPath(saved.ID)
+		if mkErr := os.MkdirAll(filepath.Dir(dstPath), 0o700); mkErr != nil {
+			writeErr = mkErr
+		} else {
+			writeErr = os.WriteFile(dstPath, raw, 0o600)
+		}
+	}
+	s.mu.Unlock()
+	if writeErr != nil {
+		_ = s.DeleteThread(saved.ID)
+		return ThreadMeta{}, fmt.Errorf("copy forked thread history: %w", writeErr)
+	}
+	return saved, nil
 }
 
 func (s *Store) DeleteThread(id string) error {

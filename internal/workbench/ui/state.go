@@ -133,10 +133,35 @@ type QuotaAttributionBadge struct {
 	FailoverCount      int
 }
 
+// TurnSegmentKind classifies an ordered segment within an interleaved assistant turn.
+type TurnSegmentKind string
+
+const (
+	SegmentThinking TurnSegmentKind = "thinking"
+	SegmentText     TurnSegmentKind = "text"
+	SegmentTools    TurnSegmentKind = "tools"
+)
+
+// TurnSegment represents one chronological block (thinking, tool burst, or text prose) inside a turn.
+type TurnSegment struct {
+	Kind                TurnSegmentKind `json:"kind"`
+	Text                string          `json:"text,omitempty"`
+	ThinkingKind        string          `json:"thinking_kind,omitempty"`
+	ThinkingDurationMs  int64           `json:"thinking_duration_ms,omitempty"`
+	ThinkingExpanded    bool            `json:"-"`
+	ThinkingUserToggled bool            `json:"-"`
+	StartedAt           time.Time       `json:"-"`
+	Tools               []ToolCardItem  `json:"tools,omitempty"`
+	ToolsExpanded       bool            `json:"-"`
+
+	mdState *markdown.State
+}
+
 // ChatMessage represents one rendered turn block in the conversation stream.
 type ChatMessage struct {
 	TurnID              string
 	Role                string // "user" | "assistant" | "system"
+	Segments            []TurnSegment
 	Thinking            string
 	ThinkingKind        string // "text" | "redacted" | "empty"
 	ThinkingExpanded    bool
@@ -148,6 +173,7 @@ type ChatMessage struct {
 	Effort              string
 	Tools               []ToolCardItem
 	ToolsExpanded       bool
+	GroupExpanded       map[int]bool
 	Permissions         []PermissionCardItem
 	Failovers           []string
 	RetryNotice         string
@@ -186,6 +212,7 @@ type StudioHooks struct {
 	RespondPermission     func(threadID, requestID string, allow, remember bool) error
 	InterruptThread       func(threadID string) error
 	DeleteThreadWorkspace func(thread store.ThreadMeta) error
+	ForkThread            func(thread store.ThreadMeta) (*store.ThreadMeta, error)
 	OpenInIDE             func(workDir string) error
 	PickDirectory         func(title, initialDir string) (string, error)
 	HighlightCode         func(language, line string, dst []markdown.CodeRun) []markdown.CodeRun
@@ -240,6 +267,11 @@ type StudioState struct {
 	// Inline node alias editor inside Compute Popover
 	EditingAliasNodeID string
 	EditingAliasInput  string
+
+	ThreadMenuID      string
+	ThreadMenuOpen    bool
+	RenamingThreadID  string
+	RenameThreadInput string
 
 	// New / Import project modal form state
 	NewProjModeCreate bool // false = import existing, true = create new folder

@@ -117,54 +117,58 @@ func formatToolDuration(ms int64) string {
 }
 
 func (c *StudioController) renderToolTimeline(sp StudioPalette, msg *ChatMessage) {
-	if len(msg.Tools) == 0 {
+	c.renderToolSlice(sp, msg.Tools, &msg.ToolsExpanded, msg.TurnID)
+}
+
+func (c *StudioController) renderToolSlice(sp StudioPalette, tools []ToolCardItem, expanded *bool, toggleKey string) {
+	if len(tools) == 0 {
 		return
 	}
 	hasActiveOrErr := false
-	for i := range msg.Tools {
-		if !msg.Tools[i].Done || msg.Tools[i].IsError {
+	for i := range tools {
+		if !tools[i].Done || tools[i].IsError {
 			hasActiveOrErr = true
 			break
 		}
 	}
-	if len(msg.Tools) > 4 && !hasActiveOrErr && !msg.ToolsExpanded {
+	if len(tools) > 4 && !hasActiveOrErr && !*expanded {
 		hdr := ui.Row().PadX(8).PadY(5).Radius(7).Items(ui.Center).Gap(6).
-			Hit(ui.ID(), "展开工具步骤 "+msg.TurnID).
+			Hit(ui.ID(), "展开工具步骤 "+toggleKey).
 			Hover(ui.Look{}.Background(sp.BgHover))
 		hdr.Children(func() {
 			ui.Icon(emui.IconChevronRight).Size(11, 11).Color(sp.Ink3)
 			ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
-			ui.Text(fmt.Sprintf("已执行 %d 步工具调用", len(msg.Tools))).FontSize(12).Color(sp.Ink2)
+			ui.Text(fmt.Sprintf("已执行 %d 步工具调用", len(tools))).FontSize(12).Color(sp.Ink2)
 		})
 		if hdr.Clicked() {
-			msg.ToolsExpanded = true
+			*expanded = true
 		}
 		return
 	}
 
 	ui.Column().FillWidth().Gap(3).Children(func() {
-		if len(msg.Tools) > 4 && !hasActiveOrErr && msg.ToolsExpanded {
+		if len(tools) > 4 && !hasActiveOrErr && *expanded {
 			hdr := ui.Row().PadX(8).PadY(4).Radius(7).Items(ui.Center).Gap(6).
-				Hit(ui.ID(), "收起工具步骤 "+msg.TurnID).
+				Hit(ui.ID(), "收起工具步骤 "+toggleKey).
 				Hover(ui.Look{}.Background(sp.BgHover))
 			hdr.Children(func() {
 				ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
-				ui.Text(fmt.Sprintf("收起 %d 步工具调用", len(msg.Tools))).FontSize(11.5).Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("收起 %d 步工具调用", len(tools))).FontSize(11.5).Color(sp.Ink3)
 			})
 			if hdr.Clicked() {
-				msg.ToolsExpanded = false
+				*expanded = false
 			}
 		}
 
 		renderRows := func() {
 			ui.Column().Grow(1).Gap(3).Children(func() {
-				for i := range msg.Tools {
-					c.renderToolTimelineRow(sp, &msg.Tools[i])
+				for i := range tools {
+					c.renderToolTimelineRow(sp, &tools[i])
 				}
 			})
 		}
 
-		if len(msg.Tools) >= 2 {
+		if len(tools) >= 2 {
 			ui.Row().FillWidth().Items(ui.Stretch).Gap(8).PadLeft(6).Children(func() {
 				ui.Column().Width(2).FillHeight().PadY(6).Shrink(0).Children(func() {
 					ui.Row().Fill().Radius(1).Background(sp.LineDefault)

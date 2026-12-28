@@ -164,6 +164,7 @@ func (s *StudioService) Hooks() wbui.StudioHooks {
 		RespondPermission:     s.respondPermission,
 		InterruptThread:       s.interruptThread,
 		DeleteThreadWorkspace: s.deleteThreadWorkspace,
+		ForkThread:            s.forkThread,
 		OpenInIDE: func(workDir string) error {
 			return worktree.OpenInEditor("", workDir, "", 0)
 		},
@@ -289,6 +290,44 @@ func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
 		})
 	}
 	return nil
+}
+
+func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, error) {
+	if s.st == nil {
+		return nil, errors.New("studio store unavailable")
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = "新对话"
+	}
+	title += " (Fork)"
+
+	workDir := src.WorkDir
+	workBranch := src.WorkBranch
+	mode := src.WorkspaceMode
+	if mode == store.WorkspaceModeWorktree && strings.TrimSpace(src.ProjectID) != "" {
+		if proj, ok := s.st.GetProject(src.ProjectID); ok {
+			base := src.WorkBranch
+			if base == "" {
+				base = src.BaseBranch
+			}
+			prefs := s.st.Preferences()
+			newDir, newBr, err := worktree.MaterializeWorkspace(
+				s.ctx, proj, store.NewID("thr"), title, base, store.WorkspaceModeWorktree, prefs.DefaultWorktreeRoot, s.dataDir,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("创建分叉 Worktree 失败: %w", err)
+			}
+			workDir = newDir
+			workBranch = newBr
+		}
+	}
+
+	forked, err := s.st.ForkThread(src.ID, title, workDir, workBranch, mode)
+	if err != nil {
+		return nil, err
+	}
+	return &forked, nil
 }
 
 func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string) (*store.ThreadMeta, error) {
@@ -545,6 +584,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 	var turnStartedAt time.Time
 	var sawRedactedThink bool
 	var thinkDurationMs int64
+	var turnBuf wbui.ChatMessage
 
 	for ev := range handle.Events() {
 		switch ev.Type {
@@ -564,6 +604,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			thinkDurationMs = 0
 			partialText.Reset()
 			partialThink.Reset()
+			turnBuf = wbui.ChatMessage{TurnID: ev.TurnID, Role: "assistant", Streaming: true, StartedAt: turnStartedAt}
 			s.appendStoredEvent(th.ID, ev)
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
@@ -582,27 +623,30 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				sawRedactedThink = true
 			}
 			partialThink.WriteString(ev.Delta)
+			nowEv := time.Now()
+			segIdx, created := turnBuf.AppendThinkingDelta(ev.ThinkingKind, ev.Delta, nowEv)
+			seg := turnBuf.Segments[segIdx]
+			var prevSeg *wbui.TurnSegment
+			if created && segIdx > 0 {
+				p := turnBuf.Segments[segIdx-1]
+				if p.Kind == wbui.SegmentThinking || p.Kind == wbui.SegmentText {
+					prevSeg = &p
+				}
+			}
 			evCopy := ev
-			fullThink := partialThink.String()
-			fullText := partialText.String()
 			s.withCtrl(func(c *wbui.StudioController) {
-				c.PostLatestStream(func() {
+				apply := func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					if evCopy.ThinkingKind == "redacted" {
-						msg.ThinkingKind = "redacted"
-					} else if fullThink != "" {
-						msg.ThinkingKind = "text"
-						msg.Thinking = fullThink
-						if msg.Streaming && fullText == "" && !msg.ThinkingUserToggled {
-							msg.ThinkingExpanded = true
-						}
-					} else if msg.ThinkingKind == "" && evCopy.ThinkingKind != "" {
-						msg.ThinkingKind = evCopy.ThinkingKind
+					if prevSeg != nil {
+						msg.SetSegmentContent(segIdx-1, prevSeg.Kind, prevSeg.ThinkingKind, prevSeg.Text, nowEv)
 					}
-					if fullText != "" {
-						msg.Text = fullText
-					}
-				})
+					msg.SetSegmentContent(segIdx, wbui.SegmentThinking, seg.ThinkingKind, seg.Text, nowEv)
+				}
+				if created {
+					c.PostUI(apply)
+				} else {
+					c.PostLatestStream(apply)
+				}
 			})
 
 		case harness.EventTextDelta:
@@ -610,13 +654,14 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				thinkDurationMs = time.Since(turnStartedAt).Milliseconds()
 			}
 			partialText.WriteString(ev.Delta)
-			fullText := partialText.String()
-			fullThink := partialThink.String()
+			nowEv := time.Now()
+			segIdx, created := turnBuf.AppendTextDelta(ev.Delta, nowEv)
 			if time.Since(lastCheckpoint) >= 2*time.Second && s.st != nil && activeTurnID != "" {
 				lastCheckpoint = time.Now()
-				raw, _ := json.Marshal(map[string]string{
-					"text":     fullText,
-					"thinking": fullThink,
+				raw, _ := json.Marshal(map[string]any{
+					"segments": turnBuf.SnapshotSegments(),
+					"text":     partialText.String(),
+					"thinking": partialThink.String(),
 				})
 				_ = s.st.SaveCheckpoint(th.ID, store.StoredEvent{
 					Seq:     ev.Seq,
@@ -625,93 +670,88 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 					Payload: raw,
 				})
 			}
+			if segIdx < 0 {
+				continue
+			}
+			segText := turnBuf.Segments[segIdx].Text
+			var prevSeg *wbui.TurnSegment
+			if created && segIdx > 0 {
+				p := turnBuf.Segments[segIdx-1]
+				if p.Kind == wbui.SegmentThinking || p.Kind == wbui.SegmentText {
+					prevSeg = &p
+				}
+			}
 			evCopy := ev
 			s.withCtrl(func(c *wbui.StudioController) {
-				c.PostLatestStream(func() {
+				apply := func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					if fullThink != "" && msg.ThinkingKind != "redacted" {
-						msg.ThinkingKind = "text"
-						msg.Thinking = fullThink
+					if prevSeg != nil {
+						msg.SetSegmentContent(segIdx-1, prevSeg.Kind, prevSeg.ThinkingKind, prevSeg.Text, nowEv)
 					}
-					if fullText != "" && msg.Text == "" {
-						if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
-							msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
-						}
-						if !msg.ThinkingUserToggled {
-							msg.ThinkingExpanded = false
-						}
-					}
-					msg.Text = fullText
-				})
+					msg.SetSegmentContent(segIdx, wbui.SegmentText, "", segText, nowEv)
+				}
+				if created {
+					c.PostUI(apply)
+				} else {
+					c.PostLatestStream(apply)
+				}
 			})
 
 		case harness.EventToolUseStart:
 			s.appendStoredEvent(th.ID, ev)
 			evCopy := ev
 			nowTool := time.Now()
+			prevIdx := len(turnBuf.Segments) - 1
+			var prevSeg *wbui.TurnSegment
+			if prevIdx >= 0 && (turnBuf.Segments[prevIdx].Kind == wbui.SegmentThinking || turnBuf.Segments[prevIdx].Kind == wbui.SegmentText) {
+				cp := turnBuf.Segments[prevIdx]
+				prevSeg = &cp
+			}
+			item := wbui.ToolCardItem{
+				Key:          harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID),
+				AgentPath:    evCopy.AgentPath,
+				CallID:       evCopy.CallID,
+				MCPServer:    evCopy.MCPServer,
+				ToolKind:     evCopy.ToolKind,
+				ToolName:     evCopy.ToolName,
+				InputSummary: evCopy.InputSummary,
+				RawInput:     evCopy.RawInput,
+				StartedAt:    nowTool,
+			}
+			turnBuf.UpsertToolStart(item, nowTool)
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
-					for i := range msg.Tools {
-						if msg.Tools[i].Key == key {
-							if evCopy.ToolKind != "" {
-								msg.Tools[i].ToolKind = evCopy.ToolKind
-							}
-							if evCopy.ToolName != "" {
-								msg.Tools[i].ToolName = evCopy.ToolName
-							}
-							if evCopy.InputSummary != "" {
-								msg.Tools[i].InputSummary = evCopy.InputSummary
-							}
-							if evCopy.RawInput != "" {
-								msg.Tools[i].RawInput = evCopy.RawInput
-							}
-							return
-						}
+					if prevSeg != nil {
+						msg.SetSegmentContent(prevIdx, prevSeg.Kind, prevSeg.ThinkingKind, prevSeg.Text, nowTool)
 					}
-					msg.Tools = append(msg.Tools, wbui.ToolCardItem{
-						Key:          key,
-						AgentPath:    evCopy.AgentPath,
-						CallID:       evCopy.CallID,
-						MCPServer:    evCopy.MCPServer,
-						ToolKind:     evCopy.ToolKind,
-						ToolName:     evCopy.ToolName,
-						InputSummary: evCopy.InputSummary,
-						RawInput:     evCopy.RawInput,
-						StartedAt:    nowTool,
-					})
+					msg.UpsertToolStart(item, nowTool)
 				})
 			})
 
 		case harness.EventToolResult:
 			s.appendStoredEvent(th.ID, ev)
 			evCopy := ev
+			nowRes := time.Now()
+			key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
+			turnBuf.CompleteToolResult(key, evCopy.IsError, evCopy.OutputPreview, evCopy.DurationMs, nowRes)
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
-					for i := range msg.Tools {
-						if msg.Tools[i].Key == key {
-							msg.Tools[i].Done = true
-							msg.Tools[i].IsError = evCopy.IsError
-							msg.Tools[i].OutputPreview = evCopy.OutputPreview
-							if evCopy.DurationMs > 0 {
-								msg.Tools[i].DurationMs = evCopy.DurationMs
-							} else if !msg.Tools[i].StartedAt.IsZero() {
-								msg.Tools[i].DurationMs = time.Since(msg.Tools[i].StartedAt).Milliseconds()
-							}
-							return
-						}
-					}
+					msg.CompleteToolResult(key, evCopy.IsError, evCopy.OutputPreview, evCopy.DurationMs, nowRes)
 				})
 			})
 
 		case harness.EventPermissionRequest:
 			evCopy := ev
+			nowPerm := time.Now()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					msg.CollapseOpenThinking(nowPerm)
+					if !msg.ThinkingUserToggled {
+						msg.ThinkingExpanded = false
+					}
 					msg.Permissions = append(msg.Permissions, wbui.PermissionCardItem{
 						RequestID:     evCopy.RequestID,
 						AgentPath:     evCopy.AgentPath,
@@ -743,6 +783,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			if finalAttr != nil {
 				ev.Attribution = finalAttr
 			}
+			nowEnd := time.Now()
+			turnBuf.FinalizeSegments(nowEnd)
+			finalSegs := turnBuf.SnapshotSegments()
 			finalText := partialText.String()
 			finalThink := partialThink.String()
 			thinkKind := ""
@@ -752,13 +795,14 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				thinkKind = "text"
 			}
 			if thinkDurationMs == 0 && !turnStartedAt.IsZero() && (finalThink != "" || thinkKind != "") {
-				thinkDurationMs = time.Since(turnStartedAt).Milliseconds()
+				thinkDurationMs = nowEnd.Sub(turnStartedAt).Milliseconds()
 			}
 			exitBanner := ""
 			if strings.HasPrefix(ev.StopReason, "error:") {
 				exitBanner = strings.TrimSpace(strings.TrimPrefix(ev.StopReason, "error:"))
 			}
 			s.appendStoredPayload(th.ID, "assistant_message", ev.TurnID, ev.Seq, ev.Timestamp, wbui.StoredAssistantMessage{
+				Segments:           finalSegs,
 				Text:               finalText,
 				Thinking:           finalThink,
 				ThinkingKind:       thinkKind,
@@ -769,7 +813,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				Attribution:        ev.Attribution,
 			})
 			s.appendStoredEvent(th.ID, ev)
-			nowUnix := time.Now().Unix()
+			nowUnix := nowEnd.Unix()
 			if s.st != nil {
 				s.st.ClearCheckpoint(th.ID)
 				_ = s.st.TouchThread(th.ID, nowUnix)
@@ -791,19 +835,26 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 						}
 					}
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
-					msg.Streaming = false
-					if finalText != "" {
-						msg.Text = finalText
+					for idx, seg := range finalSegs {
+						if seg.Kind == wbui.SegmentThinking || seg.Kind == wbui.SegmentText {
+							msg.SetSegmentContent(idx, seg.Kind, seg.ThinkingKind, seg.Text, nowEnd)
+						}
 					}
-					if finalThink != "" && msg.ThinkingKind != "redacted" {
-						msg.ThinkingKind = "text"
-						msg.Thinking = finalThink
-					}
-					if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
-						msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
-					}
-					if !msg.ThinkingUserToggled {
-						msg.ThinkingExpanded = false
+					msg.FinalizeSegments(nowEnd)
+					if len(msg.Segments) == 0 {
+						if finalText != "" {
+							msg.Text = finalText
+						}
+						if finalThink != "" && msg.ThinkingKind != "redacted" {
+							msg.ThinkingKind = "text"
+							msg.Thinking = finalThink
+						}
+						if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+							msg.ThinkingDurationMs = nowEnd.Sub(msg.StartedAt).Milliseconds()
+						}
+						if !msg.ThinkingUserToggled {
+							msg.ThinkingExpanded = false
+						}
 					}
 					if evCopy.ModelApplied != "" {
 						msg.ModelApplied = evCopy.ModelApplied

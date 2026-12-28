@@ -490,72 +490,17 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		return
 	}
 
-	// Assistant editorial frameless turn block (matching prototype & Codex/Antigravity)
-	ui.Column().FillWidth().Gap(10).Children(func() {
-		if m.Streaming && m.Text == "" {
-			if m.Thinking != "" {
-				chev := emui.IconChevronRight
-				if m.ThinkingExpanded {
-					chev = emui.IconChevronDown
-				}
-				thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
-					Hit(ui.ID(), "展开思考过程 "+m.TurnID).
-					Hover(ui.Look{}.Background(sp.BgHover))
-				thinkHdr.Children(func() {
-					ui.Spinner().Size(12, 12)
-					ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
-					ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
-				})
-				if thinkHdr.Clicked() {
-					m.ThinkingExpanded = !m.ThinkingExpanded
-					m.ThinkingUserToggled = true
-				}
-				if m.ThinkingExpanded {
-					ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
-						ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
-						ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
-					})
-				}
-			} else {
-				statusLbl := "思考中…"
-				if len(m.Tools) > 0 {
-					statusLbl = "正在执行工具…"
-				}
-				ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
-					ui.Spinner().Size(13, 13)
-					ui.Text(statusLbl).FontSize(12).Color(sp.Ink3)
-				})
-			}
-		} else if m.Thinking != "" || m.ThinkingKind == "redacted" {
-			chev := emui.IconChevronRight
-			if m.ThinkingExpanded {
-				chev = emui.IconChevronDown
-			}
-			thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
-				Hit(ui.ID(), "展开思考过程 "+m.TurnID).
-				Hover(ui.Look{}.Background(sp.BgHover))
-			thinkHdr.Children(func() {
-				ui.Icon(chev).Size(12, 12).Color(sp.Ink3)
-				lbl := "已思考"
-				if m.ThinkingKind == "redacted" {
-					lbl = "已思考（加密推理过程）"
-				} else if m.ThinkingDurationMs >= 500 {
-					lbl = fmt.Sprintf("已思考 · %.1fs", float64(m.ThinkingDurationMs)/1000.0)
-				}
-				ui.Text(lbl).FontSize(12).Color(sp.Ink3)
-			})
-			if thinkHdr.Clicked() && m.ThinkingKind != "redacted" {
-				m.ThinkingExpanded = !m.ThinkingExpanded
-				m.ThinkingUserToggled = true
-			}
-			if m.ThinkingExpanded && m.Thinking != "" {
-				ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
-					ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
-					ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
-				})
-			}
+	// Assistant editorial frameless turn block (interleaved segments in true chronological order)
+	hasPendingPerm := false
+	for i := range m.Permissions {
+		if !m.Permissions[i].Resolved && !m.Permissions[i].Cancelled {
+			hasPendingPerm = true
+			break
 		}
+	}
+	hasRunningTool := m.HasRunningTool()
 
+	ui.Column().FillWidth().Gap(10).Children(func() {
 		for _, fo := range m.Failovers {
 			ui.Row().FillWidth().PadX(12).PadY(8).Radius(10).Items(ui.Center).Gap(8).
 				Background(sp.TintAmber).
@@ -565,38 +510,40 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				})
 		}
 
-		if len(m.Tools) > 0 {
-			c.renderToolTimeline(sp, m)
-		}
-
-		if m.Text != "" {
-			if m.mdState == nil {
-				m.mdState = &markdown.State{
-					Style: markdown.Style{
-						Size:       13.5,
-						LineHeight: 22,
-						Highlight:  c.hooks.HighlightCode,
-					},
+		if len(m.Segments) > 0 {
+			for i := 0; i < len(m.Segments); {
+				if m.Segments[i].Kind == SegmentText {
+					c.renderMarkdownBlock(sp, fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState)
+					i++
+					continue
 				}
+				j := i + 1
+				for j < len(m.Segments) && m.Segments[j].Kind != SegmentText {
+					j++
+				}
+				c.renderProcessSegmentGroup(sp, m, i, j, hasPendingPerm)
+				i = j
 			}
-			m.mdState.Source = m.Text
-			h := m.mdState.Height()
-			if h <= 0 {
-				estLines := strings.Count(m.Text, "\n") + 2
-				h = float32(estLines) * 24
-				c.wake.Invalidate()
+		} else {
+			liveTopThink := m.Streaming && m.Text == "" && len(m.Tools) == 0 && len(m.Permissions) == 0
+			c.renderThinkingBlock(sp, m.TurnID, m.Thinking, m.ThinkingKind, m.ThinkingDurationMs, liveTopThink, &m.ThinkingExpanded, &m.ThinkingUserToggled)
+			if len(m.Tools) > 0 {
+				c.renderToolTimeline(sp, m)
 			}
-			markdown.View("回复正文 "+m.TurnID, m.mdState).FillWidth().Height(h)
-			if m.Streaming {
-				ui.Row().PadX(4).Items(ui.Center).Gap(6).Children(func() {
-					ui.Spinner().Size(11, 11)
-					ui.Text("正在生成…").FontSize(11).Color(sp.Ink3)
-				})
-			}
+			c.renderMarkdownBlock(sp, "回复正文 "+m.TurnID, m.Text, &m.mdState)
 		}
 
 		for i := range m.Permissions {
 			c.renderPermissionCard(pal, sp, th, &m.Permissions[i])
+		}
+
+		if m.Streaming && !hasPendingPerm {
+			if statusLbl := streamingProgressLabel(m, hasRunningTool); statusLbl != "" {
+				ui.Row().PadX(4).PadY(2).Items(ui.Center).Gap(7).Children(func() {
+					ui.Spinner().Size(12, 12)
+					ui.Text(statusLbl).Grow(1).FontSize(11.5).Color(sp.Ink3).Ellipsis()
+				})
+			}
 		}
 
 		if m.RetryNotice != "" {
@@ -616,19 +563,255 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 	})
 }
 
-func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {
-	if perm.Cancelled {
+func formatProcessGroupLabel(thinkCount int, thinkMs int64, toolCount int, hasRunning bool) string {
+	var parts []string
+	if toolCount > 0 {
+		if hasRunning {
+			parts = append(parts, fmt.Sprintf("正在执行 %d 步操作", toolCount))
+		} else {
+			parts = append(parts, fmt.Sprintf("已执行 %d 步操作", toolCount))
+		}
+	}
+	if thinkCount > 0 {
+		if thinkMs >= 500 {
+			parts = append(parts, fmt.Sprintf("思考 %.1fs", float64(thinkMs)/1000.0))
+		} else if thinkCount > 1 {
+			parts = append(parts, fmt.Sprintf("思考 %d 次", thinkCount))
+		} else {
+			parts = append(parts, "已思考")
+		}
+	}
+	if len(parts) == 0 {
+		return "执行过程"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (c *StudioController) renderProcessSegmentGroup(sp StudioPalette, m *ChatMessage, startIdx, endIdx int, hasPendingPerm bool) {
+	renderItem := func(idx int) {
+		seg := &m.Segments[idx]
+		switch seg.Kind {
+		case SegmentThinking:
+			isLive := m.Streaming && !hasPendingPerm && idx == len(m.Segments)-1
+			c.renderThinkingBlock(sp, fmt.Sprintf("%s_%d", m.TurnID, idx), seg.Text, seg.ThinkingKind, seg.ThinkingDurationMs, isLive, &seg.ThinkingExpanded, &seg.ThinkingUserToggled)
+		case SegmentTools:
+			c.renderToolSlice(sp, seg.Tools, &seg.ToolsExpanded, fmt.Sprintf("%s_%d", m.TurnID, idx))
+		}
+	}
+
+	var thinkCount, toolCount int
+	var thinkMs int64
+	var hasRunning, hasErr bool
+	for idx := startIdx; idx < endIdx; idx++ {
+		seg := &m.Segments[idx]
+		if seg.Kind == SegmentThinking {
+			thinkCount++
+			thinkMs += seg.ThinkingDurationMs
+		} else if seg.Kind == SegmentTools {
+			toolCount += len(seg.Tools)
+			for ti := range seg.Tools {
+				if !seg.Tools[ti].Done {
+					hasRunning = true
+				}
+				if seg.Tools[ti].IsError {
+					hasErr = true
+				}
+			}
+		}
+	}
+	if endIdx-startIdx == 1 && (m.Segments[startIdx].Kind == SegmentThinking || toolCount <= 1) {
+		renderItem(startIdx)
 		return
+	}
+	isTail := endIdx == len(m.Segments)
+	expanded := (m.Streaming && isTail) || hasRunning || hasErr || (hasPendingPerm && isTail)
+	if v, ok := m.GroupExpanded[startIdx]; ok {
+		expanded = v
+	}
+	setExpanded := func(v bool) {
+		if m.GroupExpanded == nil {
+			m.GroupExpanded = make(map[int]bool)
+		}
+		m.GroupExpanded[startIdx] = v
+	}
+	summary := formatProcessGroupLabel(thinkCount, thinkMs, toolCount, hasRunning)
+	if !expanded {
+		hdr := ui.Row().PadX(6).PadY(4).Radius(7).Items(ui.Center).Gap(6).
+			Hit(ui.ID(), fmt.Sprintf("展开执行过程 %s_%d", m.TurnID, startIdx)).
+			Hover(ui.Look{}.Background(sp.BgHover))
+		hdr.Children(func() {
+			ui.Icon(emui.IconChevronRight).Size(11, 11).Color(sp.Ink3)
+			if toolCount > 0 && !hasErr && !hasRunning {
+				ui.Icon(emui.IconCheck).Size(11.5, 11.5).Color(sp.AccEmerald)
+			}
+			ui.Text(summary).FontSize(12).Color(sp.Ink2)
+		})
+		if hdr.Clicked() {
+			setExpanded(true)
+		}
+		return
+	}
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		hdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+			Hit(ui.ID(), fmt.Sprintf("收起执行过程 %s_%d", m.TurnID, startIdx)).
+			Hover(ui.Look{}.Background(sp.BgHover))
+		hdr.Children(func() {
+			ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
+			ui.Text(summary).FontSize(11.5).Color(sp.Ink3)
+		})
+		if hdr.Clicked() {
+			setExpanded(false)
+		}
+		ui.Row().FillWidth().Items(ui.Stretch).Gap(10).PadLeft(8).Children(func() {
+			ui.Column().Width(1.5).FillHeight().PadY(4).Shrink(0).Children(func() {
+				ui.Row().Fill().Radius(1).Background(sp.LineSubtle)
+			})
+			ui.Column().Grow(1).Gap(6).Children(func() {
+				for idx := startIdx; idx < endIdx; idx++ {
+					renderItem(idx)
+				}
+			})
+		})
+	})
+}
+
+func (c *StudioController) renderThinkingBlock(sp StudioPalette, hitKey, text, kind string, durationMs int64, live bool, expanded, userToggled *bool) {
+	if text == "" && kind != "redacted" {
+		if live {
+			ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
+				ui.Spinner().Size(13, 13)
+				ui.Text("思考中…").FontSize(12).Color(sp.Ink3)
+			})
+		}
+		return
+	}
+	chev := emui.IconChevronRight
+	if *expanded {
+		chev = emui.IconChevronDown
+	}
+	thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+		Hit(ui.ID(), "展开思考过程 "+hitKey).
+		Hover(ui.Look{}.Background(sp.BgHover))
+	thinkHdr.Children(func() {
+		if live {
+			ui.Spinner().Size(12, 12)
+			ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
+			ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+			return
+		}
+		ui.Icon(chev).Size(12, 12).Color(sp.Ink3)
+		lbl := "已思考"
+		if kind == "redacted" {
+			lbl = "已思考（加密推理过程）"
+		} else if durationMs >= 500 {
+			lbl = fmt.Sprintf("已思考 · %.1fs", float64(durationMs)/1000.0)
+		}
+		ui.Text(lbl).FontSize(12).Color(sp.Ink3)
+	})
+	if thinkHdr.Clicked() && kind != "redacted" {
+		*expanded = !*expanded
+		*userToggled = true
+	}
+	if *expanded && text != "" {
+		ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
+			ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
+			ui.Wrap(text).FontSize(12).LineHeight(19).Color(sp.Ink3)
+		})
+	}
+}
+
+func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text string, statePtr **markdown.State) {
+	if text == "" {
+		return
+	}
+	if *statePtr == nil {
+		*statePtr = &markdown.State{
+			Style: markdown.Style{Size: 13.5, LineHeight: 22, FillTables: true, Highlight: c.hooks.HighlightCode},
+		}
+	}
+	(*statePtr).Look = studioMarkdownLook(sp)
+	(*statePtr).Source = text
+	h := (*statePtr).Height()
+	if h <= 0 {
+		h = float32(strings.Count(text, "\n")+2) * 24
+		c.wake.Invalidate()
+	}
+	markdown.View(label, *statePtr).FillWidth().Height(h)
+}
+
+func compactPermissionTitle(perm *PermissionCardItem) string {
+	s := strings.TrimSpace(perm.ToolName)
+	if s == "" {
+		s = strings.TrimSpace(perm.CommandOrPath)
+	}
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func streamingProgressLabel(m *ChatMessage, hasRunningTool bool) string {
+	if hasRunningTool {
+		return ""
+	}
+	if len(m.Segments) > 0 {
+		switch m.Segments[len(m.Segments)-1].Kind {
+		case SegmentThinking:
+			return ""
+		case SegmentText:
+			return "正在生成…"
+		case SegmentTools:
+			return "正在思考并整理回复…"
+		}
+	}
+	if m.Text != "" {
+		return "正在生成…"
+	}
+	if len(m.Tools) == 0 && len(m.Permissions) > 0 {
+		for i := len(m.Permissions) - 1; i >= 0; i-- {
+			p := &m.Permissions[i]
+			if p.Resolved && p.Allowed && !p.Cancelled {
+				if title := compactPermissionTitle(p); title != "" {
+					return "运行中 · " + title
+				}
+				return "正在执行命令…"
+			}
+		}
+	}
+	if len(m.Tools) > 0 || len(m.Permissions) > 0 {
+		return "正在思考并整理回复…"
+	}
+	return ""
+}
+
+func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {
+	if perm.Cancelled || (perm.Resolved && perm.Allowed) {
+		return
+	}
+	if perm.Resolved {
+		ui.Row().FillWidth().PadX(6).PadY(2).Items(ui.Center).Gap(6).Children(func() {
+			ui.Icon(emui.IconClose).Size(10, 10).Color(sp.AccRose)
+			lbl := "已拒绝执行"
+			if title := compactPermissionTitle(perm); title != "" {
+				lbl += " · " + title
+			}
+			ui.Text(lbl).Grow(1).FontSize(11).Color(sp.Ink3).Ellipsis()
+		})
+		return
+	}
+	scopeLabel := "本地工作区"
+	if th != nil && th.WorkspaceMode == store.WorkspaceModeWorktree {
+		scopeLabel = "Worktree 范围"
 	}
 	ui.Column().FillWidth().Pad(14).Gap(10).Radius(12).
 		Background(sp.BgElevated).Border(1, sp.LineDefault).
 		Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-				ui.Row().Items(ui.Center).Gap(7).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
 					emui.StatusDot(6, sp.AccAmber)
-					ui.Text("请求执行命令 · " + perm.ToolName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+					ui.Text("请求执行命令 · " + compactPermissionTitle(perm)).Grow(1).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
 				})
-				ui.Text("Worktree 范围").FontSize(11).Color(sp.Ink3)
+				ui.Text(scopeLabel).Shrink(0).FontSize(11).Color(sp.Ink3)
 			})
 			if perm.CommandOrPath != "" {
 				ui.Column().FillWidth().PadX(12).PadY(8).Radius(8).
@@ -637,65 +820,55 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 						ui.Wrap(perm.CommandOrPath).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink1)
 					})
 			}
-			if !perm.Resolved {
-				sendDecision := func(allow, remember bool) {
-					perm.Resolved = true
-					perm.Allowed = allow
-					if c.hooks.RespondPermission != nil {
-						reqID := perm.RequestID
-						threadID := th.ID
-						go func() {
-							if err := c.hooks.RespondPermission(threadID, reqID, allow, remember); err != nil {
-								c.postUI(func() {
-									c.state.ToastText = "发送审批响应失败：" + err.Error()
-									c.state.ToastOK = false
-								})
-							}
-						}()
-					}
+			sendDecision := func(allow, remember bool) {
+				perm.Resolved = true
+				perm.Allowed = allow
+				if c.hooks.RespondPermission != nil {
+					reqID := perm.RequestID
+					threadID := th.ID
+					go func() {
+						if err := c.hooks.RespondPermission(threadID, reqID, allow, remember); err != nil {
+							c.postUI(func() {
+								c.state.ToastText = "发送审批响应失败：" + err.Error()
+								c.state.ToastOK = false
+							})
+						}
+					}()
 				}
-				ui.Row().Items(ui.Center).Gap(8).Children(func() {
-					allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
-						Background(sp.BtnPrimaryBg).
-						Hit(ui.ID(), "允许一次 "+perm.RequestID).
-						Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
-					allowBtn.Children(func() {
-						ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
-					})
-					if allowBtn.Clicked() {
-						sendDecision(true, false)
-					}
-
-					alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
-						Background(sp.BgPill).Border(1, sp.LineSubtle).
-						Hit(ui.ID(), "本线程自动允许 "+perm.RequestID).
-						Hover(ui.Look{}.Background(sp.BgActive))
-					alwaysBtn.Children(func() {
-						ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
-					})
-					if alwaysBtn.Clicked() {
-						sendDecision(true, true)
-					}
-
-					denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
-						Hit(ui.ID(), "拒绝 "+perm.RequestID).
-						Hover(ui.Look{}.Background(sp.TintRose))
-					denyBtn.Children(func() {
-						ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
-					})
-					if denyBtn.Clicked() {
-						sendDecision(false, false)
-					}
-				})
-			} else {
-				lbl := "已拒绝执行"
-				col := sp.AccRose
-				if perm.Allowed {
-					lbl = "已允许执行"
-					col = sp.AccEmerald
-				}
-				ui.Text(lbl).FontSize(11).Color(col)
 			}
+			ui.Row().Items(ui.Center).Gap(8).Children(func() {
+				allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+					Background(sp.BtnPrimaryBg).
+					Hit(ui.ID(), "允许一次 "+perm.RequestID).
+					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+				allowBtn.Children(func() {
+					ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+				})
+				if allowBtn.Clicked() {
+					sendDecision(true, false)
+				}
+
+				alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+					Background(sp.BgPill).Border(1, sp.LineSubtle).
+					Hit(ui.ID(), "本线程自动允许 "+perm.RequestID).
+					Hover(ui.Look{}.Background(sp.BgActive))
+				alwaysBtn.Children(func() {
+					ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
+				})
+				if alwaysBtn.Clicked() {
+					sendDecision(true, true)
+				}
+
+				denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
+					Hit(ui.ID(), "拒绝 "+perm.RequestID).
+					Hover(ui.Look{}.Background(sp.TintRose))
+				denyBtn.Children(func() {
+					ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
+				})
+				if denyBtn.Clicked() {
+					sendDecision(false, false)
+				}
+			})
 		})
 }
 
@@ -713,8 +886,7 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 	if a.LatestRemainingPct >= 0 {
 		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
 	}
-	ui.Row().Items(ui.Center).Gap(6).PadTop(2).Children(func() {
-		emui.StatusDot(5.5, sp.AccSky)
+	ui.Row().Items(ui.Center).PadTop(2).Children(func() {
 		ui.Text(summary).FontSize(11).Mono().Color(sp.Ink3)
 	})
 }
