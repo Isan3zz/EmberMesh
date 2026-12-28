@@ -255,7 +255,6 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 			proj := p
 			collapsed := c.state.CollapsedProjects[proj.ID]
 			threads := c.state.threadsForProject(proj.ID)
-			hasDraftHere := c.state.ActiveThreadID == "" && c.state.Draft.ProjectID == proj.ID
 
 			ui.Column().FillWidth().Gap(3).Children(func() {
 				ui.Row().FillWidth().Height(26).PadX(6).Items(ui.Center).Justify(ui.Between).Gap(4).Radius(7).
@@ -293,13 +292,10 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 					return
 				}
 				ui.Column().FillWidth().PadLeft(4).Gap(2).Children(func() {
-					if hasDraftHere {
-						c.renderSidebarDraftRow(sp, proj)
-					}
 					for _, t := range threads {
 						c.renderThreadRow(sp, t)
 					}
-					if len(threads) == 0 && !hasDraftHere {
+					if len(threads) == 0 {
 						emptyBtn := ui.Row().FillWidth().PadX(10).PadY(6).Radius(7).
 							Hit(ui.ID(), "空项目新建对话 "+proj.Name).
 							Hover(ui.Look{}.Background(sp.BgHover))
@@ -314,39 +310,6 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 			})
 		}
 	})
-}
-
-func (c *StudioController) renderSidebarDraftRow(sp StudioPalette, proj store.Project) {
-	brText := "非 Git 目录"
-	if proj.IsGitRepo {
-		brText = c.state.Draft.BaseBranch
-		if brText == "" {
-			brText = proj.DefaultBranch
-		}
-	}
-	wmText := string(c.state.Draft.WorkspaceMode)
-	if wmText == "" {
-		wmText = "worktree"
-	}
-
-	ui.Stack().FillWidth().Radius(8).Clip().
-		Background(sp.BgActive).Border(1, sp.LineStrong).
-		Children(func() {
-			renderThreadAgentEdgeWash(sp, c.state.ActiveAgentKind, true)
-
-			ui.Column().FillWidth().PadLeft(12).PadRight(10).PadY(8).Gap(5).Children(func() {
-				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-					ui.Text("新对话").Grow(1).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
-					ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintSky).Children(func() {
-						ui.Text("草稿").FontSize(10).Color(sp.AccSky)
-					})
-				})
-				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-					ui.Text(brText).Grow(1).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
-					ui.Text(wmText).FontSize(10).Mono().Color(sp.Ink3)
-				})
-			})
-		})
 }
 
 func renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) {
