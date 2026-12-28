@@ -234,7 +234,6 @@ type StudioState struct {
 	SettingsTab           SettingsTab
 	ShowNewProjectDlg     bool
 	ShowAddAgentDlg       bool
-	ShowCommandPalette    bool
 	ShowCloseConfirm      bool
 	PendingCompliance     *ComplianceRequest
 

@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/command"
 
 	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
@@ -36,17 +35,12 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 		c.renderAddCustomAgentDialog(pal)
 	}
 
-	// 5. Command Palette (Ctrl+K / Cmd+K)
-	if c.state.ShowCommandPalette {
-		c.renderCommandPaletteModal(pal)
-	}
-
-	// 6. Compliance Confirmation Modal (single external node or upgrade batch migration)
+	// 5. Compliance Confirmation Modal (single external node or upgrade batch migration)
 	if c.state.PendingCompliance != nil {
 		c.renderComplianceModal(pal)
 	}
 
-	// 7. Embedded-mode Active Borrowed Stream Close Guard
+	// 6. Embedded-mode Active Borrowed Stream Close Guard
 	if c.state.ShowCloseConfirm {
 		c.renderCloseConfirmModal(pal)
 	}
@@ -322,21 +316,6 @@ func (c *StudioController) renderAddCustomAgentDialog(pal emui.EmberPalette) {
 				})
 			})
 	})
-}
-
-func (c *StudioController) renderCommandPaletteModal(pal emui.EmberPalette) {
-	backdrop := ui.Column().Fill().Pad(48).Items(ui.Center).Background(pal.ModalBackdrop).
-		Hit(ui.ID(), "命令面板遮罩")
-	backdrop.Children(func() {
-		ui.Column().Width(500).Pad(8).Radius(12).
-			Background(pal.BgModal).Border(1, pal.BorderActive).Shadow(gfx.ShadowLG).
-			Children(func() {
-				command.View("命令面板", &c.cmdState).FillWidth().Height(300)
-			})
-	})
-	if backdrop.Clicked() {
-		c.state.ShowCommandPalette = false
-	}
 }
 
 func (c *StudioController) renderComplianceModal(pal emui.EmberPalette) {
