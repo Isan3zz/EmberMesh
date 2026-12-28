@@ -638,18 +638,17 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		if strings.Contains(msg.Method, "fileChange") {
 			toolName = "fileChange"
 		}
-		cmdStr, _ := params["command"].(string)
+		sum := SummarizeToolCall(toolName, "", "", params)
+		cmdStr := sum.RawInput
 		if cmdStr == "" {
-			if b, err := json.Marshal(params); err == nil {
-				cmdStr = TruncatePreview(string(b), 512)
-			}
+			cmdStr = sum.InputSummary
 		}
 		s.emit(AgentEvent{
 			Type:          EventPermissionRequest,
 			TurnID:        tid,
 			RequestID:     reqID,
 			ToolName:      toolName,
-			CommandOrPath: cmdStr,
+			CommandOrPath: TruncatePreview(cmdStr, 512),
 		})
 
 	case "$/cancelRequest":

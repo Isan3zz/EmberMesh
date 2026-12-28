@@ -142,6 +142,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		settingsPath: settingsPath,
 		events:       make(chan AgentEvent, 128),
 		doneCh:       make(chan struct{}),
+		permInputs:   make(map[string]any),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
 		nativeID:     opts.ResumeNativeID,
@@ -207,9 +208,10 @@ type claudeSession struct {
 
 	writeMu  sync.Mutex
 	stateMu  sync.Mutex
-	seq      atomic.Uint64
-	reqSeq   atomic.Uint64
-	permMode PermissionMode
+	seq        atomic.Uint64
+	reqSeq     atomic.Uint64
+	permInputs map[string]any
+	permMode   PermissionMode
 	nativeID string
 	model    string
 	pendingM string
@@ -332,15 +334,25 @@ func (s *claudeSession) RespondPermission(ctx context.Context, dec PermissionDec
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	behavior := "deny"
+	s.stateMu.Lock()
+	origInput := s.permInputs[dec.RequestID]
+	delete(s.permInputs, dec.RequestID)
+	s.stateMu.Unlock()
+
+	resp := map[string]any{}
 	if dec.Allow {
-		behavior = "allow"
-	}
-	resp := map[string]any{
-		"behavior": behavior,
-	}
-	if dec.Reason != "" {
-		resp["message"] = dec.Reason
+		resp["behavior"] = "allow"
+		if origInput == nil {
+			origInput = map[string]any{}
+		}
+		resp["updatedInput"] = origInput
+	} else {
+		resp["behavior"] = "deny"
+		msg := strings.TrimSpace(dec.Reason)
+		if msg == "" {
+			msg = "User denied tool execution"
+		}
+		resp["message"] = msg
 	}
 	return s.writeJSONLine(map[string]any{
 		"type": "control_response",
@@ -471,7 +483,15 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			}
 			if sub, _ := reqObj["subtype"].(string); sub == "can_use_tool" {
 				toolName, _ := reqObj["tool_name"].(string)
-				inputRaw, _ := json.Marshal(reqObj["input"])
+				s.stateMu.Lock()
+				s.permInputs[reqID] = reqObj["input"]
+				s.stateMu.Unlock()
+				srv, cleanTool := ParseMCPToolName(toolName)
+				sum := SummarizeToolCall(cleanTool, "", srv, reqObj["input"])
+				cmdOrPath := sum.RawInput
+				if cmdOrPath == "" {
+					cmdOrPath = sum.InputSummary
+				}
 				var agentPath []string
 				if parentID, _ := doc["parent_tool_use_id"].(string); parentID != "" {
 					agentPath = []string{parentID}
@@ -482,7 +502,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 					AgentPath:     agentPath,
 					RequestID:     reqID,
 					ToolName:      toolName,
-					CommandOrPath: TruncatePreview(string(inputRaw), 512),
+					CommandOrPath: TruncatePreview(cmdOrPath, 512),
 				})
 			}
 

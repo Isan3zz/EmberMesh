@@ -158,7 +158,7 @@ func (d *ACPDriver) startWithCommand(
 		events:       make(chan AgentEvent, 128),
 		doneCh:       make(chan struct{}),
 		pendingRPC:   make(map[string]chan rpcMessage),
-		permRequests: make(map[string]json.RawMessage),
+		permRequests: make(map[string]acpPermRequest),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
 		thoughtLevel: thoughtLevel,
@@ -277,6 +277,17 @@ func acpModeForPermission(mode PermissionMode) string {
 	}
 }
 
+type acpPermissionOption struct {
+	OptionID string
+	Kind     string
+	Name     string
+}
+
+type acpPermRequest struct {
+	RawID   json.RawMessage
+	Options []acpPermissionOption
+}
+
 type acpSession struct {
 	kind         HarnessKind
 	pg           *procutil.ProcessGroup
@@ -298,7 +309,7 @@ type acpSession struct {
 	seq          atomic.Uint64
 	rpcSeq       atomic.Uint64
 	pendingRPC   map[string]chan rpcMessage
-	permRequests map[string]json.RawMessage
+	permRequests map[string]acpPermRequest
 	permMode     PermissionMode
 	nativeID     string
 	model        string
@@ -524,31 +535,20 @@ func (s *acpSession) RespondPermission(ctx context.Context, dec PermissionDecisi
 		return ctx.Err()
 	}
 	s.rpcMu.Lock()
-	rawID, ok := s.permRequests[dec.RequestID]
+	req, ok := s.permRequests[dec.RequestID]
 	delete(s.permRequests, dec.RequestID)
 	s.rpcMu.Unlock()
-	if !ok {
+	rawID := req.RawID
+	if !ok || len(rawID) == 0 {
 		rawID = json.RawMessage(fmt.Sprintf("%q", dec.RequestID))
 	}
 
-	outcome := "cancelled"
-	optionID := "reject_once"
-	if dec.Allow {
-		outcome = "selected"
-		if dec.Remember {
-			optionID = "allow_always"
-		} else {
-			optionID = "allow_once"
-		}
-	}
+	outcomeObj := buildACPPermissionOutcome(req.Options, dec.Allow, dec.Remember)
 	return s.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      rawID,
 		"result": map[string]any{
-			"outcome": map[string]any{
-				"outcome":  outcome,
-				"optionId": optionID,
-			},
+			"outcome": outcomeObj,
 		},
 	})
 }
@@ -737,8 +737,12 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 
 	case "session/request_permission":
 		reqID := strings.Trim(string(msg.ID), `" `)
+		opts := parseACPPermissionOptions(params["options"])
 		s.rpcMu.Lock()
-		s.permRequests[reqID] = append(json.RawMessage(nil), msg.ID...)
+		s.permRequests[reqID] = acpPermRequest{
+			RawID:   append(json.RawMessage(nil), msg.ID...),
+			Options: opts,
+		}
 		s.rpcMu.Unlock()
 		toolCall, _ := params["toolCall"].(map[string]any)
 		toolName := "tool"
@@ -747,8 +751,13 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 			if t, _ := toolCall["title"].(string); t != "" {
 				toolName = t
 			}
-			if b, err := json.Marshal(toolCall["rawInput"]); err == nil {
-				cmdOrPath = TruncatePreview(string(b), 512)
+			acpKind, _ := toolCall["kind"].(string)
+			srv, cleanTool := ParseMCPToolName(toolName)
+			sum := SummarizeToolCall(cleanTool, acpKind, srv, toolCall["rawInput"])
+			if sum.RawInput != "" {
+				cmdOrPath = TruncatePreview(sum.RawInput, 512)
+			} else if sum.InputSummary != "" {
+				cmdOrPath = TruncatePreview(sum.InputSummary, 512)
 			}
 		}
 		s.emit(AgentEvent{
@@ -928,4 +937,81 @@ func cleanupAllPaths(paths []string) {
 			_ = os.RemoveAll(p)
 		}
 	}
+}
+
+
+func parseACPPermissionOptions(raw any) []acpPermissionOption {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]acpPermissionOption, 0, len(arr))
+	for _, entry := range arr {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := firstStringVal(m, "optionId", "option_id", "id")
+		if id == "" {
+			continue
+		}
+		out = append(out, acpPermissionOption{
+			OptionID: id,
+			Kind:     strings.ToLower(firstStringVal(m, "kind", "type")),
+			Name:     firstStringVal(m, "name", "label"),
+		})
+	}
+	return out
+}
+
+func buildACPPermissionOutcome(options []acpPermissionOption, allow, remember bool) map[string]any {
+	findByKind := func(kinds ...string) string {
+		for _, want := range kinds {
+			for _, o := range options {
+				if o.Kind == want {
+					return o.OptionID
+				}
+			}
+		}
+		return ""
+	}
+	findByToken := func(tokens ...string) string {
+		for _, o := range options {
+			low := strings.ToLower(o.OptionID + " " + o.Name)
+			for _, tok := range tokens {
+				if strings.Contains(low, tok) {
+					return o.OptionID
+				}
+			}
+		}
+		return ""
+	}
+
+	if allow {
+		var id string
+		if remember {
+			id = findByKind("allow_always", "allow_once")
+		} else {
+			id = findByKind("allow_once", "allow_always")
+		}
+		if id == "" {
+			id = findByToken("allow", "proceed", "approve", "yes")
+		}
+		if id == "" {
+			if remember {
+				id = "allow_always"
+			} else {
+				id = "allow_once"
+			}
+		}
+		return map[string]any{"outcome": "selected", "optionId": id}
+	}
+
+	if id := findByKind("reject_once", "reject_always"); id != "" {
+		return map[string]any{"outcome": "selected", "optionId": id}
+	}
+	if id := findByToken("reject", "deny", "decline", "cancel", "no"); id != "" {
+		return map[string]any{"outcome": "selected", "optionId": id}
+	}
+	return map[string]any{"outcome": "cancelled"}
 }

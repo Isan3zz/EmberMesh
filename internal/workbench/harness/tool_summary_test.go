@@ -49,3 +49,29 @@ func TestFormatToolOutputUnwrapsJSON(t *testing.T) {
 		t.Fatalf("FormatToolOutput plain = %q", plain)
 	}
 }
+
+func TestBuildACPPermissionOutcomeMatchesRealOptionIDs(t *testing.T) {
+	// Real Google Antigravity (`agy acp`) sends optionId "allow" / "deny" with kind "allow_once" / "reject_once".
+	agyOpts := parseACPPermissionOptions([]any{
+		map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+		map[string]any{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+	})
+	allowOnce := buildACPPermissionOutcome(agyOpts, true, false)
+	if allowOnce["outcome"] != "selected" || allowOnce["optionId"] != "allow" {
+		t.Fatalf("agy allow_once = %+v, want selected/allow", allowOnce)
+	}
+	allowAlways := buildACPPermissionOutcome(agyOpts, true, true)
+	if allowAlways["outcome"] != "selected" || allowAlways["optionId"] != "allow" {
+		t.Fatalf("agy allow_always fallback = %+v, want selected/allow", allowAlways)
+	}
+	deny := buildACPPermissionOutcome(agyOpts, false, false)
+	if deny["outcome"] != "selected" || deny["optionId"] != "deny" {
+		t.Fatalf("agy deny = %+v, want selected/deny", deny)
+	}
+
+	// Empty options on deny must emit outcome=cancelled with NO invalid optionId field.
+	cancelled := buildACPPermissionOutcome(nil, false, false)
+	if cancelled["outcome"] != "cancelled" || cancelled["optionId"] != nil {
+		t.Fatalf("empty deny = %+v, want cancelled without optionId", cancelled)
+	}
+}
