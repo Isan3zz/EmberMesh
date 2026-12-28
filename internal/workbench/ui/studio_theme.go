@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui/markdown"
 
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
@@ -205,6 +207,46 @@ func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 func studioWithAlpha(c gfx.Color, alpha float32) gfx.Color {
 	c.Alpha = alpha
 	return c
+}
+
+func studioMarkdownLook(sp StudioPalette) markdown.Look {
+	look := markdown.Look{
+		Text:           sp.Ink1,
+		Muted:          sp.Ink2,
+		Link:           sp.AccSky,
+		CodeFill:       sp.BgCode,
+		InlineCodeFill: studioWithAlpha(sp.AccSky, 0.14),
+		Line:           sp.LineStrong,
+		Selection:      studioWithAlpha(sp.AccSky, 0.28),
+		Radius:         8,
+	}
+	if sp.IsDark {
+		look.Text = gfx.RGB(218, 222, 232) // #DADEE8 softer than pure white for better visual hierarchy
+		look.Code[components.CodeComment] = gfx.RGB(110, 118, 138)
+		look.Code[components.CodeString] = gfx.RGB(134, 239, 172)
+		look.Code[components.CodeNumber] = gfx.RGB(253, 186, 116)
+		look.Code[components.CodeKeyword] = gfx.RGB(196, 181, 253)
+		look.Code[components.CodeFunction] = gfx.RGB(125, 211, 252)
+		look.Code[components.CodeVariable] = gfx.RGB(253, 230, 138)
+		look.Code[components.CodeFlag] = gfx.RGB(103, 232, 249)
+		look.Code[components.CodeKey] = gfx.RGB(147, 197, 253)
+		look.Code[components.CodeAdded] = sp.AccEmerald
+		look.Code[components.CodeRemoved] = sp.AccRose
+		return look
+	}
+	look.Text = gfx.RGB(36, 41, 52) // #242934
+	look.InlineCodeFill = studioWithAlpha(sp.AccSky, 0.12)
+	look.Code[components.CodeComment] = gfx.RGB(110, 119, 129)
+	look.Code[components.CodeString] = gfx.RGB(17, 99, 41)
+	look.Code[components.CodeNumber] = gfx.RGB(149, 56, 0)
+	look.Code[components.CodeKeyword] = gfx.RGB(130, 80, 223)
+	look.Code[components.CodeFunction] = gfx.RGB(5, 80, 174)
+	look.Code[components.CodeVariable] = gfx.RGB(154, 103, 0)
+	look.Code[components.CodeFlag] = gfx.RGB(14, 116, 144)
+	look.Code[components.CodeKey] = gfx.RGB(10, 48, 105)
+	look.Code[components.CodeAdded] = sp.AccEmerald
+	look.Code[components.CodeRemoved] = sp.AccRose
+	return look
 }
 
 func formatResetCountdown(resetUnix int64) string {

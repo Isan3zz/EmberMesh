@@ -513,7 +513,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		if len(m.Segments) > 0 {
 			for i := 0; i < len(m.Segments); {
 				if m.Segments[i].Kind == SegmentText {
-					c.renderMarkdownBlock(fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState)
+					c.renderMarkdownBlock(sp, fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState)
 					i++
 					continue
 				}
@@ -530,7 +530,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			if len(m.Tools) > 0 {
 				c.renderToolTimeline(sp, m)
 			}
-			c.renderMarkdownBlock("回复正文 "+m.TurnID, m.Text, &m.mdState)
+			c.renderMarkdownBlock(sp, "回复正文 "+m.TurnID, m.Text, &m.mdState)
 		}
 
 		for i := range m.Permissions {
@@ -720,15 +720,16 @@ func (c *StudioController) renderThinkingBlock(sp StudioPalette, hitKey, text, k
 	}
 }
 
-func (c *StudioController) renderMarkdownBlock(label, text string, statePtr **markdown.State) {
+func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text string, statePtr **markdown.State) {
 	if text == "" {
 		return
 	}
 	if *statePtr == nil {
 		*statePtr = &markdown.State{
-			Style: markdown.Style{Size: 13.5, LineHeight: 22, Highlight: c.hooks.HighlightCode},
+			Style: markdown.Style{Size: 13.5, LineHeight: 22, FillTables: true, Highlight: c.hooks.HighlightCode},
 		}
 	}
+	(*statePtr).Look = studioMarkdownLook(sp)
 	(*statePtr).Source = text
 	h := (*statePtr).Height()
 	if h <= 0 {
