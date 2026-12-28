@@ -443,7 +443,11 @@ func (s *Store) ForkThread(srcID, newTitle, workDir, workBranch string, mode Wor
 	}
 	title := strings.TrimSpace(newTitle)
 	if title == "" {
-		title = strings.TrimSpace(src.Title) + " (Fork)"
+		baseTitle := strings.TrimSpace(src.Title)
+		if baseTitle == "" {
+			baseTitle = "新对话"
+		}
+		title = baseTitle + " (Fork)"
 	}
 	cloned := src
 	cloned.ID = NewID("thr")
@@ -468,8 +472,21 @@ func (s *Store) ForkThread(srcID, newTitle, workDir, workBranch string, mode Wor
 	if err != nil {
 		return ThreadMeta{}, err
 	}
-	if raw, readErr := os.ReadFile(s.threadLogPath(srcID)); readErr == nil && len(raw) > 0 {
-		_ = os.WriteFile(s.threadLogPath(saved.ID), raw, 0o600)
+	s.mu.Lock()
+	raw, readErr := os.ReadFile(s.threadLogPath(srcID))
+	var writeErr error
+	if readErr == nil && len(raw) > 0 {
+		dstPath := s.threadLogPath(saved.ID)
+		if mkErr := os.MkdirAll(filepath.Dir(dstPath), 0o700); mkErr != nil {
+			writeErr = mkErr
+		} else {
+			writeErr = os.WriteFile(dstPath, raw, 0o600)
+		}
+	}
+	s.mu.Unlock()
+	if writeErr != nil {
+		_ = s.DeleteThread(saved.ID)
+		return ThreadMeta{}, fmt.Errorf("copy forked thread history: %w", writeErr)
 	}
 	return saved, nil
 }

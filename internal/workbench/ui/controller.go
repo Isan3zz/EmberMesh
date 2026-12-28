@@ -558,7 +558,8 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" {
+	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" &&
+		!c.state.ShowSettingsModal && !c.state.ShowNewProjectDlg && !c.state.ShowAddAgentDlg && !c.state.ShowCloseConfirm && c.state.PendingCompliance == nil {
 		c.commitRenameThread(c.state.RenamingThreadID)
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
@@ -595,6 +596,8 @@ func (c *StudioController) switchAgent(agentKind string) {
 	c.state.ActiveAgentKind = agentKind
 	c.state.ActiveThreadID = ""
 	c.closeComputePopover()
+	c.closeThreadMenu()
+	c.state.RenamingThreadID = ""
 	c.state.ShowPermissionPopover = false
 	ag := c.state.activeAgent()
 	if fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey); len(fams) > 0 {
@@ -619,6 +622,8 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 		c.selectDraftProject(c.state.Projects[0].ID)
 	}
 	c.state.ActiveThreadID = ""
+	c.closeThreadMenu()
+	c.state.RenamingThreadID = ""
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -632,6 +637,8 @@ func (c *StudioController) selectThread(threadID string) {
 	}
 	c.ensureThreadMessagesLoaded(threadID)
 	c.closeComputePopover()
+	c.closeThreadMenu()
+	c.state.RenamingThreadID = ""
 	c.state.ShowPermissionPopover = false
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
@@ -1324,6 +1331,9 @@ func (c *StudioController) commitRenameThread(threadID string) {
 	}
 	for i := range c.state.Threads {
 		if c.state.Threads[i].ID == threadID {
+			if c.state.Threads[i].Title == title {
+				return
+			}
 			c.state.Threads[i].Title = title
 			if c.st != nil {
 				_ = c.st.MutateThread(threadID, func(th *store.ThreadMeta) {
@@ -1386,6 +1396,8 @@ func (c *StudioController) finishForkThread(srcID string, forked *store.ThreadMe
 }
 
 func (c *StudioController) openSettingsModal(tab SettingsTab) {
+	c.closeThreadMenu()
+	c.state.RenamingThreadID = ""
 	c.state.SettingsTab = tab
 	c.state.ShowSettingsModal = true
 	if c.settingsHost != nil {

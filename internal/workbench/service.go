@@ -312,12 +312,14 @@ func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, err
 				base = src.BaseBranch
 			}
 			prefs := s.st.Preferences()
-			if newDir, newBr, err := worktree.MaterializeWorkspace(
+			newDir, newBr, err := worktree.MaterializeWorkspace(
 				s.ctx, proj, store.NewID("thr"), title, base, store.WorkspaceModeWorktree, prefs.DefaultWorktreeRoot, s.dataDir,
-			); err == nil {
-				workDir = newDir
-				workBranch = newBr
+			)
+			if err != nil {
+				return nil, fmt.Errorf("创建分叉 Worktree 失败: %w", err)
 			}
+			workDir = newDir
+			workBranch = newBr
 		}
 	}
 
@@ -624,10 +626,20 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			nowEv := time.Now()
 			segIdx, created := turnBuf.AppendThinkingDelta(ev.ThinkingKind, ev.Delta, nowEv)
 			seg := turnBuf.Segments[segIdx]
+			var prevSeg *wbui.TurnSegment
+			if created && segIdx > 0 {
+				p := turnBuf.Segments[segIdx-1]
+				if p.Kind == wbui.SegmentThinking || p.Kind == wbui.SegmentText {
+					prevSeg = &p
+				}
+			}
 			evCopy := ev
 			s.withCtrl(func(c *wbui.StudioController) {
 				apply := func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if prevSeg != nil {
+						msg.SetSegmentContent(segIdx-1, prevSeg.Kind, prevSeg.ThinkingKind, prevSeg.Text, nowEv)
+					}
 					msg.SetSegmentContent(segIdx, wbui.SegmentThinking, seg.ThinkingKind, seg.Text, nowEv)
 				}
 				if created {
@@ -662,10 +674,20 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				continue
 			}
 			segText := turnBuf.Segments[segIdx].Text
+			var prevSeg *wbui.TurnSegment
+			if created && segIdx > 0 {
+				p := turnBuf.Segments[segIdx-1]
+				if p.Kind == wbui.SegmentThinking || p.Kind == wbui.SegmentText {
+					prevSeg = &p
+				}
+			}
 			evCopy := ev
 			s.withCtrl(func(c *wbui.StudioController) {
 				apply := func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if prevSeg != nil {
+						msg.SetSegmentContent(segIdx-1, prevSeg.Kind, prevSeg.ThinkingKind, prevSeg.Text, nowEv)
+					}
 					msg.SetSegmentContent(segIdx, wbui.SegmentText, "", segText, nowEv)
 				}
 				if created {
@@ -722,9 +744,11 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 
 		case harness.EventPermissionRequest:
 			evCopy := ev
+			nowPerm := time.Now()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					msg.CollapseOpenThinking(nowPerm)
 					if !msg.ThinkingUserToggled {
 						msg.ThinkingExpanded = false
 					}

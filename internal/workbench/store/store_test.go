@@ -170,4 +170,17 @@ func TestStorePinRenameAndForkThread(t *testing.T) {
 	if err != nil || len(forkEvs) != 1 || forkEvs[0].Type != "user_message" {
 		t.Fatalf("expected forked JSONL history copied, got %+v err=%v", forkEvs, err)
 	}
+
+	// Empty title fallback must produce "新对话 (Fork)" without leading whitespace.
+	untitled, err := st.UpsertThread(ThreadMeta{AgentKind: "codex", Title: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untitledFork, err := st.ForkThread(untitled.ID, "", "", "", WorkspaceModeDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untitledFork.Title != "新对话 (Fork)" {
+		t.Fatalf("expected fallback fork title %q, got %q", "新对话 (Fork)", untitledFork.Title)
+	}
 }

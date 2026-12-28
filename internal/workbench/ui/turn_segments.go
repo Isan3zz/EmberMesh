@@ -2,7 +2,8 @@ package ui
 
 import "time"
 
-func (m *ChatMessage) collapseOpenThinking(now time.Time) {
+// CollapseOpenThinking freezes duration and collapses non-user-toggled thinking segments.
+func (m *ChatMessage) CollapseOpenThinking(now time.Time) {
 	for i := range m.Segments {
 		seg := &m.Segments[i]
 		if seg.Kind != SegmentThinking {
@@ -62,7 +63,7 @@ func (m *ChatMessage) AppendTextDelta(delta string, now time.Time) (int, bool) {
 		}
 		return -1, false
 	}
-	m.collapseOpenThinking(now)
+	m.CollapseOpenThinking(now)
 	if len(m.Segments) > 0 && m.Segments[len(m.Segments)-1].Kind == SegmentText {
 		m.Segments[len(m.Segments)-1].Text += delta
 		return len(m.Segments) - 1, false
@@ -80,7 +81,7 @@ func (m *ChatMessage) SetSegmentContent(segIdx int, kind TurnSegmentKind, thinkK
 		return
 	}
 	if kind == SegmentText {
-		m.collapseOpenThinking(now)
+		m.CollapseOpenThinking(now)
 	}
 	for len(m.Segments) <= segIdx {
 		m.Segments = append(m.Segments, TurnSegment{Kind: kind, StartedAt: now})
@@ -93,7 +94,7 @@ func (m *ChatMessage) SetSegmentContent(segIdx int, kind TurnSegmentKind, thinkK
 			seg.ThinkingKind = "redacted"
 		} else if content != "" {
 			seg.ThinkingKind = "text"
-			if m.Streaming && !seg.ThinkingUserToggled {
+			if m.Streaming && !seg.ThinkingUserToggled && segIdx == len(m.Segments)-1 {
 				seg.ThinkingExpanded = true
 			}
 		} else if seg.ThinkingKind == "" && thinkKind != "" {
@@ -104,7 +105,7 @@ func (m *ChatMessage) SetSegmentContent(segIdx int, kind TurnSegmentKind, thinkK
 
 // UpsertToolStart inserts or updates a tool step inside the chronological tool segment.
 func (m *ChatMessage) UpsertToolStart(item ToolCardItem, now time.Time) {
-	m.collapseOpenThinking(now)
+	m.CollapseOpenThinking(now)
 	for si := range m.Segments {
 		if m.Segments[si].Kind != SegmentTools {
 			continue
@@ -172,7 +173,7 @@ func (m *ChatMessage) CompleteToolResult(key string, isError bool, output string
 // FinalizeSegments marks the turn complete and collapses non-user-toggled thinking blocks.
 func (m *ChatMessage) FinalizeSegments(now time.Time) {
 	m.Streaming = false
-	m.collapseOpenThinking(now)
+	m.CollapseOpenThinking(now)
 }
 
 // HasRunningTool reports whether any tool step in Segments or legacy Tools is still running.
@@ -214,16 +215,26 @@ func (m *ChatMessage) SnapshotSegments() []TurnSegment {
 	return out
 }
 
-// CloneForFork returns a detached deep copy of ChatMessage for forked threads.
+// CloneForFork returns a detached deep copy of ChatMessage for forked threads,
+// stripping active streaming/pending-approval state so forks never spin indefinitely.
 func (m *ChatMessage) CloneForFork() *ChatMessage {
 	cp := *m
+	cp.Streaming = false
+	cp.ThinkingExpanded = false
+	cp.ThinkingUserToggled = false
 	cp.mdState = nil
 	cp.Segments = m.SnapshotSegments()
+	for si := range cp.Segments {
+		for ti := range cp.Segments[si].Tools {
+			cp.Segments[si].Tools[ti].Done = true
+		}
+	}
 	if len(m.Tools) > 0 {
 		cp.Tools = append([]ToolCardItem(nil), m.Tools...)
+		for ti := range cp.Tools {
+			cp.Tools[ti].Done = true
+		}
 	}
-	if len(m.Permissions) > 0 {
-		cp.Permissions = append([]PermissionCardItem(nil), m.Permissions...)
-	}
+	cp.Permissions = nil
 	return &cp
 }

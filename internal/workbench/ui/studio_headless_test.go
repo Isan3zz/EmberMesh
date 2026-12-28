@@ -946,4 +946,22 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	if len(replayed) != 1 || len(replayed[0].Segments) != 6 || replayed[0].Segments[2].Text != "我看到配置里有旧字段，接下来我运行测试确认。" || replayed[0].Segments[5].Text != "全部修复并验证通过。" {
 		t.Fatalf("unexpected replayed interleaved segments: %+v", replayed)
 	}
+
+	// Regression: late coalesced update to an earlier thinking segment must NOT re-expand it,
+	// and CloneForFork must strip active streaming/pending permissions.
+	live := &ChatMessage{TurnID: "turn_live", Role: "assistant", Streaming: true, StartedAt: t0}
+	live.AppendThinkingDelta("text", "第一段思考", t0)
+	live.UpsertToolStart(ToolCardItem{Key: "k1", ToolKind: "shell", ToolName: "run_command", InputSummary: "echo hi"}, t0.Add(time.Second))
+	live.Permissions = []PermissionCardItem{{RequestID: "p1", ToolName: "run_command"}}
+	if live.Segments[0].ThinkingExpanded {
+		t.Fatal("expected earlier thinking segment collapsed once tool starts")
+	}
+	live.SetSegmentContent(0, SegmentThinking, "text", "第一段思考补全", t0.Add(2*time.Second))
+	if live.Segments[0].ThinkingExpanded {
+		t.Fatal("late update to non-last thinking segment must not re-expand it")
+	}
+	cloned := live.CloneForFork()
+	if cloned.Streaming || len(cloned.Permissions) != 0 || !cloned.Segments[1].Tools[0].Done {
+		t.Fatalf("CloneForFork leaked active runtime state: streaming=%v perms=%d toolDone=%v", cloned.Streaming, len(cloned.Permissions), cloned.Segments[1].Tools[0].Done)
+	}
 }
