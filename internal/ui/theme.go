@@ -118,26 +118,26 @@ func BuildTheme(isDark bool) (gfx.Theme, EmberPalette) {
 	if isDark {
 		t := gfx.DarkTheme()
 		t.Metrics = t.Metrics.WithDensity(gfx.DensityCompact)
-		t.Background = gfx.RGB(9, 9, 11) // #09090B
-		t.Foreground = gfx.RGB(250, 250, 250)
-		t.Card = gfx.RGB(17, 17, 20)
-		t.CardForeground = gfx.RGB(250, 250, 250)
-		t.CardElevated = gfx.RGB(24, 24, 28)
-		t.Popover = gfx.RGB(17, 17, 20)
-		t.PopoverForeground = gfx.RGB(250, 250, 250)
-		t.Muted = gfx.RGB(30, 30, 34)
-		t.MutedForeground = gfx.RGB(161, 161, 170)
-		t.Border = gfx.RGBA(255, 255, 255, 0.08)
-		t.Hover = gfx.RGBA(255, 255, 255, 0.06)
-		t.Input = gfx.RGBA(255, 255, 255, 0.11)
-		t.Primary = gfx.RGB(244, 244, 245)
-		t.PrimaryForeground = gfx.RGB(9, 9, 11)
-		t.Secondary = gfx.RGB(39, 39, 42)
-		t.SecondaryForeground = gfx.RGB(244, 244, 245)
-		t.Success = gfx.RGB(52, 211, 153)
-		t.Warning = gfx.RGB(251, 191, 36)
-		t.Danger = gfx.RGB(251, 113, 133)
-		t.Info = gfx.RGB(56, 189, 248)
+		t.Background = gfx.RGB(20, 19, 20) // #141314 Volcanic Carbon
+		t.Foreground = gfx.RGB(245, 241, 240)
+		t.Card = gfx.RGB(28, 27, 29)
+		t.CardForeground = gfx.RGB(245, 241, 240)
+		t.CardElevated = gfx.RGB(36, 34, 37)
+		t.Popover = gfx.RGB(35, 33, 36)
+		t.PopoverForeground = gfx.RGB(245, 241, 240)
+		t.Muted = gfx.RGB(43, 41, 45)
+		t.MutedForeground = gfx.RGB(169, 161, 160)
+		t.Border = gfx.RGBA(255, 240, 236, 0.10)
+		t.Hover = gfx.RGBA(255, 240, 236, 0.06)
+		t.Input = gfx.RGBA(255, 240, 236, 0.12)
+		t.Primary = gfx.RGB(245, 241, 240)
+		t.PrimaryForeground = gfx.RGB(20, 19, 20)
+		t.Secondary = gfx.RGB(43, 41, 45)
+		t.SecondaryForeground = gfx.RGB(245, 241, 240)
+		t.Success = gfx.RGB(74, 222, 128)
+		t.Warning = gfx.RGB(232, 164, 76)
+		t.Danger = gfx.RGB(232, 122, 130)
+		t.Info = gfx.RGB(108, 182, 232)
 		t.Metrics.ControlHeight = 28
 		t.Metrics.RadiusControl = 6
 		t.Metrics.RadiusSurface = 11
@@ -148,27 +148,27 @@ func BuildTheme(isDark bool) (gfx.Theme, EmberPalette) {
 
 		pal := EmberPalette{
 			IsDark:            true,
-			BgCanvas:          gfx.RGB(9, 9, 11),
-			BgHeader:          gfx.RGB(9, 9, 11),
-			BgFooter:          gfx.RGB(9, 9, 11),
-			BgModal:           gfx.RGB(17, 17, 20),
+			BgCanvas:          gfx.RGB(20, 19, 20),
+			BgHeader:          gfx.RGB(20, 19, 20),
+			BgFooter:          gfx.RGB(20, 19, 20),
+			BgModal:           gfx.RGB(28, 27, 29),
 			ModalBackdrop:     gfx.RGBA(0, 0, 0, 0.78),
-			SurfaceCard:       gfx.RGBA(255, 255, 255, 0.025),
-			SurfaceSubtle:     gfx.RGBA(255, 255, 255, 0.02),
-			SurfaceHover:      gfx.RGBA(255, 255, 255, 0.05),
-			SurfaceActive:     gfx.RGBA(255, 255, 255, 0.055),
-			SegTrackBg:        gfx.RGBA(255, 255, 255, 0.035),
-			SegActiveBg:       gfx.RGB(39, 39, 42),
-			CodeBlockBg:       gfx.RGBA(0, 0, 0, 0.48),
-			BorderSubtle:      gfx.RGBA(255, 255, 255, 0.06),
-			BorderCard:        gfx.RGBA(255, 255, 255, 0.075),
-			BorderActive:      gfx.RGBA(255, 255, 255, 0.17),
-			TextPrimary:       gfx.RGB(250, 250, 250),
-			TextSecondary:     gfx.RGB(212, 212, 216),
-			TextMuted:         gfx.RGB(113, 113, 122),
-			PrimaryBtnBg:      gfx.RGB(244, 244, 245),
-			PrimaryBtnHoverBg: gfx.RGB(255, 255, 255),
-			PrimaryBtnFg:      gfx.RGB(9, 9, 11),
+			SurfaceCard:       gfx.RGBA(255, 240, 236, 0.035),
+			SurfaceSubtle:     gfx.RGBA(255, 240, 236, 0.025),
+			SurfaceHover:      gfx.RGBA(255, 240, 236, 0.055),
+			SurfaceActive:     gfx.RGBA(255, 240, 236, 0.075),
+			SegTrackBg:        gfx.RGBA(255, 240, 236, 0.04),
+			SegActiveBg:       gfx.RGB(43, 41, 45),
+			CodeBlockBg:       gfx.RGB(19, 18, 20),
+			BorderSubtle:      gfx.RGBA(255, 240, 236, 0.065),
+			BorderCard:        gfx.RGBA(255, 240, 236, 0.09),
+			BorderActive:      gfx.RGBA(255, 240, 236, 0.17),
+			TextPrimary:       gfx.RGB(245, 241, 240),
+			TextSecondary:     gfx.RGB(217, 211, 210),
+			TextMuted:         gfx.RGB(120, 112, 112),
+			PrimaryBtnBg:      gfx.RGB(245, 241, 240),
+			PrimaryBtnHoverBg: gfx.RGB(255, 252, 250),
+			PrimaryBtnFg:      gfx.RGB(20, 19, 20),
 			EmeraldText:       gfx.RGB(52, 211, 153),
 			EmeraldBar:        gfx.RGB(52, 211, 153),
 			EmeraldSoftBg:     gfx.RGBA(16, 185, 129, 0.12),
