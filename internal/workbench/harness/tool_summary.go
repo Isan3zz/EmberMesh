@@ -2,7 +2,6 @@ package harness
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 )
 
@@ -246,7 +245,7 @@ func compactToolPath(raw string) string {
 	if p == "" {
 		return ""
 	}
-	clean := filepath.ToSlash(p)
+	clean := strings.ReplaceAll(p, "\\", "/")
 	parts := strings.Split(clean, "/")
 	var nonEmpty []string
 	for _, seg := range parts {

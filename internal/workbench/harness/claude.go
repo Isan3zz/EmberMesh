@@ -206,18 +206,18 @@ type claudeSession struct {
 	events       chan AgentEvent
 	doneCh       chan struct{}
 
-	writeMu  sync.Mutex
-	stateMu  sync.Mutex
+	writeMu    sync.Mutex
+	stateMu    sync.Mutex
 	seq        atomic.Uint64
 	reqSeq     atomic.Uint64
 	permInputs map[string]any
 	permMode   PermissionMode
-	nativeID string
-	model    string
-	pendingM string
-	turnID   string
-	inTurn   bool
-	closed   bool
+	nativeID   string
+	model      string
+	pendingM   string
+	turnID     string
+	inTurn     bool
+	closed     bool
 }
 
 func (s *claudeSession) Events() <-chan AgentEvent { return s.events }

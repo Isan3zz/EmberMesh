@@ -939,7 +939,6 @@ func cleanupAllPaths(paths []string) {
 	}
 }
 
-
 func parseACPPermissionOptions(raw any) []acpPermissionOption {
 	arr, ok := raw.([]any)
 	if !ok || len(arr) == 0 {
