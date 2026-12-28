@@ -15,6 +15,7 @@ type StoredUserMessage struct {
 
 // StoredAssistantMessage is the JSON payload persisted for Type="assistant_message" on turn completion.
 type StoredAssistantMessage struct {
+	Segments           []TurnSegment            `json:"segments,omitempty"`
 	Text               string                   `json:"text,omitempty"`
 	Thinking           string                   `json:"thinking,omitempty"`
 	ThinkingKind       string                   `json:"thinking_kind,omitempty"`
@@ -44,7 +45,7 @@ func ReplayStoredEvents(events []store.StoredEvent) []*ChatMessage {
 	}
 	out := msgs[:0]
 	for _, m := range msgs {
-		if m.Role == "assistant" && m.Text == "" && m.Thinking == "" && m.ThinkingKind == "" && len(m.Tools) == 0 && m.ExitBanner == "" && m.Attribution == nil {
+		if m.Role == "assistant" && len(m.Segments) == 0 && m.Text == "" && m.Thinking == "" && m.ThinkingKind == "" && len(m.Tools) == 0 && m.ExitBanner == "" && m.Attribution == nil {
 			continue
 		}
 		out = append(out, m)
@@ -136,13 +137,17 @@ func applyStoredAssistantEvent(findAssistant func(string) *ChatMessage, ev store
 	switch ev.Type {
 	case "turn_checkpoint":
 		var cp struct {
-			Text     string `json:"text"`
-			Thinking string `json:"thinking"`
+			Segments []TurnSegment `json:"segments,omitempty"`
+			Text     string        `json:"text"`
+			Thinking string        `json:"thinking"`
 		}
 		if json.Unmarshal(ev.Payload, &cp) != nil {
 			return
 		}
 		m := findAssistant(ev.TurnID)
+		if len(cp.Segments) > 0 {
+			m.Segments = cp.Segments
+		}
 		if cp.Text != "" {
 			m.Text = cp.Text
 		}
@@ -158,6 +163,10 @@ func applyStoredAssistantEvent(findAssistant func(string) *ChatMessage, ev store
 		}
 		m := findAssistant(ev.TurnID)
 		m.Streaming = false
+		if len(p.Segments) > 0 {
+			m.Segments = p.Segments
+			m.Tools = nil
+		}
 		if p.Text != "" {
 			m.Text = p.Text
 		}

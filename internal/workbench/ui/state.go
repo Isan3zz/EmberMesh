@@ -133,10 +133,35 @@ type QuotaAttributionBadge struct {
 	FailoverCount      int
 }
 
+// TurnSegmentKind classifies an ordered segment within an interleaved assistant turn.
+type TurnSegmentKind string
+
+const (
+	SegmentThinking TurnSegmentKind = "thinking"
+	SegmentText     TurnSegmentKind = "text"
+	SegmentTools    TurnSegmentKind = "tools"
+)
+
+// TurnSegment represents one chronological block (thinking, tool burst, or text prose) inside a turn.
+type TurnSegment struct {
+	Kind                TurnSegmentKind `json:"kind"`
+	Text                string          `json:"text,omitempty"`
+	ThinkingKind        string          `json:"thinking_kind,omitempty"`
+	ThinkingDurationMs  int64           `json:"thinking_duration_ms,omitempty"`
+	ThinkingExpanded    bool            `json:"-"`
+	ThinkingUserToggled bool            `json:"-"`
+	StartedAt           time.Time       `json:"-"`
+	Tools               []ToolCardItem  `json:"tools,omitempty"`
+	ToolsExpanded       bool            `json:"-"`
+
+	mdState *markdown.State
+}
+
 // ChatMessage represents one rendered turn block in the conversation stream.
 type ChatMessage struct {
 	TurnID              string
 	Role                string // "user" | "assistant" | "system"
+	Segments            []TurnSegment
 	Thinking            string
 	ThinkingKind        string // "text" | "redacted" | "empty"
 	ThinkingExpanded    bool

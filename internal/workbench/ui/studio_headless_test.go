@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -893,5 +894,56 @@ func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
 	})
 	if !studioHasText(driver, "正在思考并整理回复…") {
 		t.Fatal("expected post-tool thinking/synthesis progress indicator before reply text arrives")
+	}
+}
+
+func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "排查并修复配置"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+
+	t0 := time.Now()
+	msg := &ChatMessage{TurnID: "turn_interleaved", Role: "assistant", Streaming: true, StartedAt: t0}
+	msg.AppendThinkingDelta("text", "先检查配置文件", t0)
+	msg.UpsertToolStart(ToolCardItem{Key: "t1", ToolKind: "read", ToolName: "read_file", InputSummary: "config.yaml"}, t0.Add(time.Second))
+	msg.CompleteToolResult("t1", false, "ok", 120, t0.Add(2*time.Second))
+	msg.AppendTextDelta("我看到配置里有旧字段，接下来我运行测试确认。", t0.Add(3*time.Second))
+	msg.AppendThinkingDelta("text", "准备执行单元测试", t0.Add(4*time.Second))
+	msg.UpsertToolStart(ToolCardItem{Key: "t2", ToolKind: "shell", ToolName: "run_command", InputSummary: "go test ./..."}, t0.Add(5*time.Second))
+	msg.CompleteToolResult("t2", false, "PASS", 340, t0.Add(6*time.Second))
+	msg.AppendTextDelta("全部修复并验证通过。", t0.Add(7*time.Second))
+	msg.FinalizeSegments(t0.Add(8 * time.Second))
+
+	if len(msg.Segments) != 6 {
+		t.Fatalf("expected 6 interleaved segments, got %d: %+v", len(msg.Segments), msg.Segments)
+	}
+
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	bThink1 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_0")
+	bTool1 := studioHitBounds(t, driver, "工具调用 t1")
+	bThink2 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_3")
+	bTool2 := studioHitBounds(t, driver, "工具调用 t2")
+	if !(bThink1.Y < bTool1.Y && bTool1.Y < bThink2.Y && bThink2.Y < bTool2.Y) {
+		t.Fatalf("expected strictly increasing Y order, got think1=%.1f tool1=%.1f think2=%.1f tool2=%.1f", bThink1.Y, bTool1.Y, bThink2.Y, bTool2.Y)
+	}
+	if !studioHasText(driver, "我看到配置里有旧字段") || !studioHasText(driver, "全部修复并验证通过") {
+		t.Fatal("expected both intermediate prose and final reply rendered")
+	}
+
+	// Verify persistence round-trip preserves exact 6-segment order.
+	raw, _ := json.Marshal(StoredAssistantMessage{Segments: msg.SnapshotSegments()})
+	replayed := ReplayStoredEvents([]store.StoredEvent{{Type: "assistant_message", TurnID: "turn_interleaved", Payload: raw}})
+	if len(replayed) != 1 || len(replayed[0].Segments) != 6 || replayed[0].Segments[2].Text != "我看到配置里有旧字段，接下来我运行测试确认。" || replayed[0].Segments[5].Text != "全部修复并验证通过。" {
+		t.Fatalf("unexpected replayed interleaved segments: %+v", replayed)
 	}
 }

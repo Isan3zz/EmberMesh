@@ -1375,9 +1375,7 @@ func (c *StudioController) finishForkThread(srcID string, forked *store.ThreadMe
 			if m == nil {
 				continue
 			}
-			cp := *m
-			cp.mdState = nil
-			clones = append(clones, &cp)
+			clones = append(clones, m.CloneForFork())
 		}
 		c.state.MessagesByThread[forked.ID] = clones
 		c.state.LoadedThreads[forked.ID] = true

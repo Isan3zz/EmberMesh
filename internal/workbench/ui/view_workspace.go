@@ -490,7 +490,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		return
 	}
 
-	// Assistant editorial frameless turn block (matching prototype & Codex/Antigravity)
+	// Assistant editorial frameless turn block (interleaved segments in true chronological order)
 	hasPendingPerm := false
 	for i := range m.Permissions {
 		if !m.Permissions[i].Resolved && !m.Permissions[i].Cancelled {
@@ -498,75 +498,9 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			break
 		}
 	}
-	hasRunningTool := false
-	for i := range m.Tools {
-		if !m.Tools[i].Done {
-			hasRunningTool = true
-			break
-		}
-	}
+	hasRunningTool := m.HasRunningTool()
 
 	ui.Column().FillWidth().Gap(10).Children(func() {
-		if m.Streaming && m.Text == "" && len(m.Tools) == 0 && len(m.Permissions) == 0 {
-			if m.Thinking != "" {
-				chev := emui.IconChevronRight
-				if m.ThinkingExpanded {
-					chev = emui.IconChevronDown
-				}
-				thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
-					Hit(ui.ID(), "展开思考过程 "+m.TurnID).
-					Hover(ui.Look{}.Background(sp.BgHover))
-				thinkHdr.Children(func() {
-					ui.Spinner().Size(12, 12)
-					ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
-					ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
-				})
-				if thinkHdr.Clicked() {
-					m.ThinkingExpanded = !m.ThinkingExpanded
-					m.ThinkingUserToggled = true
-				}
-				if m.ThinkingExpanded {
-					ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
-						ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
-						ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
-					})
-				}
-			} else {
-				ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
-					ui.Spinner().Size(13, 13)
-					ui.Text("思考中…").FontSize(12).Color(sp.Ink3)
-				})
-			}
-		} else if m.Thinking != "" || m.ThinkingKind == "redacted" {
-			chev := emui.IconChevronRight
-			if m.ThinkingExpanded {
-				chev = emui.IconChevronDown
-			}
-			thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
-				Hit(ui.ID(), "展开思考过程 "+m.TurnID).
-				Hover(ui.Look{}.Background(sp.BgHover))
-			thinkHdr.Children(func() {
-				ui.Icon(chev).Size(12, 12).Color(sp.Ink3)
-				lbl := "已思考"
-				if m.ThinkingKind == "redacted" {
-					lbl = "已思考（加密推理过程）"
-				} else if m.ThinkingDurationMs >= 500 {
-					lbl = fmt.Sprintf("已思考 · %.1fs", float64(m.ThinkingDurationMs)/1000.0)
-				}
-				ui.Text(lbl).FontSize(12).Color(sp.Ink3)
-			})
-			if thinkHdr.Clicked() && m.ThinkingKind != "redacted" {
-				m.ThinkingExpanded = !m.ThinkingExpanded
-				m.ThinkingUserToggled = true
-			}
-			if m.ThinkingExpanded && m.Thinking != "" {
-				ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
-					ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
-					ui.Wrap(m.Thinking).FontSize(12).LineHeight(19).Color(sp.Ink3)
-				})
-			}
-		}
-
 		for _, fo := range m.Failovers {
 			ui.Row().FillWidth().PadX(12).PadY(8).Radius(10).Items(ui.Center).Gap(8).
 				Background(sp.TintAmber).
@@ -576,32 +510,30 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				})
 		}
 
-		if len(m.Tools) > 0 {
-			c.renderToolTimeline(sp, m)
+		if len(m.Segments) > 0 {
+			for i := range m.Segments {
+				seg := &m.Segments[i]
+				switch seg.Kind {
+				case SegmentThinking:
+					isLive := m.Streaming && !hasPendingPerm && i == len(m.Segments)-1
+					c.renderThinkingBlock(sp, fmt.Sprintf("%s_%d", m.TurnID, i), seg.Text, seg.ThinkingKind, seg.ThinkingDurationMs, isLive, &seg.ThinkingExpanded, &seg.ThinkingUserToggled)
+				case SegmentTools:
+					c.renderToolSlice(sp, seg.Tools, &seg.ToolsExpanded, fmt.Sprintf("%s_%d", m.TurnID, i))
+				case SegmentText:
+					c.renderMarkdownBlock(fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), seg.Text, &seg.mdState)
+				}
+			}
+		} else {
+			liveTopThink := m.Streaming && m.Text == "" && len(m.Tools) == 0 && len(m.Permissions) == 0
+			c.renderThinkingBlock(sp, m.TurnID, m.Thinking, m.ThinkingKind, m.ThinkingDurationMs, liveTopThink, &m.ThinkingExpanded, &m.ThinkingUserToggled)
+			if len(m.Tools) > 0 {
+				c.renderToolTimeline(sp, m)
+			}
+			c.renderMarkdownBlock("回复正文 "+m.TurnID, m.Text, &m.mdState)
 		}
 
 		for i := range m.Permissions {
 			c.renderPermissionCard(pal, sp, th, &m.Permissions[i])
-		}
-
-		if m.Text != "" {
-			if m.mdState == nil {
-				m.mdState = &markdown.State{
-					Style: markdown.Style{
-						Size:       13.5,
-						LineHeight: 22,
-						Highlight:  c.hooks.HighlightCode,
-					},
-				}
-			}
-			m.mdState.Source = m.Text
-			h := m.mdState.Height()
-			if h <= 0 {
-				estLines := strings.Count(m.Text, "\n") + 2
-				h = float32(estLines) * 24
-				c.wake.Invalidate()
-			}
-			markdown.View("回复正文 "+m.TurnID, m.mdState).FillWidth().Height(h)
 		}
 
 		if m.Streaming && !hasPendingPerm {
@@ -630,6 +562,69 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 	})
 }
 
+func (c *StudioController) renderThinkingBlock(sp StudioPalette, hitKey, text, kind string, durationMs int64, live bool, expanded, userToggled *bool) {
+	if text == "" && kind != "redacted" {
+		if live {
+			ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
+				ui.Spinner().Size(13, 13)
+				ui.Text("思考中…").FontSize(12).Color(sp.Ink3)
+			})
+		}
+		return
+	}
+	chev := emui.IconChevronRight
+	if *expanded {
+		chev = emui.IconChevronDown
+	}
+	thinkHdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+		Hit(ui.ID(), "展开思考过程 "+hitKey).
+		Hover(ui.Look{}.Background(sp.BgHover))
+	thinkHdr.Children(func() {
+		if live {
+			ui.Spinner().Size(12, 12)
+			ui.Text("思考中…").FontSize(12).Color(sp.Ink2)
+			ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
+			return
+		}
+		ui.Icon(chev).Size(12, 12).Color(sp.Ink3)
+		lbl := "已思考"
+		if kind == "redacted" {
+			lbl = "已思考（加密推理过程）"
+		} else if durationMs >= 500 {
+			lbl = fmt.Sprintf("已思考 · %.1fs", float64(durationMs)/1000.0)
+		}
+		ui.Text(lbl).FontSize(12).Color(sp.Ink3)
+	})
+	if thinkHdr.Clicked() && kind != "redacted" {
+		*expanded = !*expanded
+		*userToggled = true
+	}
+	if *expanded && text != "" {
+		ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
+			ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
+			ui.Wrap(text).FontSize(12).LineHeight(19).Color(sp.Ink3)
+		})
+	}
+}
+
+func (c *StudioController) renderMarkdownBlock(label, text string, statePtr **markdown.State) {
+	if text == "" {
+		return
+	}
+	if *statePtr == nil {
+		*statePtr = &markdown.State{
+			Style: markdown.Style{Size: 13.5, LineHeight: 22, Highlight: c.hooks.HighlightCode},
+		}
+	}
+	(*statePtr).Source = text
+	h := (*statePtr).Height()
+	if h <= 0 {
+		h = float32(strings.Count(text, "\n")+2) * 24
+		c.wake.Invalidate()
+	}
+	markdown.View(label, *statePtr).FillWidth().Height(h)
+}
+
 func compactPermissionTitle(perm *PermissionCardItem) string {
 	s := strings.TrimSpace(perm.ToolName)
 	if s == "" {
@@ -644,6 +639,16 @@ func compactPermissionTitle(perm *PermissionCardItem) string {
 func streamingProgressLabel(m *ChatMessage, hasRunningTool bool) string {
 	if hasRunningTool {
 		return ""
+	}
+	if len(m.Segments) > 0 {
+		switch m.Segments[len(m.Segments)-1].Kind {
+		case SegmentThinking:
+			return ""
+		case SegmentText:
+			return "正在生成…"
+		case SegmentTools:
+			return "正在思考并整理回复…"
+		}
 	}
 	if m.Text != "" {
 		return "正在生成…"
