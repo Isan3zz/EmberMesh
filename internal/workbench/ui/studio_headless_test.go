@@ -621,3 +621,48 @@ func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
 		t.Fatalf("top bar Mesh pill shifted when lending caption changed: before=%+v after=%+v", bClaude, bLending)
 	}
 }
+
+func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	th, err := st.UpsertThread(store.ThreadMeta{
+		ID:            "th_peer_1",
+		AgentKind:     "claude",
+		Title:         "重构路由模块",
+		WorkspaceMode: store.WorkspaceModeDirect,
+		RouteScope:    "manual",
+		TargetNodeID:  "peer-home",
+		Model:         "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TouchThread(th.ID, now-5*60); err != nil {
+		t.Fatal(err)
+	}
+
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	if !studioHasText(driver, "重构路由模块") || !studioHasText(driver, "5m") || !studioHasText(driver, "Home-PC") {
+		t.Fatal("expected thread title, relative time (5m), and node label (Home-PC) in sidebar")
+	}
+	// Peer-home Claude quota is 74%, which must NOT appear on sidebar thread rows.
+	if studioHasText(driver, "74%") {
+		t.Fatal("sidebar thread row must not display quota percentage")
+	}
+
+	// Verify both running (spinner) and completed (highlight dot) states render cleanly.
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[th.ID] = true
+	})
+	_ = driver.Pump()
+	ctrl.PostUI(func() {
+		ctrl.State().RunningThreads[th.ID] = false
+	})
+	_ = driver.Pump()
+}

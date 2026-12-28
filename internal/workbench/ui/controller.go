@@ -1071,6 +1071,11 @@ func (c *StudioController) sendComposerMessage() {
 
 	if th := c.state.activeThread(); th != nil {
 		turnID := store.NewID("turn")
+		nowUnix := time.Now().Unix()
+		th.UpdatedAtUnix = nowUnix
+		if c.st != nil {
+			_ = c.st.TouchThread(th.ID, nowUnix)
+		}
 		c.state.RunningThreads[th.ID] = true
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 			TurnID: turnID,

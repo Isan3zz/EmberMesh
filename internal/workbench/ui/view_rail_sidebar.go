@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -344,32 +345,23 @@ func (c *StudioController) renderSidebarDraftRow(sp StudioPalette, proj store.Pr
 
 func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta) {
 	isSelected := c.state.ActiveThreadID == th.ID
-	node, pct := c.resolveThreadNodeTelemetry(th)
-	dotCol := studioNodeDotColor(sp, th.RouteScope, node)
+	isRunning := c.state.RunningThreads[th.ID]
+	nodeName := c.resolveThreadNodeLabel(th)
 
 	titleCol := sp.Ink2
-	pctCol := sp.Ink3
 	titleWeight := gfx.WeightRegular
 	if isSelected {
 		titleCol = sp.Ink1
-		pctCol = sp.Ink2
 		titleWeight = gfx.WeightMedium
 	}
 
-	nodeName := "本机"
-	if c.state.Snapshot != nil && node != nil {
-		nodeName = nodeDisplayName(*node, c.state.Snapshot.NodeAliases)
+	ts := th.UpdatedAtUnix
+	if ts <= 0 {
+		ts = th.CreatedAtUnix
 	}
-	if th.RouteScope == "smart_burn" {
-		nodeName = "临期 · " + nodeName
-	}
+	timeStr := formatThreadRelativeTime(ts, time.Now())
 
-	branchSub := th.WorkBranch
-	if branchSub == "" {
-		branchSub = th.BaseBranch
-	}
-
-	row := ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(4).
+	row := ui.Column().FillWidth().PadX(10).PadY(8).Radius(8).Gap(5).
 		Hit(ui.ID(), "会话 "+th.Title).
 		Hover(ui.Look{}.Background(sp.BgHover))
 	if isSelected {
@@ -377,13 +369,10 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 	}
 	row.Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
-				emui.StatusDot(6, dotCol)
-				ui.Text(th.Title).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
-			})
+			ui.Text(th.Title).Grow(1).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
 			ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
-				if pct >= 0 {
-					ui.Text(formatCompactPct(pct)).FontSize(10.5).Mono().Color(pctCol)
+				if timeStr != "" {
+					ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
 				}
 				if isSelected {
 					delBtn := ui.Row().Size(16, 16).Center().Radius(4).
@@ -400,9 +389,17 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 			})
 		})
 
-		ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Text(branchSub).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
-			ui.Text(nodeName).FontSize(10.5).Color(sp.Ink3)
+		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+			ui.Text(nodeName).Grow(1).FontSize(10.5).Color(sp.Ink3).Ellipsis()
+			ui.Row().Shrink(0).Size(14, 14).Center().Children(func() {
+				if isRunning {
+					ui.Spinner().Size(11, 11)
+				} else {
+					ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintEmerald).Children(func() {
+						emui.StatusDot(6, sp.AccEmerald)
+					})
+				}
+			})
 		})
 	})
 	if row.Clicked() {
@@ -434,15 +431,22 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 	})
 }
 
-func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quota.PeerNode, float64) {
+func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
 	snap := c.state.Snapshot
 	if snap == nil {
-		return nil, -1
+		if th.TargetNodeID != "" && th.TargetNodeID != "self" {
+			return th.TargetNodeID
+		}
+		if th.RouteScope == "smart_burn" {
+			return "临期 · 本机"
+		}
+		return "本机"
 	}
-	provKey := c.state.activeAgent().ProviderKey
+
 	if th.RouteScope == "smart_burn" {
+		provKey := c.state.activeAgent().ProviderKey
 		best := -1.0
-		var bestNode *quota.PeerNode
+		bestName := "本机"
 		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
 		for i := range nodes {
 			n := nodes[i]
@@ -451,29 +455,25 @@ func (c *StudioController) resolveThreadNodeTelemetry(th store.ThreadMeta) (*quo
 			}
 			if pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model); pct > best {
 				best = pct
-				cp := n
-				bestNode = &cp
+				bestName = nodeDisplayName(n, snap.NodeAliases)
 			}
 		}
-		return bestNode, best
+		return "临期 · " + bestName
 	}
 
 	target := th.TargetNodeID
 	if target == "" || target == "self" || target == snap.Self.NodeID {
-		n := snap.Self
-		pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
-		return &n, pct
+		return "本机"
 	}
 	for _, p := range snap.Peers {
 		if p.NodeID == target || p.Hostname == target {
-			cp := p
-			pct, _, _ := nodeQuotaMetaForModel(cp, provKey, th.Model)
-			return &cp, pct
+			return nodeDisplayName(p, snap.NodeAliases)
 		}
 	}
-	n := snap.Self
-	pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model)
-	return &n, pct
+	if alias := strings.TrimSpace(snap.NodeAliases[target]); alias != "" {
+		return alias
+	}
+	return target
 }
 
 func (c *StudioController) bestPoolQuotaForProvider(providerKey string) float64 {

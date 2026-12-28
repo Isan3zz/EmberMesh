@@ -239,6 +239,30 @@ func formatResetCountdown(resetUnix int64) string {
 	return fmt.Sprintf("%dh%02dm", h, m)
 }
 
+func formatThreadRelativeTime(unixSec int64, now time.Time) string {
+	if unixSec <= 0 {
+		return ""
+	}
+	ts := time.Unix(unixSec, 0)
+	diff := now.Sub(ts)
+	if diff < time.Minute {
+		return "刚刚"
+	}
+	if diff < time.Hour {
+		return fmt.Sprintf("%dm", int(diff.Minutes()))
+	}
+	if diff < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(diff.Hours()))
+	}
+	if diff < 7*24*time.Hour {
+		return fmt.Sprintf("%dd", int(diff.Hours()/24))
+	}
+	if ts.Year() == now.Year() {
+		return ts.Format("01-02")
+	}
+	return ts.Format("2006-01-02")
+}
+
 func nodeQuotaMetaForModel(node quota.PeerNode, providerKey, modelID string) (pct5h, pctWeek float64, resetStr string) {
 	pools, ok := nodeModelPoolsForProvider(node, providerKey)
 	if !ok || len(pools) == 0 {

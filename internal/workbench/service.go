@@ -705,8 +705,10 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				ev.Attribution = finalAttr
 			}
 			s.appendStoredEvent(th.ID, ev)
+			nowUnix := time.Now().Unix()
 			if s.st != nil {
 				s.st.ClearCheckpoint(th.ID)
+				_ = s.st.TouchThread(th.ID, nowUnix)
 			}
 			evCopy := ev
 			finalText := partialText.String()
@@ -714,6 +716,12 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
+					for i := range c.State().Threads {
+						if c.State().Threads[i].ID == th.ID {
+							c.State().Threads[i].UpdatedAtUnix = nowUnix
+							break
+						}
+					}
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
 					msg.Streaming = false
 					if finalText != "" {
