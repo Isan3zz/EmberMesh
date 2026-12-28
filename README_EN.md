@@ -1,177 +1,228 @@
-# 🔥 EmberMesh
+<div align="center">
 
-[中文](./README.md) | **English**
+<img src="./build/linux/icons/256x256.png" width="88" height="88" alt="EmberMesh Logo" />
 
-**Zero-VPS · No-Admin · Zero-Token-Sync · Native Residential IP P2P AI Subscription Quota Mesh & Multi-Agent Workbench**
+<h1>EmberMesh</h1>
 
-[![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
-[![Viva UI](https://img.shields.io/badge/UI-Viva%20GPU%20Native-f97316)](https://vivaui.dev/)
-[![Tailscale tsnet](https://img.shields.io/badge/Mesh-tsnet%20WireGuard-4B5563)](https://tailscale.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
+<p>
+  <strong>P2P AI Subscription Quota Mesh &amp; Native Multi-Agent Workbench in Pure Go</strong><br />
+  <sub>Zero VPS · Rootless · Zero Token Sync · Native Residential IP · Zero-WebView GPU Desktop</sub>
+</p>
 
-EmberMesh combines an embedded multi-protocol AI proxy engine ([`CLIProxyAPI/v8`](https://github.com/router-for-me/CLIProxyAPI) SDK, in-process with zero forks) with a rootless userspace P2P encrypted mesh ([`tailscale.com/tsnet`](https://github.com/tailscale/tailscale)), built with [`Viva`](https://github.com/vivaui/viva) (Go native GPU desktop UI: Direct3D 11 on Windows, Metal on macOS, Vulkan on Linux) into a **zero-WebView, single-process, single-binary dual-shell desktop app** (Light / Dark / System themes):
+<p>
+  <a href="https://github.com/Isan3zz/EmberMesh/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Isan3zz/EmberMesh/build.yml?style=flat-square&label=build&color=22c55e" alt="Build Status" /></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.27%2B-18181b?style=flat-square&logo=go&logoColor=00ADD8" alt="Go 1.27+" /></a>
+  <a href="https://vivaui.dev/"><img src="https://img.shields.io/badge/UI-Viva%20GPU%20Native-18181b?style=flat-square&labelColor=18181b&color=f97316" alt="Viva GPU Native" /></a>
+  <a href="https://tailscale.com/"><img src="https://img.shields.io/badge/Mesh-tsnet%20WireGuard-18181b?style=flat-square" alt="Tailscale tsnet" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-18181b?style=flat-square" alt="Platforms" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181b?style=flat-square" alt="MIT License" /></a>
+</p>
 
-- **EmberMesh Studio (Multi-Agent Workbench)**: Drive Claude Code, Codex, Antigravity, and custom ACP agents side by side in a lightweight native workspace with Git Worktree isolation, per-thread node routing & live hot-switching, diff review, and an integrated PTY terminal.
-- **Minimalist Tray Dashboard**: Built for 24/7 home-machine lending or pairing with external IDEs/CLIs, featuring independent per-provider routing, a floating Mini HUD, and instant zero-restart shell switching.
+<p>
+  <a href="./README.md">中文</a> &nbsp;·&nbsp; <strong>English</strong>
+</p>
 
-Borrow your home desktop's (or trusted teammate's expiring) AI subscription quota on your work machine with **zero admin privileges and zero personal tokens stored on disk**, while keeping 100% of file edits and tool execution strictly local and sending inference strictly out of the owner's residential IP.
+<p>
+  <a href="#dual-shell-architecture">Dual-Shell</a> &nbsp;·&nbsp;
+  <a href="#why-embermesh">Why EmberMesh</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#multi-agent-ecosystem">Agents</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#build-from-source">Build</a>
+</p>
+
+</div>
 
 ---
 
-## Why EmberMesh?
+EmberMesh bundles an embedded [`CLIProxyAPI/v8`](https://github.com/router-for-me/CLIProxyAPI) multi-protocol engine and a rootless [`tailscale.com/tsnet`](https://github.com/tailscale/tailscale) encrypted P2P mesh into a single native binary powered by [`Viva`](https://github.com/vivaui/viva) GPU rendering (Direct3D 11 / Metal / Vulkan). Borrow quota from your home desktop or a trusted teammate's expiring window with zero admin privileges and zero tokens written to your work machine — while keeping 100% of file edits and tool execution strictly local.
 
-| Dimension | Traditional Local Account Switchers / VPS Pools | 🔥 EmberMesh (P2P Quota Mesh + Multi-Agent Workbench) |
+<br />
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Zero Token Sync · Residential Egress</strong><br />
+      <sub>Credentials never leave the owner's machine. Every upstream request exits through native home broadband, avoiding datacenter or hopping-IP bans.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Serverless · Rootless Userspace Mesh</strong><br />
+      <sub>Embedded <code>tsnet</code> WireGuard E2EE with Split-Proxy isolation: direct domestic P2P while isolating upstream AI proxies, with zero exposed LAN ports.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Single-Process Dual-Shell · Zero WebView</strong><br />
+      <sub>One binary hosts both <strong>Studio Workbench</strong> and <strong>Minimalist Tray</strong> in native GPU UI (Light / Dark / System). Switch with zero restarts; close to tray without dropping streams.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Granular Routing &amp; Lender Sovereignty</strong><br />
+      <sub>Live mid-thread node hot-switching in Studio, per-provider routing in Tray, <code>Smart Burn</code> expiring-first scheduling, plus Reserve / Expiring-Only / Concurrency Cap / Kill Switch.</sub>
+    </td>
+  </tr>
+</table>
+
+## Dual-Shell Architecture
+
+One process, one `AppService` kernel, two purpose-built native shells — switch seamlessly at any time with **zero restarts**.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>EmberMesh Studio</h3>
+      <p><sub>Multi-Agent Workbench · Default / <code>--studio</code></sub></p>
+      <ul>
+        <li><strong>Native Agent Harnesses</strong>: Built-in support for Claude Code, Codex, Antigravity, and custom ACP without touching global CLI configs</li>
+        <li><strong>Shared Multi-Agent Sidebar</strong>: Unified projects &amp; threads across agents with <strong>Git Worktree isolation</strong> and unread completion indicators</li>
+        <li><strong>Composer-Level Routing</strong>: Unified Node × Model × Quota selector with reasoning effort control and <strong>live mid-thread node hot-switching</strong></li>
+        <li><strong>Integrated Workflow</strong>: Built-in Git Diff review, cross-platform PTY terminal (<code>go-pty</code> + <code>cvt</code>), and <code>Ctrl+K</code> / <code>⌘K</code> Command Palette</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Minimalist Tray Dashboard</h3>
+      <p><sub>24/7 Home Lender &amp; External IDE Companion · <code>--dashboard</code> / <code>--silent</code></sub></p>
+      <ul>
+        <li><strong>Per-Provider Routing</strong>: Configure node selection, auto-failover, or Smart Burn independently for Codex, Claude, and Antigravity</li>
+        <li><strong>Auto-Import &amp; Multi-Pool Quotas</strong>: Local credential auto-detection plus Antigravity split-pool (<code>gemini</code> / <code>claude_gpt</code>) telemetry</li>
+        <li><strong>Ultra-Light Residency</strong>: Ideal for 24/7 home lending with Keep-Awake or staying inside your existing terminal / IDE</li>
+        <li><strong>Zero-Pollution Attribution</strong>: Draggable Mini HUD (<code>292×72</code>), live color-coded tray dot, and native Claude Code <code>statusLine</code></li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+## Why EmberMesh
+
+| Dimension | Local Account Switchers / VPS Pools | EmberMesh |
 | :--- | :--- | :--- |
-| **Credential Storage** | Tokens must be copied to work laptops or cloud VPS | **Zero Token Sync** — credentials never leave the owner's machine |
-| **Outbound IP Fingerprint** | Datacenter or hopping proxy IPs risk subscription bans | **100% Native Residential Egress** from the owner's home broadband |
-| **Networking & Privileges** | Requires VPS + domain or admin rights for TUN drivers | Embedded userspace **`tsnet`** — no VPS, no admin, zero exposed LAN ports |
-| **Split-Proxy Isolation** | System VPN forces domestic P2P traffic to hairpin abroad | **Split-Proxy**: direct domestic P2P mesh while isolating AI upstream egress |
-| **Granular Quota Routing** | One global upstream for every tool and task | **Per-provider routing in Tray + per-thread routing/hot-switch in Studio** with `🔥 Smart Burn` |
-| **Lender Sovereignty** | Pools drain accounts indiscriminately | **3-tier lending controls**: `Locked` / `Reserve (e.g. 15%)` / `Expiring-Only` + concurrency cap + **Kill Switch** |
+| **Credentials** | Tokens copied to work laptops or remote VPS | **Zero Token Sync** — credentials never leave the owner's machine |
+| **Egress IP** | Datacenter or hopping proxy IPs risk bans | **100% Native Residential IP** from the owner's broadband |
+| **Networking** | Requires VPS + domain or admin TUN drivers | Userspace **`tsnet`** — zero server, rootless, zero LAN exposure |
+| **Routing** | Single global upstream shared by all tasks | **Per-thread hot-switch in Studio + per-provider routing in Tray** |
+| **Sovereignty** | Pools drain accounts without guardrails | **Locked / Reserve / Expiring-Only** + concurrency cap + **Kill Switch** |
 
----
-
-## Single-Process Dual-Shell Architecture
-
-EmberMesh ships as a **single executable and single running process** hosting two native UI shells on top of one shared `AppService` kernel. Switch between them with **one click and zero restarts** from the top bar or tray menu; closing the Studio window minimizes cleanly to the system tray without dropping any active borrowed streams.
-
-| Shell | Best For | Highlights |
-| :--- | :--- | :--- |
-| **EmberMesh Studio**<br>(Multi-Agent Workbench, default / `--studio`) | Parallel coding across multiple agents & worktrees with per-thread quota routing | • Native harnesses for **Claude Code / Codex / Antigravity / Custom ACP**<br>• Shared projects & threads across agents in the sidebar with subtle agent edge-bars and unread completion glow<br>• **Git Worktree isolation** & direct draft composer (choose base branch or direct workspace)<br>• Inline **Unified Node × Model × Quota Selector**: per-thread routing, reasoning effort, **live mid-conversation node hot-switching**, and zero-pollution turn attribution footers<br>• Built-in **Git Diff viewer**, **cross-platform PTY terminal** (`go-pty` + `cvt`), and **`Ctrl+K` / `⌘K` Command Palette** |
-| **Minimalist Tray Dashboard**<br>(`--dashboard` / `--tray` / `--silent`) | 24/7 home-machine lending, or staying inside external Codex / Claude Code / Cursor / terminal workflows | • **Per-provider independent routing**: separate node/policy per Codex, Claude, and Antigravity channel<br>• **Auto-detect & import local credentials** and **Antigravity multi-pool quota** (`gemini` / `claude_gpt`) tracking<br>• 4-layer real-time quota attribution (floating Mini HUD, dashboard feed, terminal `statusLine`, tray dot & headers) |
-
----
-
-## System Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    STUDIO["EmberMesh Studio Workbench\n(Claude Code / Codex / Antigravity / ACP\nGit Worktree · Diff · PTY Terminal)"]
-    AGENTS["External Coding Agents\n(Codex / Claude Code / Gemini CLI / Cursor / OpenCode)"]
-    GW["Borrower Local Gateway\n127.0.0.1:17890\nPer-Session /_s/{id} + Per-Provider Routing + ≤32MB Failover"]
-    WG["Tailscale WireGuard E2EE\n(Userspace tsnet · Rootless · Direct Domestic P2P)"]
-    GUARD["Lender Sovereignty Guard\nWhoIs / Partner HMAC-SHA256\n+ Reserve / Expiring-Only / Concurrency Cap / Kill Switch"]
-    CPA["Embedded CLIProxyAPI/v8 SDK\n127.0.0.1:17892\n(uTLS Fingerprint + Protocol Bridge + Quota Sniffer)"]
-    UP["OpenAI / Anthropic / Google Upstream APIs"]
+    STUDIO["EmberMesh Studio\n(Claude Code / Codex / Antigravity / ACP\nWorktree · Diff · PTY)"]
+    AGENTS["External Coding Agents\n(Codex / Claude Code / Gemini CLI / Cursor)"]
+    GW["Borrower Local Gateway\n127.0.0.1:17890\n/_s/{id} + Per-Provider + ≤32MB Failover"]
+    WG["Tailscale WireGuard E2EE\n(Userspace tsnet · Rootless · Direct P2P)"]
+    GUARD["Lender Sovereignty Guard\nWhoIs / HMAC-SHA256\nReserve / Expiring-Only / Cap / Kill Switch"]
+    CPA["Embedded CLIProxyAPI/v8\n127.0.0.1:17892\nuTLS · Protocol Bridge · Quota Sniffer"]
+    UP["OpenAI / Anthropic / Google"]
 
-    STUDIO -->|"Per-Session HTTP SSE"| GW
-    AGENTS -->|"Per-Provider HTTP SSE"| GW
-    GW <==>|"E2EE Streaming Passthrough"| WG <==>|"Zero Exposed LAN Ports"| GUARD
-    GUARD --> CPA -->|"Home Residential IP / Isolated AI Proxy"| UP
+    STUDIO -->|"Per-Session SSE"| GW
+    AGENTS -->|"Per-Provider SSE"| GW
+    GW <==>|"E2EE Streaming Passthrough"| WG <==>|"Zero LAN Ports"| GUARD
+    GUARD --> CPA -->|"Residential IP / Isolated Proxy"| UP
 ```
 
----
+## Multi-Agent Ecosystem
 
-## Multi-Agent Support Matrix (Studio Native + External Plug-and-Play)
+Drive locally installed Agent CLIs directly inside **EmberMesh Studio** (per-session gateway isolation with zero edits to global config files), or wire up external clients with one click from Minimalist Tray (templates in [`integrations/`](./integrations/), full guide in [docs/AGENTS_GUIDE.md](./docs/AGENTS_GUIDE.md)).
 
-Drive locally installed Agent CLIs directly inside **EmberMesh Studio** (with per-session gateway isolation and **zero changes to your global CLI config files**), or use the tray's one-click **Configure Agent** action and templates in [`integrations/`](./integrations/) (see [docs/AGENTS_GUIDE.md](./docs/AGENTS_GUIDE.md)):
+| Agent / Client | Studio Harness | External Endpoint | External Setup | Templates |
+| :--- | :---: | :--- | :--- | :--- |
+| **Claude Code** | Native · Hot-Switch | `/v1/messages` | Auto-merge + `statusLine` | [`integrations/claude-code`](./integrations/claude-code/) |
+| **Codex Desktop & CLI** | Native · Hot-Switch | `/v1/responses` | Auto-write (WS disabled) | [`integrations/codex`](./integrations/codex/) |
+| **Antigravity / Gemini CLI** | Native · Hot-Switch | `/v1beta/*` | Env snippet | [`integrations/gemini-cli`](./integrations/gemini-cli/) |
+| **Custom ACP Agents** | Native | `/_s/{id}` | In-app setup | — |
+| **OpenCode / Cursor / Cline / Roo Code / Cherry Studio** | — | `/v1/chat/completions` | Custom Base URL | [`integrations/opencode-cursor-cline`](./integrations/opencode-cursor-cline/) |
 
-| Agent / Client | Studio Native | External Endpoint | One-Click Setup | Real-Time Quota Attribution | Templates |
-| :--- | :---: | :--- | :---: | :--- | :--- |
-| **Claude Code** | ✅ Live hot-switch | `/v1/messages` | ✅ Auto-merge | Studio turn footer / terminal `statusLine` / Mini HUD | [`integrations/claude-code`](./integrations/claude-code/) |
-| **Codex Desktop & CLI** | ✅ Live hot-switch | `/v1/responses` (WS disabled) | ✅ Auto-write | Studio turn footer / `◱` Mini HUD + activity feed | [`integrations/codex`](./integrations/codex/) |
-| **Antigravity / Gemini CLI** | ✅ Live hot-switch | `/v1beta/*` | Env snippet | Studio turn footer / multi-pool quota card / Mini HUD | [`integrations/gemini-cli`](./integrations/gemini-cli/) |
-| **Custom ACP Agents** | ✅ Native harness | Per-session `/_s/<id>` | In-app setup | Studio turn footer + topbar Mesh pill | — |
-| **OpenCode / Cursor / Cline / Roo Code / Cherry Studio** | — | `/v1/chat/completions` | Custom Base URL | `◱` Floating Mini HUD + tray indicator dot | [`integrations/opencode-cursor-cline`](./integrations/opencode-cursor-cline/) |
+<details>
+<summary><strong>Zero-Context-Pollution Quota Attribution</strong></summary>
 
-### Zero-Context-Pollution Quota Attribution
-- **Studio Composer Capsule & Turn Footers**: Live node, 5-hour quota bar, and reset countdown right inside the composer; each response displays actual egress node, latency, and failover trail as subtle UI metadata without ever touching prompt context.
-- **Floating Mini HUD (`◱`, `292×72`)**: Drag anywhere over your IDE/terminal in Minimalist Tray mode — 🟢 **Local**, 🔵 **Own Remote**, 🟣 **Partner** — with Light / Dark / System theme support.
-- **Dashboard Feed, Terminal `statusLine` & Headers**: Read-only `GET /_embermesh/status` powers Claude Code's native `statusLine`; gateway responses include `X-EmberMesh-Node` and `X-EmberMesh-Quota-Source`, paired with a live color-coded tray icon.
+- **Studio Composer Capsule & Turn Footers**: Displays target node, 5-hour quota bar, and reset countdown inside the composer; renders actual egress node, latency, and failover path under each response without ever touching prompt context.
+- **Floating Mini HUD (`292×72`)**: Draggable status pill in Minimalist Tray mode distinguishing Local, Own Remote, Partner, and Smart Burn across Light / Dark / System themes.
+- **Terminal `statusLine` & Headers**: Read-only `GET /_embermesh/status` powers Claude Code's native `statusLine`; responses include `X-EmberMesh-Node` and `X-EmberMesh-Quota-Source` alongside a color-coded tray icon.
 
----
+</details>
 
 ## Quick Start
 
-1. **Home Desktop (Lender)**:
-   - Launch EmberMesh (for 24/7 lending, run `embermesh --dashboard` or `--silent`) and sign in to Tailscale (no admin required).
-   - Click `🔑` to sign in with your Codex / Claude / Antigravity subscriptions, or use **local credential auto-detect & import**.
-   - If upstream AI APIs require a local proxy, set **Upstream AI Proxy** in `⚙️` (e.g. `socks5://127.0.0.1:7890`) — domestic `tsnet` P2P stays direct.
-   - Set lending sovereignty to **`Reserve (15%)`** or **`⏳ Expiring Only`**, and toggle `☕` Keep-Awake.
-2. **Work Laptop / Partner Machine (Borrower)**:
-   - Run the single-binary EmberMesh (**no AI sign-in required**, zero sensitive tokens written to disk).
-   - Devices on the same Tailscale account trust each other automatically; cross-account partners share a **Pairing Secret (HMAC-SHA256)** in `⚙️`.
-   - **In EmberMesh Studio**: Add a local Git repository, start a thread, pick a node or **`🔥 Smart Burn`** in the composer's unified Node × Model × Quota selector, and hot-switch nodes mid-conversation anytime.
-   - **With External Tools**: Switch to Minimalist Tray mode, set per-provider routing (`Manual` / `Auto Failover` / `🔥 Smart Burn`) independently for Codex, Claude, and Antigravity, and click **Configure Agent**.
+1. **Home Desktop (Lender)**
+   - Launch EmberMesh (`embermesh --dashboard` or `--silent` for 24/7 lending) and sign in to Tailscale (rootless, no admin required).
+   - Sign in to your Codex / Claude / Antigravity accounts or use **local credential auto-import**. If upstream AI APIs require a proxy, set **Upstream AI Proxy** in Settings (domestic `tsnet` P2P remains direct).
+   - Set lending sovereignty to **Reserve (15%)** or **Expiring-Only**, and enable Keep-Awake.
+2. **Work Laptop / Partner Machine (Borrower)**
+   - Run the single-binary EmberMesh (**no AI sign-in required**, zero tokens written to disk). Devices on the same Tailscale account trust each other automatically; cross-account partners share a **Pairing Secret (HMAC-SHA256)**.
+   - **In Studio**: Add a local Git repository, start a thread, pick a node or **Smart Burn** in the composer selector, and hot-switch mid-conversation anytime.
+   - **In Minimalist Tray**: Configure Manual / Auto Failover / Smart Burn independently per provider (Codex, Claude, Antigravity) and click **Configure Agent**.
 
-> **CLI Launch Flags**: `--studio` (open Studio Workbench), `--dashboard` or `--tray` (open Minimalist Tray), `--silent` or `--minimized` (start minimized to tray).
-
----
+> [!TIP]
+> **CLI Launch Flags**: `--studio` (open Studio Workbench), `--dashboard` / `--tray` (open Minimalist Tray), `--silent` / `--minimized` (start minimized to tray).
 
 ## Build from Source
 
-### Prerequisites
-- Go `1.27.4+` (see [`go.mod`](./go.mod))
-- **Windows / Linux**: Pure Go (`CGO_ENABLED=0`) — **no Node.js, no C compiler, no WebView2 / WebKitGTK**
-- **macOS**: Xcode Command Line Tools (`CGO_ENABLED=1` for Cocoa & Metal, minimum macOS `12.0`)
-
-### Mandatory Build Tags (physically disable Tailscale `logtail` telemetry and trim binary size)
-
-```bash
-TS_TAGS="ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"
-```
-
-### Using Taskfile (Recommended)
+Requires **Go `1.27.4+`** (see [`go.mod`](./go.mod)). Windows and Linux compile as pure Go (`CGO_ENABLED=0`, no Node.js, C compiler, or WebView); macOS requires Xcode Command Line Tools (`CGO_ENABLED=1`, macOS `12.0+`).
 
 ```bash
 task build          # Build unified single binary for current OS (bin/embermesh[.exe])
 task run            # Build and launch EmberMesh (defaults to Studio Workbench)
-task run:dashboard  # Build and launch directly in Minimalist Tray mode (--dashboard)
+task run:dashboard  # Build and launch directly in Minimalist Tray (--dashboard)
 task package:darwin # Package bin/EmberMesh.app bundle on macOS
-task test           # Run all Go unit, integration, and headless Viva UI tests
+task test           # Run full unit, integration, and headless Viva UI tests
 task lint           # Run golangci-lint v2 and cross-OS go vet checks
 ```
 
-### Manual Test & Production Build
+<details>
+<summary><strong>Manual Cross-Platform Build &amp; Test Commands (with Mandatory Pruning Tags)</strong></summary>
+
+All builds and tests must include the Tailscale pruning tags to physically disable `logtail` telemetry and trim binary size:
 
 ```bash
-# Run full test suite (including headless Viva UI tests)
-go test -v -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" ./internal/... ./build/windows/patchres/...
+TS_TAGS="ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient"
 
-# 1. Windows (CGO_ENABLED=0, pure Go build + PE icon resource injection)
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh.exe ./cmd/embermesh
+# Run full test suite (including headless Viva UI tests)
+go test -v -tags "$TS_TAGS" ./internal/... ./build/windows/patchres/...
+
+# Windows (CGO_ENABLED=0 + PE icon & version resource injection)
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "$TS_TAGS" -trimpath -ldflags="-w -s -H windowsgui" -o bin/embermesh.exe ./cmd/embermesh
 go run ./build/windows/patchres bin/embermesh.exe build/windows/icon.ico
 
-# 2. Linux (CGO_ENABLED=0)
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
+# Linux (CGO_ENABLED=0)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "$TS_TAGS" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
 
-# 3. macOS (CGO_ENABLED=1)
+# macOS (CGO_ENABLED=1)
 CGO_ENABLED=1 GOOS=darwin MACOSX_DEPLOYMENT_TARGET=12.0 CGO_CFLAGS="-mmacosx-version-min=12.0" CGO_LDFLAGS="-mmacosx-version-min=12.0" \
-  go build -tags "ts_omit_logtail,ts_omit_aws,ts_omit_kube,ts_omit_ssh,ts_omit_drive,ts_omit_webclient" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
+  go build -tags "$TS_TAGS" -trimpath -ldflags="-w -s" -o bin/embermesh ./cmd/embermesh
 ```
+
+</details>
+
+## Security & Privacy
+
+> [!IMPORTANT]
+> - **Zero Exposed LAN Ports**: Local gateway binds strictly to `127.0.0.1`; P2P listeners live exclusively inside `tsnet`'s userspace memory stack.
+> - **Zero-Payload Logging**: Prompts, code snippets, diffs, and model outputs are never logged or transmitted to any telemetry service.
+> - **Global Config Isolation**: Unless you explicitly trigger the tray's one-click write action, Studio never modifies `~/.codex/`, `~/.claude/`, or `~/.gemini/` global configs.
+> - **Zero Telemetry**: Builds enforce `ts_omit_logtail` at compile time with `Logf: logger.Discard`.
+
+## Documentation
+
+*(Detailed architecture and PRD documents are currently written in Chinese.)*
+
+| Topic | Documents |
+| :--- | :--- |
+| **Core Mesh** | [Product Requirements (PRD)](./docs/PRD.md) · [Technical Spec](./docs/TECH_SPEC.md) |
+| **EmberMesh Studio** | [Workbench PRD](./docs/PRD_WORKBENCH.md) · [Workbench Tech Spec](./docs/TECH_SPEC_WORKBENCH.md) |
+| **Viva Native UI** | [Migration PRD](./docs/PRD_VIVA_MIGRATION.md) · [Engineering Plan](./docs/PLAN_VIVA_MIGRATION.md) |
+| **Integrations & Contributing** | [Multi-Agent Guide](./docs/AGENTS_GUIDE.md) · [AGENTS.md](./AGENTS.md) |
+
+## Acknowledgments & License
+
+EmberMesh builds on outstanding open-source projects — full notices and licenses are listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md):
+
+- [**CLIProxyAPI**](https://github.com/router-for-me/CLIProxyAPI) (MIT) — Embedded multi-protocol bridge, isolated OAuth, uTLS, and rate-limit quota sniffing
+- [**Tailscale `tsnet`**](https://github.com/tailscale/tailscale) (BSD-3-Clause) — Serverless, rootless userspace WireGuard mesh (powered by [wireguard-go](https://github.com/WireGuard/wireguard-go) & [gVisor](https://github.com/google/gvisor))
+- [**Viva**](https://github.com/vivaui/viva) (Apache-2.0) — Zero-WebView, event-driven Go native GPU desktop & system tray framework
+- [**go-pty**](https://github.com/aymanbagabas/go-pty) (MIT) & [**Charm VT (`cvt`)**](https://charm.land/cvt) (MIT) — Cross-platform integrated PTY and terminal emulation in Studio
+- [**Chroma**](https://github.com/alecthomas/chroma) (MIT) & [**Inter**](https://github.com/rsms/inter) (SIL OFL-1.1) — Pure Go syntax highlighting and UI typography
 
 ---
 
-## Security & Privacy Commitments
-
-- **Zero Exposed LAN Ports**: The local gateway binds strictly to `127.0.0.1`; peer-to-peer listeners exist only inside `tsnet`'s userspace memory stack.
-- **Zero-Payload Logging**: Prompts, code snippets, diffs, and model responses are never logged or sent to any telemetry endpoint.
-- **Global Config Isolation**: Unless you explicitly trigger the tray's one-click write action, Studio never modifies `~/.codex/`, `~/.claude/`, or `~/.gemini/` global configs.
-- **No Tailscale Telemetry**: Builds enforce `ts_omit_logtail` at compile time alongside `Logf: logger.Discard`.
-
-## Documentation Index
-
-*(Detailed design docs are currently written in Chinese.)*
-
-- Product Requirements (Core Mesh & Studio Workbench): [docs/PRD.md](./docs/PRD.md) · [docs/PRD_WORKBENCH.md](./docs/PRD_WORKBENCH.md)
-- Technical Specifications (Core Mesh & Studio Workbench): [docs/TECH_SPEC.md](./docs/TECH_SPEC.md) · [docs/TECH_SPEC_WORKBENCH.md](./docs/TECH_SPEC_WORKBENCH.md)
-- Viva Native UI Migration Plan & PRD: [docs/PRD_VIVA_MIGRATION.md](./docs/PRD_VIVA_MIGRATION.md) · [docs/PLAN_VIVA_MIGRATION.md](./docs/PLAN_VIVA_MIGRATION.md)
-- Multi-Agent Integration & Attribution Guide: [docs/AGENTS_GUIDE.md](./docs/AGENTS_GUIDE.md)
-- Contributor & AI Agent Guidelines: [AGENTS.md](./AGENTS.md)
-
-## Acknowledgments
-
-EmberMesh builds on the shoulders of outstanding open-source projects:
-
-- **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** (MIT): Embedded multi-protocol translation, isolated OAuth management, uTLS handshakes, and rate-limit header extraction.
-- **[Tailscale (`tsnet`)](https://github.com/tailscale/tailscale)** (BSD-3-Clause): Serverless, rootless userspace P2P WireGuard networking (powered by [wireguard-go](https://github.com/WireGuard/wireguard-go) and [gVisor](https://github.com/google/gvisor)).
-- **[Viva](https://github.com/vivaui/viva)** (Apache-2.0): Zero-WebView, event-driven native GPU desktop UI and system tray framework in pure Go.
-- **[go-pty](https://github.com/aymanbagabas/go-pty)** (MIT) & **[Charm VT (`cvt`)](https://charm.land/cvt)** (MIT): Cross-platform integrated PTY and terminal emulation in Studio.
-- **[Chroma](https://github.com/alecthomas/chroma)** (MIT): Pure Go syntax highlighting for Studio code blocks and diffs.
-- **[Inter](https://github.com/rsms/inter)** (SIL OFL-1.1): High-legibility UI typography.
-
-See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for the complete list of third-party licenses.
-
-## License
-
-Released under the [MIT](./LICENSE) License. Third-party notices and license texts are documented in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+<div align="center">
+  <sub>Released under the <a href="./LICENSE">MIT License</a> · Third-party notices in <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a></sub>
+</div>
