@@ -80,6 +80,7 @@ func (c *StudioController) renderAgentRail() {
 func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDescriptor) {
 	isActive := c.state.ActiveAgentKind == desc.Kind
 	isRunning := c.state.agentHasRunningThread(desc.Kind)
+	hasUnread := c.state.agentHasUnreadThread(desc.Kind)
 	bestPct := c.bestPoolQuotaForProvider(desc.ProviderKey)
 
 	tip := desc.Name
@@ -116,6 +117,10 @@ func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDes
 				if isRunning {
 					ui.Row().Fill().Justify(ui.End).Pad(5).Children(func() {
 						emui.StatusDot(6, sp.AccAmber)
+					})
+				} else if hasUnread {
+					ui.Row().Fill().Justify(ui.End).Pad(5).Children(func() {
+						emui.StatusDot(6, sp.AccEmerald)
 					})
 				}
 			})
@@ -346,7 +351,9 @@ func (c *StudioController) renderSidebarDraftRow(sp StudioPalette, proj store.Pr
 func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta) {
 	isSelected := c.state.ActiveThreadID == th.ID
 	isRunning := c.state.RunningThreads[th.ID]
-	nodeName := c.resolveThreadNodeLabel(th)
+	isUnread := c.state.UnreadThreads[th.ID]
+	node, nodeName := c.resolveThreadNodeDisplay(th)
+	dotCol := studioNodeDotColor(sp, th.RouteScope, node)
 
 	titleCol := sp.Ink2
 	titleWeight := gfx.WeightRegular
@@ -369,7 +376,10 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 	}
 	row.Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-			ui.Text(th.Title).Grow(1).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
+			ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
+				emui.StatusDot(6, dotCol)
+				ui.Text(th.Title).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
+			})
 			ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
 				if timeStr != "" {
 					ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
@@ -389,17 +399,19 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 			})
 		})
 
-		ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+		ui.Row().FillWidth().PadLeft(13).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 			ui.Text(nodeName).Grow(1).FontSize(10.5).Color(sp.Ink3).Ellipsis()
-			ui.Row().Shrink(0).Size(14, 14).Center().Children(func() {
-				if isRunning {
-					ui.Spinner().Size(11, 11)
-				} else {
-					ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintEmerald).Children(func() {
-						emui.StatusDot(6, sp.AccEmerald)
-					})
-				}
-			})
+			if isRunning || isUnread {
+				ui.Row().Shrink(0).Size(14, 14).Center().Children(func() {
+					if isRunning {
+						ui.Spinner().Size(11, 11)
+					} else {
+						ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintEmerald).Children(func() {
+							emui.StatusDot(6, sp.AccEmerald)
+						})
+					}
+				})
+			}
 		})
 	})
 	if row.Clicked() {
@@ -431,21 +443,22 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 	})
 }
 
-func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
+func (c *StudioController) resolveThreadNodeDisplay(th store.ThreadMeta) (*quota.PeerNode, string) {
 	snap := c.state.Snapshot
 	if snap == nil {
 		if th.TargetNodeID != "" && th.TargetNodeID != "self" {
-			return th.TargetNodeID
+			return nil, th.TargetNodeID
 		}
 		if th.RouteScope == "smart_burn" {
-			return "临期 · 本机"
+			return nil, "临期 · 本机"
 		}
-		return "本机"
+		return nil, "本机"
 	}
 
 	if th.RouteScope == "smart_burn" {
 		provKey := c.state.activeAgent().ProviderKey
 		best := -1.0
+		var bestNode *quota.PeerNode
 		bestName := "本机"
 		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
 		for i := range nodes {
@@ -455,25 +468,29 @@ func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
 			}
 			if pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model); pct > best {
 				best = pct
+				cp := n
+				bestNode = &cp
 				bestName = nodeDisplayName(n, snap.NodeAliases)
 			}
 		}
-		return "临期 · " + bestName
+		return bestNode, "临期 · " + bestName
 	}
 
 	target := th.TargetNodeID
 	if target == "" || target == "self" || target == snap.Self.NodeID {
-		return "本机"
+		n := snap.Self
+		return &n, "本机"
 	}
 	for _, p := range snap.Peers {
 		if p.NodeID == target || p.Hostname == target {
-			return nodeDisplayName(p, snap.NodeAliases)
+			cp := p
+			return &cp, nodeDisplayName(cp, snap.NodeAliases)
 		}
 	}
 	if alias := strings.TrimSpace(snap.NodeAliases[target]); alias != "" {
-		return alias
+		return nil, alias
 	}
-	return target
+	return nil, target
 }
 
 func (c *StudioController) bestPoolQuotaForProvider(providerKey string) float64 {

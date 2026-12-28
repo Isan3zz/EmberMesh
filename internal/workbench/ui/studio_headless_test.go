@@ -656,13 +656,23 @@ func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
 		t.Fatal("sidebar thread row must not display quota percentage")
 	}
 
-	// Verify both running (spinner) and completed (highlight dot) states render cleanly.
+	// Verify running -> unread completion -> read clears unread highlight dot.
 	ctrl.PostUI(func() {
 		ctrl.State().RunningThreads[th.ID] = true
 	})
 	_ = driver.Pump()
 	ctrl.PostUI(func() {
 		ctrl.State().RunningThreads[th.ID] = false
+		ctrl.State().UnreadThreads[th.ID] = true
 	})
 	_ = driver.Pump()
+	if !ctrl.State().agentHasUnreadThread("claude") {
+		t.Fatal("expected claude agent to report unread completed thread")
+	}
+
+	// Opening the thread marks it read and clears the unread dot.
+	studioClickHit(t, driver, "会话 重构路由模块")
+	if ctrl.State().UnreadThreads[th.ID] || ctrl.State().agentHasUnreadThread("claude") {
+		t.Fatal("expected opening thread to clear unread completion highlight dot")
+	}
 }

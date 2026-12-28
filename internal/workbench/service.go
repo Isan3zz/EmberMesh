@@ -716,6 +716,12 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
+					if c.State().ActiveThreadID != th.ID {
+						if c.State().UnreadThreads == nil {
+							c.State().UnreadThreads = make(map[string]bool)
+						}
+						c.State().UnreadThreads[th.ID] = true
+					}
 					for i := range c.State().Threads {
 						if c.State().Threads[i].ID == th.ID {
 							c.State().Threads[i].UpdatedAtUnix = nowUnix

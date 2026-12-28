@@ -205,6 +205,7 @@ type StudioState struct {
 	CollapsedProjects     map[string]bool
 	CollapsedComputeNodes map[string]bool
 	RunningThreads        map[string]bool
+	UnreadThreads         map[string]bool
 	MessagesByThread      map[string][]*ChatMessage
 
 	ComposerText string
@@ -328,6 +329,15 @@ func (s *StudioState) threadsForProjectAndAgent(projectID, agentKind string) []s
 func (s *StudioState) agentHasRunningThread(agentKind string) bool {
 	for _, th := range s.Threads {
 		if th.AgentKind == agentKind && s.RunningThreads[th.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *StudioState) agentHasUnreadThread(agentKind string) bool {
+	for _, th := range s.Threads {
+		if th.AgentKind == agentKind && s.UnreadThreads[th.ID] {
 			return true
 		}
 	}

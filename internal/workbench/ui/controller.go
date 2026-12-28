@@ -138,6 +138,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			CollapsedProjects:     make(map[string]bool),
 			CollapsedComputeNodes: make(map[string]bool),
 			RunningThreads:        make(map[string]bool),
+			UnreadThreads:         make(map[string]bool),
 			MessagesByThread:      make(map[string][]*ChatMessage),
 			SidebarOpen:           true,
 			DiffOpen:              prefs.DiffOpen,
@@ -641,6 +642,7 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 
 func (c *StudioController) selectThread(threadID string) {
 	c.state.ActiveThreadID = threadID
+	delete(c.state.UnreadThreads, threadID)
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())
@@ -1077,6 +1079,7 @@ func (c *StudioController) sendComposerMessage() {
 			_ = c.st.TouchThread(th.ID, nowUnix)
 		}
 		c.state.RunningThreads[th.ID] = true
+		delete(c.state.UnreadThreads, th.ID)
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 			TurnID: turnID,
 			Role:   "user",
@@ -1202,6 +1205,8 @@ func (c *StudioController) deleteThread(threadID string) {
 		c.state.ActiveThreadID = ""
 	}
 	delete(c.state.MessagesByThread, threadID)
+	delete(c.state.RunningThreads, threadID)
+	delete(c.state.UnreadThreads, threadID)
 	if c.st != nil {
 		_ = c.st.DeleteThread(threadID)
 		c.state.Threads = c.st.ListThreads("")
