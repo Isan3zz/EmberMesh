@@ -562,13 +562,15 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 			callID, _ := cb["id"].(string)
 			rawName, _ := cb["name"].(string)
 			srv, tool := ParseMCPToolName(rawName)
+			sum := SummarizeToolCall(tool, "", srv, nil)
 			s.emit(AgentEvent{
 				Type:      EventToolUseStart,
 				TurnID:    tid,
 				MessageID: *activeMsgID,
 				CallID:    callID,
 				MCPServer: srv,
-				ToolName:  tool,
+				ToolKind:  sum.Kind,
+				ToolName:  sum.ToolName,
 			})
 		}
 	case "content_block_delta":
@@ -657,7 +659,7 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 			callID, _ := blk["id"].(string)
 			rawName, _ := blk["name"].(string)
 			srv, tool := ParseMCPToolName(rawName)
-			inRaw, _ := json.Marshal(blk["input"])
+			sum := SummarizeToolCall(tool, "", srv, blk["input"])
 			s.emit(AgentEvent{
 				Type:         EventToolUseStart,
 				TurnID:       tid,
@@ -665,9 +667,10 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 				MessageID:    *activeMsgID,
 				CallID:       callID,
 				MCPServer:    srv,
-				ToolName:     tool,
-				InputSummary: TruncatePreview(string(inRaw), 160),
-				RawInput:     TruncatePreview(string(inRaw), MaxToolPreviewBytes),
+				ToolKind:     sum.Kind,
+				ToolName:     sum.ToolName,
+				InputSummary: sum.InputSummary,
+				RawInput:     sum.RawInput,
 			})
 		}
 	}

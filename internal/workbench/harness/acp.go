@@ -699,15 +699,18 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 		case "tool_call":
 			callID, _ := upd["toolCallId"].(string)
 			title, _ := upd["title"].(string)
+			acpKind, _ := upd["kind"].(string)
 			srv, tool := ParseMCPToolName(title)
-			rawIn, _ := json.Marshal(upd["rawInput"])
+			sum := SummarizeToolCall(tool, acpKind, srv, upd["rawInput"])
 			s.emit(AgentEvent{
 				Type:         EventToolUseStart,
 				TurnID:       tid,
 				CallID:       callID,
 				MCPServer:    srv,
-				ToolName:     tool,
-				InputSummary: TruncatePreview(string(rawIn), 160),
+				ToolKind:     sum.Kind,
+				ToolName:     sum.ToolName,
+				InputSummary: sum.InputSummary,
+				RawInput:     sum.RawInput,
 				OutsideTurn:  outsideTurn,
 			})
 		case "tool_call_update":
@@ -720,6 +723,7 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 						outText = string(b)
 					}
 				}
+				outText = FormatToolOutput(outText)
 				s.emit(AgentEvent{
 					Type:          EventToolResult,
 					TurnID:        tid,

@@ -566,11 +566,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		}
 
 		if len(m.Tools) > 0 {
-			ui.Column().FillWidth().Gap(4).Children(func() {
-				for i := range m.Tools {
-					c.renderToolCallRow(sp, &m.Tools[i])
-				}
-			})
+			c.renderToolTimeline(sp, m)
 		}
 
 		if m.Text != "" {
@@ -618,45 +614,6 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			c.renderAttributionFooter(sp, m.Attribution)
 		}
 	})
-}
-
-func (c *StudioController) renderToolCallRow(sp StudioPalette, tool *ToolCardItem) {
-	dot := sp.AccAmber
-	if tool.Done {
-		dot = sp.AccEmerald
-		if tool.IsError {
-			dot = sp.AccRose
-		}
-	}
-	title := tool.ToolName
-	if tool.MCPServer != "" {
-		title = tool.MCPServer + "/" + title
-	}
-
-	tHdr := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
-		Background(sp.BgPill).
-		Hit(ui.ID(), "工具调用 "+tool.Key).
-		Hover(ui.Look{}.Background(sp.BgHover))
-	tHdr.Children(func() {
-		ui.Row().Grow(1).Items(ui.Center).Gap(8).Children(func() {
-			emui.StatusDot(6, dot)
-			ui.Text(title).FontSize(12).Weight(gfx.WeightMedium).Mono().Color(sp.Ink2)
-			if tool.InputSummary != "" {
-				ui.Text(tool.InputSummary).FontSize(12).Mono().Color(sp.Ink1).Ellipsis()
-			}
-		})
-		if tool.DurationMs > 0 {
-			ui.Text(fmt.Sprintf("%d ms", tool.DurationMs)).FontSize(11).Mono().Color(sp.Ink3)
-		}
-	})
-	if tHdr.Clicked() {
-		tool.Expanded = !tool.Expanded
-	}
-	if tool.Expanded && tool.OutputPreview != "" {
-		ui.Column().FillWidth().Pad(10).Radius(8).Background(sp.BgCode).Border(1, sp.LineSubtle).Children(func() {
-			ui.Wrap(tool.OutputPreview).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink2)
-		})
-	}
 }
 
 func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {

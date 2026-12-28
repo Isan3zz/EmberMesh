@@ -541,19 +541,20 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 				toolName = itemType
 			}
 			mcpSrv, _ := item["server"].(string)
-			summary, _ := item["command"].(string)
-			if summary == "" {
-				if b, err := json.Marshal(item); err == nil {
-					summary = TruncatePreview(string(b), 160)
-				}
+			rawArgs := any(item)
+			if argsObj, ok := item["arguments"]; ok && argsObj != nil {
+				rawArgs = argsObj
 			}
+			sum := SummarizeToolCall(toolName, "", mcpSrv, rawArgs)
 			s.emit(AgentEvent{
 				Type:         EventToolUseStart,
 				TurnID:       tid,
 				CallID:       callID,
 				MCPServer:    mcpSrv,
-				ToolName:     toolName,
-				InputSummary: summary,
+				ToolKind:     sum.Kind,
+				ToolName:     sum.ToolName,
+				InputSummary: sum.InputSummary,
+				RawInput:     sum.RawInput,
 			})
 		}
 
@@ -618,6 +619,7 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			if output == "" {
 				output, _ = item["output"].(string)
 			}
+			output = FormatToolOutput(output)
 			s.emit(AgentEvent{
 				Type:          EventToolResult,
 				TurnID:        tid,

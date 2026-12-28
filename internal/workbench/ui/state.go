@@ -98,12 +98,15 @@ type ToolCardItem struct {
 	AgentPath     []string
 	CallID        string
 	MCPServer     string
+	ToolKind      string // "shell" | "read" | "write" | "edit" | "search" | "web" | "mcp" | "tool"
 	ToolName      string
 	InputSummary  string
+	RawInput      string
 	OutputPreview string
 	IsError       bool
 	Done          bool
 	DurationMs    int64
+	StartedAt     time.Time
 	Expanded      bool
 }
 
@@ -144,6 +147,7 @@ type ChatMessage struct {
 	ModelApplied        string
 	Effort              string
 	Tools               []ToolCardItem
+	ToolsExpanded       bool
 	Permissions         []PermissionCardItem
 	Failovers           []string
 	RetryNotice         string
