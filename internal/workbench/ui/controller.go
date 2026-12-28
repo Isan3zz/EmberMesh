@@ -558,12 +558,19 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" {
+		c.commitRenameThread(c.state.RenamingThreadID)
+		c.wake.Invalidate()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
+		if c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu || c.state.ThreadMenuID != "" || c.state.ThreadMenuOpen || c.state.RenamingThreadID != "" {
 			c.closeComputePopover()
 			c.state.ShowPermissionPopover = false
 			c.state.ShowProjectMenu = false
 			c.state.ShowBranchMenu = false
+			c.closeThreadMenu()
+			c.state.RenamingThreadID = ""
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -1259,6 +1266,12 @@ func (c *StudioController) deleteThread(threadID string) {
 	if c.state.ActiveThreadID == threadID {
 		c.state.ActiveThreadID = ""
 	}
+	if c.state.ThreadMenuID == threadID {
+		c.closeThreadMenu()
+	}
+	if c.state.RenamingThreadID == threadID {
+		c.state.RenamingThreadID = ""
+	}
 	delete(c.state.MessagesByThread, threadID)
 	delete(c.state.RunningThreads, threadID)
 	delete(c.state.UnreadThreads, threadID)
@@ -1273,6 +1286,105 @@ func (c *StudioController) deleteThread(threadID string) {
 	if c.hooks.DeleteThreadWorkspace != nil {
 		go func() { _ = c.hooks.DeleteThreadWorkspace(*target) }()
 	}
+}
+
+func (c *StudioController) closeThreadMenu() {
+	c.state.ThreadMenuID = ""
+	c.state.ThreadMenuOpen = false
+}
+
+func (c *StudioController) togglePinThread(threadID string) {
+	c.closeThreadMenu()
+	for i := range c.state.Threads {
+		if c.state.Threads[i].ID == threadID {
+			nextPinned := !c.state.Threads[i].Pinned
+			c.state.Threads[i].Pinned = nextPinned
+			if c.st != nil {
+				_ = c.st.MutateThread(threadID, func(th *store.ThreadMeta) {
+					th.Pinned = nextPinned
+				})
+				c.state.Threads = c.st.ListThreads("")
+			}
+			return
+		}
+	}
+}
+
+func (c *StudioController) startRenameThread(th store.ThreadMeta) {
+	c.closeThreadMenu()
+	c.state.RenamingThreadID = th.ID
+	c.state.RenameThreadInput = th.Title
+}
+
+func (c *StudioController) commitRenameThread(threadID string) {
+	title := strings.TrimSpace(c.state.RenameThreadInput)
+	c.state.RenamingThreadID = ""
+	if title == "" {
+		return
+	}
+	for i := range c.state.Threads {
+		if c.state.Threads[i].ID == threadID {
+			c.state.Threads[i].Title = title
+			if c.st != nil {
+				_ = c.st.MutateThread(threadID, func(th *store.ThreadMeta) {
+					th.Title = title
+				})
+				c.state.Threads = c.st.ListThreads("")
+			}
+			return
+		}
+	}
+}
+
+func (c *StudioController) forkThread(src store.ThreadMeta) {
+	c.closeThreadMenu()
+	if c.hooks.ForkThread != nil {
+		go func() {
+			forked, err := c.hooks.ForkThread(src)
+			c.postUI(func() {
+				if err != nil {
+					c.state.ToastText = "Fork 失败：" + err.Error()
+					c.state.ToastOK = false
+					return
+				}
+				c.finishForkThread(src.ID, forked)
+			})
+		}()
+		return
+	}
+	if c.st == nil {
+		return
+	}
+	forked, err := c.st.ForkThread(src.ID, "", src.WorkDir, src.WorkBranch, src.WorkspaceMode)
+	if err != nil {
+		c.state.ToastText = "Fork 失败：" + err.Error()
+		c.state.ToastOK = false
+		return
+	}
+	c.finishForkThread(src.ID, &forked)
+}
+
+func (c *StudioController) finishForkThread(srcID string, forked *store.ThreadMeta) {
+	if forked == nil {
+		return
+	}
+	c.RefreshStoreData()
+	if len(c.state.MessagesByThread[forked.ID]) == 0 && len(c.state.MessagesByThread[srcID]) > 0 {
+		clones := make([]*ChatMessage, 0, len(c.state.MessagesByThread[srcID]))
+		for _, m := range c.state.MessagesByThread[srcID] {
+			if m == nil {
+				continue
+			}
+			cp := *m
+			cp.mdState = nil
+			clones = append(clones, &cp)
+		}
+		c.state.MessagesByThread[forked.ID] = clones
+		c.state.LoadedThreads[forked.ID] = true
+	}
+	c.selectThread(forked.ID)
+	c.state.ToastText = "已分叉新会话：" + forked.Title
+	c.state.ToastOK = true
 }
 
 func (c *StudioController) openSettingsModal(tab SettingsTab) {

@@ -385,10 +385,133 @@ func renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) 
 	})
 }
 
+var iconMoreHorizontal = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.8,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(5.0, 12.0),
+		gfx.LineTo(5.01, 12.0),
+		gfx.MoveTo(12.0, 12.0),
+		gfx.LineTo(12.01, 12.0),
+		gfx.MoveTo(19.0, 12.0),
+		gfx.LineTo(19.01, 12.0),
+	},
+}
+
+func (c *StudioController) populateThreadMenu(m *ui.MenuItems, th store.ThreadMeta) {
+	if m.Item("重命名").Icon(IconPencil).Clicked() {
+		c.startRenameThread(th)
+	}
+	pinLabel := "置顶会话"
+	if th.Pinned {
+		pinLabel = "取消置顶"
+	}
+	if m.Item(pinLabel).Icon(emui.IconPin).Clicked() {
+		c.togglePinThread(th.ID)
+	}
+	if m.Item("Fork 会话").Icon(IconGitBranch).Clicked() {
+		c.forkThread(th)
+	}
+	m.Separator()
+	if m.Item("删除会话").Icon(emui.IconClose).Destructive().Clicked() {
+		c.deleteThread(th.ID)
+	}
+}
+
+func (c *StudioController) renderThreadRowRight(sp StudioPalette, th store.ThreadMeta, moreID, delID gfx.ID, showActions bool, timeStr string) {
+	ui.Row().Shrink(0).Items(ui.Center).Gap(3).Children(func() {
+		if showActions {
+			moreBtn := ui.Row().Size(18, 18).Center().Radius(5).
+				Hit(moreID, "更多操作 "+th.Title).
+				Tooltip("更多操作").
+				Hover(ui.Look{}.Background(sp.BgActive))
+			moreBtn.Children(func() {
+				ui.Icon(iconMoreHorizontal).Size(12, 12).Color(sp.Ink2)
+			})
+			if moreBtn.Clicked() {
+				if c.state.ThreadMenuID == th.ID && c.state.ThreadMenuOpen {
+					c.closeThreadMenu()
+				} else {
+					c.state.ThreadMenuID = th.ID
+					c.state.ThreadMenuOpen = true
+				}
+			}
+			if c.state.ThreadMenuID == th.ID {
+				ui.Menu(moreBtn, &c.state.ThreadMenuOpen, func(m *ui.MenuItems) {
+					m.Beside()
+					m.WidthRange(148, 220)
+					c.populateThreadMenu(m, th)
+				})
+			}
+
+			delBtn := ui.Row().Size(18, 18).Center().Radius(5).
+				Hit(delID, "删除会话 "+th.Title).
+				Tooltip("删除会话").
+				Hover(ui.Look{}.Background(sp.TintRose))
+			delBtn.Children(func() {
+				ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
+			})
+			if delBtn.Clicked() {
+				c.deleteThread(th.ID)
+			}
+			return
+		}
+		if th.Pinned {
+			ui.Icon(emui.IconPin).Size(10, 10).Color(sp.Ink3)
+		}
+		if timeStr != "" {
+			ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
+		}
+	})
+}
+
+func (c *StudioController) renderThreadRenameRow(sp StudioPalette, th store.ThreadMeta) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(4).Children(func() {
+		ui.TextField(&c.state.RenameThreadInput, "重命名会话输入", "输入新标题…").Grow(1).FontSize(12)
+		saveBtn := ui.Row().Size(20, 20).Center().Radius(5).
+			Hit(ui.ID(), "保存会话重命名 "+th.ID).
+			Tooltip("保存").
+			Hover(ui.Look{}.Background(sp.TintEmerald))
+		saveBtn.Children(func() {
+			ui.Icon(emui.IconCheck).Size(11, 11).Color(sp.AccEmerald)
+		})
+		if saveBtn.Clicked() {
+			c.commitRenameThread(th.ID)
+		}
+		cancelBtn := ui.Row().Size(20, 20).Center().Radius(5).
+			Hit(ui.ID(), "取消会话重命名 "+th.ID).
+			Tooltip("取消").
+			Hover(ui.Look{}.Background(sp.BgActive))
+		cancelBtn.Children(func() {
+			ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
+		})
+		if cancelBtn.Clicked() {
+			c.state.RenamingThreadID = ""
+		}
+	})
+}
+
 func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta) {
+	rowID := ui.ID()
+	moreID := ui.ID()
+	delID := ui.ID()
+	if c.state.ThreadMenuID == th.ID && !c.state.ThreadMenuOpen {
+		c.state.ThreadMenuID = ""
+	}
+	isHovered := false
+	if canvas := ui.Canvas(); canvas != nil {
+		hov := canvas.Hovered()
+		isHovered = hov != (gfx.ID{}) && (hov == rowID || hov == moreID || hov == delID)
+	}
+
 	isSelected := c.state.ActiveThreadID == th.ID
 	isRunning := c.state.RunningThreads[th.ID]
 	isUnread := c.state.UnreadThreads[th.ID]
+	isMenuOpen := c.state.ThreadMenuID == th.ID && c.state.ThreadMenuOpen
+	isRenaming := c.state.RenamingThreadID == th.ID
+	showActions := !isRenaming && (isHovered || isMenuOpen)
 	nodeName := c.resolveThreadNodeLabel(th)
 
 	titleCol := sp.Ink2
@@ -405,35 +528,23 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 	timeStr := formatThreadRelativeTime(ts, time.Now())
 
 	row := ui.Stack().FillWidth().Radius(8).Clip().
-		Hit(ui.ID(), "会话 "+th.Title).
+		Hit(rowID, "会话 "+th.Title).
 		Hover(ui.Look{}.Background(sp.BgHover))
-	if isSelected {
+	if isSelected || isMenuOpen {
 		row.Background(sp.BgActive)
 	}
 	row.Children(func() {
 		renderThreadAgentEdgeWash(sp, th.AgentKind, isSelected)
 
 		ui.Column().FillWidth().PadLeft(12).PadRight(10).PadY(8).Gap(5).Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Text(th.Title).Grow(1).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
-				ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
-					if timeStr != "" {
-						ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
-					}
-					if isSelected {
-						delBtn := ui.Row().Size(16, 16).Center().Radius(4).
-							Hit(ui.ID(), "删除会话 "+th.Title).
-							Tooltip("删除会话").
-							Hover(ui.Look{}.Background(sp.TintRose))
-						delBtn.Children(func() {
-							ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
-						})
-						if delBtn.Clicked() {
-							c.deleteThread(th.ID)
-						}
-					}
+			if isRenaming {
+				c.renderThreadRenameRow(sp, th)
+			} else {
+				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
+					ui.Text(th.Title).Grow(1).FontSize(12.5).Weight(titleWeight).Color(titleCol).Ellipsis()
+					c.renderThreadRowRight(sp, th, moreID, delID, showActions, timeStr)
 				})
-			})
+			}
 
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 				ui.Text(nodeName).Grow(1).FontSize(10.5).Color(sp.Ink3).Ellipsis()
@@ -451,7 +562,10 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 			})
 		})
 	})
-	if row.Clicked() {
+	ui.ContextMenu(row, func(m *ui.MenuItems) {
+		c.populateThreadMenu(m, th)
+	})
+	if !isRenaming && row.Clicked() {
 		c.selectThread(th.ID)
 	}
 }

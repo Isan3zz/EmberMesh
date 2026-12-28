@@ -186,6 +186,7 @@ type StudioHooks struct {
 	RespondPermission     func(threadID, requestID string, allow, remember bool) error
 	InterruptThread       func(threadID string) error
 	DeleteThreadWorkspace func(thread store.ThreadMeta) error
+	ForkThread            func(thread store.ThreadMeta) (*store.ThreadMeta, error)
 	OpenInIDE             func(workDir string) error
 	PickDirectory         func(title, initialDir string) (string, error)
 	HighlightCode         func(language, line string, dst []markdown.CodeRun) []markdown.CodeRun
@@ -240,6 +241,11 @@ type StudioState struct {
 	// Inline node alias editor inside Compute Popover
 	EditingAliasNodeID string
 	EditingAliasInput  string
+
+	ThreadMenuID      string
+	ThreadMenuOpen    bool
+	RenamingThreadID  string
+	RenameThreadInput string
 
 	// New / Import project modal form state
 	NewProjModeCreate bool // false = import existing, true = create new folder

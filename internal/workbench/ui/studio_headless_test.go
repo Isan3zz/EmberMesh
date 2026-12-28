@@ -777,3 +777,66 @@ func TestStudioHeadlessProjectDialogBrowseFolderPicker(t *testing.T) {
 		t.Fatal("expected project name auto-filled from picked directory basename")
 	}
 }
+
+func TestStudioHeadlessSidebarThreadHoverMenuRenamePinFork(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	older, err := st.UpsertThread(store.ThreadMeta{ID: "th_old", AgentKind: "codex", Title: "老会话", Model: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.TouchThread(older.ID, now-3600)
+	newer, err := st.UpsertThread(store.ThreadMeta{ID: "th_new", AgentKind: "codex", Title: "新会话", Model: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.TouchThread(newer.ID, now-60)
+
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	// Before hovering, action buttons must stay hidden.
+	for _, h := range driver.Snapshot().Hits {
+		if strings.Contains(h.Label, "更多操作 老会话") || strings.Contains(h.Label, "删除会话 老会话") {
+			t.Fatalf("expected hover actions hidden initially, found %q", h.Label)
+		}
+	}
+
+	// Hover over 老会话 -> reveals ··· and × buttons.
+	b := studioHitBounds(t, driver, "会话 老会话")
+	if err := driver.Move(b.X+24, b.Y+b.Height/2); err != nil {
+		t.Fatalf("driver.Move failed: %v", err)
+	}
+	_ = driver.Pump()
+	studioClickHit(t, driver, "更多操作 老会话")
+	if !studioHasText(driver, "重命名") || !studioHasText(driver, "置顶会话") || !studioHasText(driver, "Fork 会话") {
+		t.Fatal("expected thread action menu items visible")
+	}
+
+	// Pin via menu -> older thread jumps to top.
+	studioClickHit(t, driver, "置顶会话")
+	if len(ctrl.State().Threads) != 2 || ctrl.State().Threads[0].ID != older.ID || !ctrl.State().Threads[0].Pinned {
+		t.Fatalf("expected older thread pinned to top, got %+v", ctrl.State().Threads)
+	}
+
+	// Rename inline via menu + save check button.
+	ctrl.PostUI(func() {
+		ctrl.startRenameThread(ctrl.State().Threads[0])
+		ctrl.State().RenameThreadInput = "已改名会话"
+	})
+	studioClickHit(t, driver, "保存会话重命名 "+older.ID)
+	if ctrl.State().Threads[0].Title != "已改名会话" {
+		t.Fatalf("expected renamed title, got %q", ctrl.State().Threads[0].Title)
+	}
+
+	// Fork thread -> creates copy and selects it.
+	ctrl.PostUI(func() { ctrl.forkThread(ctrl.State().Threads[0]) })
+	_ = driver.Pump()
+	if len(ctrl.State().Threads) != 3 || ctrl.State().ActiveThreadID == older.ID {
+		t.Fatalf("expected 3 threads and forked thread selected, got len=%d active=%s", len(ctrl.State().Threads), ctrl.State().ActiveThreadID)
+	}
+}

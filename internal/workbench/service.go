@@ -164,6 +164,7 @@ func (s *StudioService) Hooks() wbui.StudioHooks {
 		RespondPermission:     s.respondPermission,
 		InterruptThread:       s.interruptThread,
 		DeleteThreadWorkspace: s.deleteThreadWorkspace,
+		ForkThread:            s.forkThread,
 		OpenInIDE: func(workDir string) error {
 			return worktree.OpenInEditor("", workDir, "", 0)
 		},
@@ -289,6 +290,42 @@ func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
 		})
 	}
 	return nil
+}
+
+func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, error) {
+	if s.st == nil {
+		return nil, errors.New("studio store unavailable")
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = "新对话"
+	}
+	title += " (Fork)"
+
+	workDir := src.WorkDir
+	workBranch := src.WorkBranch
+	mode := src.WorkspaceMode
+	if mode == store.WorkspaceModeWorktree && strings.TrimSpace(src.ProjectID) != "" {
+		if proj, ok := s.st.GetProject(src.ProjectID); ok {
+			base := src.WorkBranch
+			if base == "" {
+				base = src.BaseBranch
+			}
+			prefs := s.st.Preferences()
+			if newDir, newBr, err := worktree.MaterializeWorkspace(
+				s.ctx, proj, store.NewID("thr"), title, base, store.WorkspaceModeWorktree, prefs.DefaultWorktreeRoot, s.dataDir,
+			); err == nil {
+				workDir = newDir
+				workBranch = newBr
+			}
+		}
+	}
+
+	forked, err := s.st.ForkThread(src.ID, title, workDir, workBranch, mode)
+	if err != nil {
+		return nil, err
+	}
+	return &forked, nil
 }
 
 func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string) (*store.ThreadMeta, error) {
