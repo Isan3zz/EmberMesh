@@ -681,6 +681,15 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 				Delta:        txt,
 				OutsideTurn:  outsideTurn,
 			})
+		case "session_info_update":
+			if title := strings.TrimSpace(firstStringVal(upd, "title", "name")); title != "" {
+				s.emit(AgentEvent{
+					Type:        EventTitleUpdated,
+					TurnID:      tid,
+					Title:       title,
+					OutsideTurn: outsideTurn,
+				})
+			}
 		case "tool_call":
 			callID, _ := upd["toolCallId"].(string)
 			title, _ := upd["title"].(string)

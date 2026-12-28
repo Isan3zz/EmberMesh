@@ -38,13 +38,14 @@ type StudioService struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	mu          sync.Mutex
-	ctrl        *wbui.StudioController
-	sessions    map[string]harness.SessionHandle // threadID -> live handle
-	starting    map[string]chan struct{}         // threadID -> in-flight StartSession barrier
-	watcher     *worktree.DirWatcher
-	watchDir    string
-	unsubBridge func()
+	mu            sync.Mutex
+	ctrl          *wbui.StudioController
+	sessions      map[string]harness.SessionHandle // threadID -> live handle
+	starting      map[string]chan struct{}         // threadID -> in-flight StartSession barrier
+	titleInFlight sync.Map
+	watcher       *worktree.DirWatcher
+	watchDir      string
+	unsubBridge   func()
 }
 
 // NewStudioService wires the bridge, local store, built-in harness drivers, worktree/diff/terminal engines,
@@ -380,10 +381,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		return nil, errors.New("studio store unavailable")
 	}
 
-	title := strings.TrimSpace(text)
-	if r := []rune(title); len(r) > 28 {
-		title = string(r[:28]) + "…"
-	}
+	title := cleanInitialThreadTitle(text)
 	threadID := store.NewID("thr")
 
 	var workDir, workBranch string
@@ -422,6 +420,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		ProjectID:      draft.ProjectID,
 		AgentKind:      agentKind,
 		Title:          title,
+		TitleSource:    "placeholder",
 		BaseBranch:     draft.BaseBranch,
 		WorkBranch:     workBranch,
 		WorkDir:        workDir,
@@ -457,6 +456,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		})
 	})
 
+	s.maybeAutoSummarizeTitle(thCopy, text, "", 2500*time.Millisecond)
 	if err := s.sendPrompt(th, text); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			_ = s.st.DeleteThread(th.ID)
@@ -667,6 +667,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 	lastCheckpoint := time.Now()
 	var partialText, partialThink strings.Builder
 	var activeTurnID string
+	var activeUserText string
 	var turnStartedAt time.Time
 	var sawRedactedThink bool
 	var thinkDurationMs int64
@@ -685,6 +686,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 
 		case harness.EventTurnStart:
 			activeTurnID = ev.TurnID
+			activeUserText = ev.UserText
 			turnStartedAt = time.Now()
 			sawRedactedThink = false
 			thinkDurationMs = 0
@@ -863,6 +865,11 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 				})
 			})
 
+		case harness.EventTitleUpdated:
+			if strings.TrimSpace(ev.Title) != "" {
+				s.applyThreadTitle(th.ID, ev.Title, "native")
+			}
+
 		case harness.EventTurnComplete:
 			// Run settle barrier so late loopback SSE outbound_done events fold into final attribution.
 			finalAttr := s.attr.FinalizeTurn(s.ctx, th.SessionID, ev.TurnID)
@@ -903,6 +910,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			if s.st != nil {
 				s.st.ClearCheckpoint(th.ID)
 				_ = s.st.TouchThread(th.ID, nowUnix)
+			}
+			if strings.TrimSpace(activeUserText) != "" {
+				s.maybeAutoSummarizeTitle(th, activeUserText, finalText, 0)
 			}
 			evCopy := ev
 			s.withCtrl(func(c *wbui.StudioController) {

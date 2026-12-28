@@ -464,6 +464,15 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 	tid := s.currentTurnID()
 
 	switch msg.Method {
+	case "thread/name/updated":
+		if title := strings.TrimSpace(firstStringVal(params, "threadName", "name", "title")); title != "" {
+			s.emit(AgentEvent{
+				Type:   EventTitleUpdated,
+				TurnID: tid,
+				Title:  title,
+			})
+		}
+
 	case "item/agentMessage/delta":
 		delta, _ := params["delta"].(string)
 		msgID, _ := params["itemId"].(string)

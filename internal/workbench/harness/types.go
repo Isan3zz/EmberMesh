@@ -93,6 +93,7 @@ const (
 	EventRetry               EventType = "retry"
 	EventQuotaAttribution    EventType = "quota_attribution"
 	EventFailoverNotice      EventType = "failover_notice"
+	EventTitleUpdated        EventType = "title_updated"
 	EventTurnComplete        EventType = "turn_complete"
 	EventExited              EventType = "exited"
 )
@@ -119,6 +120,7 @@ type AgentEvent struct {
 	Seq             uint64           `json:"seq"`
 	Type            EventType        `json:"type"`
 	TurnID          string           `json:"turn_id,omitempty"`
+	Title           string           `json:"title,omitempty"`
 	AgentPath       []string         `json:"agent_path,omitempty"`
 	MessageID       string           `json:"message_id,omitempty"`
 	ThinkingKind    string           `json:"thinking_kind,omitempty"` // "text" | "redacted" | "empty"
