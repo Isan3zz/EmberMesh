@@ -139,6 +139,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			CollapsedComputeNodes: make(map[string]bool),
 			RunningThreads:        make(map[string]bool),
 			UnreadThreads:         make(map[string]bool),
+			LoadedThreads:         make(map[string]bool),
 			MessagesByThread:      make(map[string][]*ChatMessage),
 			SidebarOpen:           true,
 			DiffOpen:              prefs.DiffOpen,
@@ -164,8 +165,11 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		th := c.state.activeThread()
 		if th == nil {
 			c.state.ActiveThreadID = ""
-		} else if th.AgentKind != "" {
-			c.state.ActiveAgentKind = th.AgentKind
+		} else {
+			if th.AgentKind != "" {
+				c.state.ActiveAgentKind = th.AgentKind
+			}
+			c.ensureThreadMessagesLoaded(th.ID)
 		}
 	}
 
@@ -653,11 +657,29 @@ func (c *StudioController) selectThread(threadID string) {
 	if th := c.state.activeThread(); th != nil && th.AgentKind != "" {
 		c.state.ActiveAgentKind = th.AgentKind
 	}
+	c.ensureThreadMessagesLoaded(threadID)
 	c.closeComputePopover()
 	c.state.ShowPermissionPopover = false
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())
+	}
+}
+
+func (c *StudioController) ensureThreadMessagesLoaded(threadID string) {
+	if threadID == "" || c.st == nil || c.state.LoadedThreads[threadID] {
+		return
+	}
+	c.state.LoadedThreads[threadID] = true
+	if len(c.state.MessagesByThread[threadID]) > 0 {
+		return
+	}
+	evs, err := c.st.ReadEvents(threadID)
+	if err != nil || len(evs) == 0 {
+		return
+	}
+	if replayed := ReplayStoredEvents(evs); len(replayed) > 0 {
+		c.state.MessagesByThread[threadID] = replayed
 	}
 }
 
@@ -1084,6 +1106,7 @@ func (c *StudioController) sendComposerMessage() {
 	c.state.ComposerText = ""
 
 	if th := c.state.activeThread(); th != nil {
+		c.ensureThreadMessagesLoaded(th.ID)
 		turnID := store.NewID("turn")
 		nowUnix := time.Now().Unix()
 		th.UpdatedAtUnix = nowUnix
@@ -1219,6 +1242,7 @@ func (c *StudioController) deleteThread(threadID string) {
 	delete(c.state.MessagesByThread, threadID)
 	delete(c.state.RunningThreads, threadID)
 	delete(c.state.UnreadThreads, threadID)
+	delete(c.state.LoadedThreads, threadID)
 	if c.st != nil {
 		_ = c.st.DeleteThread(threadID)
 		c.state.Threads = c.st.ListThreads("")

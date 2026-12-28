@@ -206,6 +206,7 @@ type StudioState struct {
 	CollapsedComputeNodes map[string]bool
 	RunningThreads        map[string]bool
 	UnreadThreads         map[string]bool
+	LoadedThreads         map[string]bool
 	MessagesByThread      map[string][]*ChatMessage
 
 	ComposerText string
