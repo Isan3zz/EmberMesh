@@ -604,7 +604,7 @@ func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
 		if !studioHasText(driver, wantName) {
 			t.Fatalf("expected active agent name %q visible in top bar", wantName)
 		}
-		return studioHitBounds(t, driver, "打开命令面板")
+		return studioHitBounds(t, driver, "打开网络与节点配对设置")
 	}
 
 	bClaude := measure("claude", "Claude Code")
@@ -620,9 +620,15 @@ func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
 		ctrl.State().Config.LendingMode = config.LendingModeSharedWithReserve
 		ctrl.State().Config.ReservePrimaryPct = 20
 	})
-	bLending := studioHitBounds(t, driver, "打开命令面板")
+	bLending := studioHitBounds(t, driver, "打开网络与节点配对设置")
 	if bLending.X != bClaude.X || bLending.Width != bClaude.Width {
 		t.Fatalf("top bar Mesh pill shifted when lending caption changed: before=%+v after=%+v", bClaude, bLending)
+	}
+
+	// Clicking the center Mesh pill opens the Network & Peer Pairing settings modal directly.
+	studioClickHit(t, driver, "打开网络与节点配对设置")
+	if !ctrl.State().ShowSettingsModal || ctrl.State().SettingsTab != SettingsTabNetwork {
+		t.Fatalf("expected Mesh pill click to open Network settings, got show=%v tab=%v", ctrl.State().ShowSettingsModal, ctrl.State().SettingsTab)
 	}
 }
 

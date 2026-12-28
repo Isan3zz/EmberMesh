@@ -15,7 +15,6 @@ import (
 	"github.com/vivaui/viva/app/iconpng"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/command"
 	"github.com/vivaui/viva/ui/desktop"
 
 	emapp "embermesh/internal/app"
@@ -41,13 +40,6 @@ const (
 	DefaultTermHeight = 172
 )
 
-type commandItemAction struct {
-	Label    string
-	Shortcut string
-	Group    string
-	Run      func()
-}
-
 // StudioController drives the native Viva GPU EmberMesh Studio workbench window.
 type StudioController struct {
 	br    bridge.Bridge
@@ -72,9 +64,6 @@ type StudioController struct {
 	sidebarSplit ui.SplitterState
 	diffSplit    ui.SplitterState
 	termSplit    ui.SplitterState
-
-	cmdState   command.State
-	cmdActions []commandItemAction
 
 	state StudioState
 
@@ -202,24 +191,6 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 				})
 			},
 		})
-	}
-
-	c.cmdState = command.State{
-		Options: command.Options{
-			Placeholder: "搜索线程、切换 Agent、算力节点或面板...",
-		},
-		Filter: func(query string) {
-			c.rebuildCommandResults(query)
-		},
-		Choose: func(idx int) {
-			if idx >= 0 && idx < len(c.cmdActions) {
-				act := c.cmdActions[idx]
-				c.state.ShowCommandPalette = false
-				if act.Run != nil {
-					act.Run()
-				}
-			}
-		},
 	}
 
 	return c
@@ -575,11 +546,6 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 	if runtime.GOOS == "darwin" {
 		cmdOrCtrl = (ev.Modifiers & gfx.ModifierMeta) != 0
 	}
-	if cmdOrCtrl && (ev.Key == gfx.Key('k') || ev.Key == gfx.Key('K')) {
-		c.openCommandPalette()
-		c.wake.Invalidate()
-		return gfx.EventResult{Handled: true, Repaint: true}
-	}
 	if cmdOrCtrl && (ev.Key == gfx.Key('b') || ev.Key == gfx.Key('B')) {
 		c.state.SidebarOpen = !c.state.SidebarOpen
 		c.wake.Invalidate()
@@ -592,8 +558,7 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
-		if c.state.ShowCommandPalette || c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
-			c.state.ShowCommandPalette = false
+		if c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu {
 			c.closeComputePopover()
 			c.state.ShowPermissionPopover = false
 			c.state.ShowProjectMenu = false
@@ -1252,86 +1217,6 @@ func (c *StudioController) deleteThread(threadID string) {
 	}
 	if c.hooks.DeleteThreadWorkspace != nil {
 		go func() { _ = c.hooks.DeleteThreadWorkspace(*target) }()
-	}
-}
-
-func (c *StudioController) openCommandPalette() {
-	c.state.ShowCommandPalette = true
-	c.cmdState.Query = ""
-	c.cmdState.Selected = 0
-	c.rebuildCommandResults("")
-}
-
-func (c *StudioController) rebuildCommandResults(query string) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	c.cmdState.Clear()
-	c.cmdActions = c.cmdActions[:0]
-
-	addGroup := func(title string, items []commandItemAction) {
-		var matched []commandItemAction
-		for _, it := range items {
-			if q == "" || strings.Contains(strings.ToLower(it.Label), q) {
-				matched = append(matched, it)
-			}
-		}
-		if len(matched) == 0 {
-			return
-		}
-		c.cmdState.Group(title)
-		for _, it := range matched {
-			c.cmdActions = append(c.cmdActions, it)
-			c.cmdState.Item(it.Label, it.Shortcut)
-		}
-	}
-
-	addGroup("快捷操作", []commandItemAction{
-		{Label: "新建对话", Shortcut: "New", Run: func() { c.openNewDraftChat("") }},
-		{Label: "新建 / 导入本地项目", Shortcut: "Proj", Run: func() { c.state.ShowNewProjectDlg = true }},
-		{Label: "切换右侧 Diff 面板", Shortcut: "Diff", Run: func() { c.state.DiffOpen = !c.state.DiffOpen }},
-		{Label: "切换底部终端面板", Shortcut: "Ctrl+`", Run: func() { c.state.TerminalOpen = !c.state.TerminalOpen }},
-		{Label: "切换深浅外观主题", Shortcut: "Theme", Run: func() { c.cycleThemeAsync() }},
-		{Label: "打开本机出借主权抽屉", Shortcut: "Lend", Run: func() { c.state.ShowLendingDrawer = true }},
-		{Label: "打开账号与网络设置", Shortcut: "Settings", Run: func() { c.openSettingsModal(SettingsTabAccounts) }},
-	})
-
-	var agentItems []commandItemAction
-	for _, ag := range c.state.allAgents() {
-		kind := ag.Kind
-		agentItems = append(agentItems, commandItemAction{
-			Label:    "切换 Agent: " + ag.Name,
-			Shortcut: ag.ShortGlyph,
-			Run:      func() { c.switchAgent(kind) },
-		})
-	}
-	addGroup("Agent", agentItems)
-
-	var nodeItems []commandItemAction
-	nodeItems = append(nodeItems, commandItemAction{
-		Label:    "切换算力策略: 临期优先 (Smart Burn)",
-		Shortcut: "Auto",
-		Run:      func() { c.selectSmartBurn() },
-	})
-	if snap := c.state.Snapshot; snap != nil {
-		nodes := append([]quota.PeerNode{snap.Self}, snap.Peers...)
-		for _, n := range nodes {
-			node := n
-			if !node.IsSelf && !node.Online {
-				continue
-			}
-			name := nodeDisplayName(node, snap.NodeAliases)
-			nodeItems = append(nodeItems, commandItemAction{
-				Label: "切换算力节点: " + name,
-				Run: func() {
-					_, _, curModel := c.state.currentRoute()
-					c.selectNodeAndModel(node, curModel, false)
-				},
-			})
-		}
-	}
-	addGroup("算力节点", nodeItems)
-
-	if len(c.cmdActions) == 0 {
-		c.cmdState.Empty("没有匹配的命令")
 	}
 }
 
