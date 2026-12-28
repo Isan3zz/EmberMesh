@@ -736,3 +736,38 @@ func TestStudioHeadlessToolTimelineCleanSummaryAndExpand(t *testing.T) {
 		t.Fatal("expected expanded tool detail drawer with error output")
 	}
 }
+
+func TestStudioHeadlessProjectDialogBrowseFolderPicker(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickedDir := t.TempDir()
+	var pickCalls int
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
+		PickDirectory: func(title, initialDir string) (string, error) {
+			pickCalls++
+			if pickCalls == 1 {
+				return "", vapp.ErrCanceled
+			}
+			return pickedDir, nil
+		},
+	})
+
+	studioClickHit(t, driver, "新建项目")
+	// 1st browse: user cancels OS dialog -> no error shown, path stays empty.
+	studioClickHit(t, driver, "选择项目目录")
+	waitStudio(t, driver, func() bool { return !ctrl.State().NewProjPicking && pickCalls == 1 }, "first picker cancel")
+	if ctrl.State().NewProjError != "" || ctrl.State().NewProjPath != "" {
+		t.Fatalf("expected clean state after cancel, got err=%q path=%q", ctrl.State().NewProjError, ctrl.State().NewProjPath)
+	}
+
+	// 2nd browse: user picks folder -> fills path and auto-fills project name.
+	studioClickHit(t, driver, "选择项目目录")
+	waitStudio(t, driver, func() bool { return ctrl.State().NewProjPath == pickedDir }, "picked folder populated")
+	if ctrl.State().NewProjName == "" {
+		t.Fatal("expected project name auto-filled from picked directory basename")
+	}
+}

@@ -210,7 +210,7 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 	backdrop := ui.Column().Fill().Pad(24).Center().Background(pal.ModalBackdrop).
 		Hit(ui.ID(), "项目弹窗遮罩")
 	backdrop.Children(func() {
-		ui.Column().Width(440).Pad(16).Gap(10).Radius(12).
+		ui.Column().Width(472).Pad(16).Gap(10).Radius(12).
 			Background(pal.BgModal).Border(1, pal.BorderActive).Shadow(gfx.ShadowLG).
 			Hit(ui.ID(), "新建或导入本地项目").
 			Children(func() {
@@ -242,7 +242,26 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 						pathLabel = "父目录或新项目绝对路径"
 					}
 					ui.Text(pathLabel).FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NewProjPath, "项目路径输入框", `例如：D:\projects\my-app`).FillWidth().FontSize(11.5)
+					ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
+						ui.TextField(&c.state.NewProjPath, "项目路径输入框", `例如：D:\projects\my-app`).Grow(1).FontSize(11.5)
+						browseLabel := "选择目录"
+						if c.state.NewProjPicking {
+							browseLabel = "选择中…"
+						}
+						sp := c.studioPalette()
+						browseBtn := ui.Row().Height(32).PadX(10).Center().Radius(8).Gap(5).Shrink(0).
+							Background(sp.BgPill).Border(1, sp.LineDefault).
+							Hit(ui.ID(), "选择项目目录").
+							Tooltip("打开系统文件夹选择对话框").
+							Hover(ui.Look{}.Background(sp.BgHover))
+						browseBtn.Children(func() {
+							ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink2)
+							ui.Text(browseLabel).FontSize(11.5).Color(sp.Ink1)
+						})
+						if browseBtn.Clicked() && !c.state.NewProjPicking {
+							c.browseProjectDirectory()
+						}
+					})
 				})
 
 				if c.state.NewProjModeCreate {
