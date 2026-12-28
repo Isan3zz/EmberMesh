@@ -877,13 +877,13 @@ func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
 		t.Fatal("expected pending permission card visible before approval")
 	}
 
-	// Approving removes the card immediately and shows live running progress.
+	// Approving removes the card immediately without duplicating the running tool row.
 	studioClickHit(t, driver, "允许一次 req_vol_1")
 	if studioHasText(driver, "请求执行命令") || studioHasText(driver, "已允许执行") {
 		t.Fatal("expected approved permission card to disappear cleanly")
 	}
-	if !studioHasText(driver, "运行中 · Get-Volume -DriveLetter C") {
-		t.Fatal("expected running command progress indicator after approval")
+	if studioHasText(driver, "运行中 ·") {
+		t.Fatal("must not duplicate running status line when tool timeline already shows running tool")
 	}
 
 	// Once tool finishes while still streaming, show reply-synthesis progress.

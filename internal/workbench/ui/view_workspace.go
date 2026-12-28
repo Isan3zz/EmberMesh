@@ -643,18 +643,7 @@ func compactPermissionTitle(perm *PermissionCardItem) string {
 
 func streamingProgressLabel(m *ChatMessage, hasRunningTool bool) string {
 	if hasRunningTool {
-		for i := range m.Tools {
-			if !m.Tools[i].Done {
-				target := strings.TrimSpace(m.Tools[i].InputSummary)
-				if target == "" {
-					target = strings.TrimSpace(m.Tools[i].ToolName)
-				}
-				if target != "" {
-					return "运行中 · " + target
-				}
-				return "正在执行工具…"
-			}
-		}
+		return ""
 	}
 	if m.Text != "" {
 		return "正在生成…"
