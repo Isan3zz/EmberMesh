@@ -713,8 +713,7 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 	if a.LatestRemainingPct >= 0 {
 		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
 	}
-	ui.Row().Items(ui.Center).Gap(6).PadTop(2).Children(func() {
-		emui.StatusDot(5.5, sp.AccSky)
+	ui.Row().Items(ui.Center).PadTop(2).Children(func() {
 		ui.Text(summary).FontSize(11).Mono().Color(sp.Ink3)
 	})
 }

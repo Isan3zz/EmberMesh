@@ -189,19 +189,6 @@ func (c *StudioController) studioPalette() StudioPalette {
 	return c.studio
 }
 
-func studioNodeDotColor(sp StudioPalette, scope string, node *quota.PeerNode) gfx.Color {
-	if scope == "smart_burn" {
-		return sp.AccOrange
-	}
-	if node == nil || node.IsSelf {
-		return sp.AccEmerald
-	}
-	if node.IsPartner {
-		return sp.AccViolet
-	}
-	return sp.AccSky
-}
-
 func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 	switch agentKind {
 	case "claude":
