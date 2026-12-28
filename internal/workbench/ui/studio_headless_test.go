@@ -671,6 +671,10 @@ func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
 	}
 
 	// Opening the thread marks it read and clears the unread dot.
+	rowBounds := studioHitBounds(t, driver, "会话 重构路由模块")
+	if rowBounds.Height < 40 || rowBounds.Width < 120 {
+		t.Fatalf("unexpected stacked thread row bounds: %+v", rowBounds)
+	}
 	studioClickHit(t, driver, "会话 重构路由模块")
 	if ctrl.State().UnreadThreads[th.ID] || ctrl.State().agentHasUnreadThread("claude") {
 		t.Fatal("expected opening thread to clear unread completion highlight dot")

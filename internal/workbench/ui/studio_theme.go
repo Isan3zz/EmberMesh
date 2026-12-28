@@ -202,6 +202,24 @@ func studioNodeDotColor(sp StudioPalette, scope string, node *quota.PeerNode) gf
 	return sp.AccSky
 }
 
+func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
+	switch agentKind {
+	case "claude":
+		return sp.AgentClaude
+	case "codex":
+		return sp.AgentCodex
+	case "antigravity":
+		return sp.AgentAntigravity
+	default:
+		return sp.AgentCustom
+	}
+}
+
+func studioWithAlpha(c gfx.Color, alpha float32) gfx.Color {
+	c.Alpha = alpha
+	return c
+}
+
 func formatResetCountdown(resetUnix int64) string {
 	if resetUnix <= 0 {
 		return ""
