@@ -689,6 +689,12 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if !msg.ThinkingUserToggled {
+						msg.ThinkingExpanded = false
+					}
+					if msg.ThinkingDurationMs == 0 && !msg.StartedAt.IsZero() && (msg.Thinking != "" || msg.ThinkingKind != "") {
+						msg.ThinkingDurationMs = time.Since(msg.StartedAt).Milliseconds()
+					}
 					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
 					for i := range msg.Tools {
 						if msg.Tools[i].Key == key {
@@ -749,6 +755,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
+					if !msg.ThinkingUserToggled {
+						msg.ThinkingExpanded = false
+					}
 					msg.Permissions = append(msg.Permissions, wbui.PermissionCardItem{
 						RequestID:     evCopy.RequestID,
 						AgentPath:     evCopy.AgentPath,

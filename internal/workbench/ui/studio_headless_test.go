@@ -840,3 +840,58 @@ func TestStudioHeadlessSidebarThreadHoverMenuRenamePinFork(t *testing.T) {
 		t.Fatalf("expected 3 threads and forked thread selected, got len=%d active=%s", len(ctrl.State().Threads), ctrl.State().ActiveThreadID)
 	}
 }
+
+func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "检查 C 盘容量"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+
+	msg := &ChatMessage{
+		TurnID:    "turn_perm",
+		Role:      "assistant",
+		Streaming: true,
+		Tools: []ToolCardItem{{
+			Key:          "c_vol",
+			ToolKind:     "shell",
+			ToolName:     "run_command",
+			InputSummary: "Get-Volume -DriveLetter C",
+		}},
+		Permissions: []PermissionCardItem{{
+			RequestID:     "req_vol_1",
+			ToolName:      "Get-Volume -DriveLetter C",
+			CommandOrPath: "$ Get-Volume -DriveLetter C",
+		}},
+	}
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
+	})
+	if !studioHasText(driver, "请求执行命令") || !studioHasText(driver, "允许一次") {
+		t.Fatal("expected pending permission card visible before approval")
+	}
+
+	// Approving removes the card immediately and shows live running progress.
+	studioClickHit(t, driver, "允许一次 req_vol_1")
+	if studioHasText(driver, "请求执行命令") || studioHasText(driver, "已允许执行") {
+		t.Fatal("expected approved permission card to disappear cleanly")
+	}
+	if !studioHasText(driver, "运行中 · Get-Volume -DriveLetter C") {
+		t.Fatal("expected running command progress indicator after approval")
+	}
+
+	// Once tool finishes while still streaming, show reply-synthesis progress.
+	ctrl.PostUI(func() {
+		msg.Tools[0].Done = true
+		msg.Tools[0].DurationMs = 6000
+	})
+	if !studioHasText(driver, "正在思考并整理回复…") {
+		t.Fatal("expected post-tool thinking/synthesis progress indicator before reply text arrives")
+	}
+}

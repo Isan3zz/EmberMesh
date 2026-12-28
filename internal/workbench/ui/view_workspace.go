@@ -491,8 +491,23 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 	}
 
 	// Assistant editorial frameless turn block (matching prototype & Codex/Antigravity)
+	hasPendingPerm := false
+	for i := range m.Permissions {
+		if !m.Permissions[i].Resolved && !m.Permissions[i].Cancelled {
+			hasPendingPerm = true
+			break
+		}
+	}
+	hasRunningTool := false
+	for i := range m.Tools {
+		if !m.Tools[i].Done {
+			hasRunningTool = true
+			break
+		}
+	}
+
 	ui.Column().FillWidth().Gap(10).Children(func() {
-		if m.Streaming && m.Text == "" {
+		if m.Streaming && m.Text == "" && len(m.Tools) == 0 && len(m.Permissions) == 0 {
 			if m.Thinking != "" {
 				chev := emui.IconChevronRight
 				if m.ThinkingExpanded {
@@ -517,13 +532,9 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 					})
 				}
 			} else {
-				statusLbl := "思考中…"
-				if len(m.Tools) > 0 {
-					statusLbl = "正在执行工具…"
-				}
 				ui.Row().PadX(6).PadY(3).Items(ui.Center).Gap(8).Children(func() {
 					ui.Spinner().Size(13, 13)
-					ui.Text(statusLbl).FontSize(12).Color(sp.Ink3)
+					ui.Text("思考中…").FontSize(12).Color(sp.Ink3)
 				})
 			}
 		} else if m.Thinking != "" || m.ThinkingKind == "redacted" {
@@ -569,6 +580,10 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			c.renderToolTimeline(sp, m)
 		}
 
+		for i := range m.Permissions {
+			c.renderPermissionCard(pal, sp, th, &m.Permissions[i])
+		}
+
 		if m.Text != "" {
 			if m.mdState == nil {
 				m.mdState = &markdown.State{
@@ -587,16 +602,15 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				c.wake.Invalidate()
 			}
 			markdown.View("回复正文 "+m.TurnID, m.mdState).FillWidth().Height(h)
-			if m.Streaming {
-				ui.Row().PadX(4).Items(ui.Center).Gap(6).Children(func() {
-					ui.Spinner().Size(11, 11)
-					ui.Text("正在生成…").FontSize(11).Color(sp.Ink3)
-				})
-			}
 		}
 
-		for i := range m.Permissions {
-			c.renderPermissionCard(pal, sp, th, &m.Permissions[i])
+		if m.Streaming && !hasPendingPerm {
+			if statusLbl := streamingProgressLabel(m, hasRunningTool); statusLbl != "" {
+				ui.Row().PadX(4).PadY(2).Items(ui.Center).Gap(7).Children(func() {
+					ui.Spinner().Size(12, 12)
+					ui.Text(statusLbl).Grow(1).FontSize(11.5).Color(sp.Ink3).Ellipsis()
+				})
+			}
 		}
 
 		if m.RetryNotice != "" {
@@ -616,19 +630,80 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 	})
 }
 
+func compactPermissionTitle(perm *PermissionCardItem) string {
+	s := strings.TrimSpace(perm.ToolName)
+	if s == "" {
+		s = strings.TrimSpace(perm.CommandOrPath)
+	}
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func streamingProgressLabel(m *ChatMessage, hasRunningTool bool) string {
+	if hasRunningTool {
+		for i := range m.Tools {
+			if !m.Tools[i].Done {
+				target := strings.TrimSpace(m.Tools[i].InputSummary)
+				if target == "" {
+					target = strings.TrimSpace(m.Tools[i].ToolName)
+				}
+				if target != "" {
+					return "运行中 · " + target
+				}
+				return "正在执行工具…"
+			}
+		}
+	}
+	if m.Text != "" {
+		return "正在生成…"
+	}
+	if len(m.Tools) == 0 && len(m.Permissions) > 0 {
+		for i := len(m.Permissions) - 1; i >= 0; i-- {
+			p := &m.Permissions[i]
+			if p.Resolved && p.Allowed && !p.Cancelled {
+				if title := compactPermissionTitle(p); title != "" {
+					return "运行中 · " + title
+				}
+				return "正在执行命令…"
+			}
+		}
+	}
+	if len(m.Tools) > 0 || len(m.Permissions) > 0 {
+		return "正在思考并整理回复…"
+	}
+	return ""
+}
+
 func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {
-	if perm.Cancelled {
+	if perm.Cancelled || (perm.Resolved && perm.Allowed) {
 		return
+	}
+	if perm.Resolved {
+		ui.Row().FillWidth().PadX(6).PadY(2).Items(ui.Center).Gap(6).Children(func() {
+			ui.Icon(emui.IconClose).Size(10, 10).Color(sp.AccRose)
+			lbl := "已拒绝执行"
+			if title := compactPermissionTitle(perm); title != "" {
+				lbl += " · " + title
+			}
+			ui.Text(lbl).Grow(1).FontSize(11).Color(sp.Ink3).Ellipsis()
+		})
+		return
+	}
+	scopeLabel := "本地工作区"
+	if th != nil && th.WorkspaceMode == store.WorkspaceModeWorktree {
+		scopeLabel = "Worktree 范围"
 	}
 	ui.Column().FillWidth().Pad(14).Gap(10).Radius(12).
 		Background(sp.BgElevated).Border(1, sp.LineDefault).
 		Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-				ui.Row().Items(ui.Center).Gap(7).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
 					emui.StatusDot(6, sp.AccAmber)
-					ui.Text("请求执行命令 · " + perm.ToolName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
+					ui.Text("请求执行命令 · " + compactPermissionTitle(perm)).Grow(1).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
 				})
-				ui.Text("Worktree 范围").FontSize(11).Color(sp.Ink3)
+				ui.Text(scopeLabel).Shrink(0).FontSize(11).Color(sp.Ink3)
 			})
 			if perm.CommandOrPath != "" {
 				ui.Column().FillWidth().PadX(12).PadY(8).Radius(8).
@@ -637,65 +712,55 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 						ui.Wrap(perm.CommandOrPath).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink1)
 					})
 			}
-			if !perm.Resolved {
-				sendDecision := func(allow, remember bool) {
-					perm.Resolved = true
-					perm.Allowed = allow
-					if c.hooks.RespondPermission != nil {
-						reqID := perm.RequestID
-						threadID := th.ID
-						go func() {
-							if err := c.hooks.RespondPermission(threadID, reqID, allow, remember); err != nil {
-								c.postUI(func() {
-									c.state.ToastText = "发送审批响应失败：" + err.Error()
-									c.state.ToastOK = false
-								})
-							}
-						}()
-					}
+			sendDecision := func(allow, remember bool) {
+				perm.Resolved = true
+				perm.Allowed = allow
+				if c.hooks.RespondPermission != nil {
+					reqID := perm.RequestID
+					threadID := th.ID
+					go func() {
+						if err := c.hooks.RespondPermission(threadID, reqID, allow, remember); err != nil {
+							c.postUI(func() {
+								c.state.ToastText = "发送审批响应失败：" + err.Error()
+								c.state.ToastOK = false
+							})
+						}
+					}()
 				}
-				ui.Row().Items(ui.Center).Gap(8).Children(func() {
-					allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
-						Background(sp.BtnPrimaryBg).
-						Hit(ui.ID(), "允许一次 "+perm.RequestID).
-						Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
-					allowBtn.Children(func() {
-						ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
-					})
-					if allowBtn.Clicked() {
-						sendDecision(true, false)
-					}
-
-					alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
-						Background(sp.BgPill).Border(1, sp.LineSubtle).
-						Hit(ui.ID(), "本线程自动允许 "+perm.RequestID).
-						Hover(ui.Look{}.Background(sp.BgActive))
-					alwaysBtn.Children(func() {
-						ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
-					})
-					if alwaysBtn.Clicked() {
-						sendDecision(true, true)
-					}
-
-					denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
-						Hit(ui.ID(), "拒绝 "+perm.RequestID).
-						Hover(ui.Look{}.Background(sp.TintRose))
-					denyBtn.Children(func() {
-						ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
-					})
-					if denyBtn.Clicked() {
-						sendDecision(false, false)
-					}
-				})
-			} else {
-				lbl := "已拒绝执行"
-				col := sp.AccRose
-				if perm.Allowed {
-					lbl = "已允许执行"
-					col = sp.AccEmerald
-				}
-				ui.Text(lbl).FontSize(11).Color(col)
 			}
+			ui.Row().Items(ui.Center).Gap(8).Children(func() {
+				allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+					Background(sp.BtnPrimaryBg).
+					Hit(ui.ID(), "允许一次 "+perm.RequestID).
+					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+				allowBtn.Children(func() {
+					ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+				})
+				if allowBtn.Clicked() {
+					sendDecision(true, false)
+				}
+
+				alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
+					Background(sp.BgPill).Border(1, sp.LineSubtle).
+					Hit(ui.ID(), "本线程自动允许 "+perm.RequestID).
+					Hover(ui.Look{}.Background(sp.BgActive))
+				alwaysBtn.Children(func() {
+					ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
+				})
+				if alwaysBtn.Clicked() {
+					sendDecision(true, true)
+				}
+
+				denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
+					Hit(ui.ID(), "拒绝 "+perm.RequestID).
+					Hover(ui.Look{}.Background(sp.TintRose))
+				denyBtn.Children(func() {
+					ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
+				})
+				if denyBtn.Clicked() {
+					sendDecision(false, false)
+				}
+			})
 		})
 }
 
