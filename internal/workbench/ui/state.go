@@ -316,10 +316,10 @@ func (s *StudioState) projectByID(id string) (store.Project, bool) {
 	return store.Project{}, false
 }
 
-func (s *StudioState) threadsForProjectAndAgent(projectID, agentKind string) []store.ThreadMeta {
+func (s *StudioState) threadsForProject(projectID string) []store.ThreadMeta {
 	var out []store.ThreadMeta
 	for _, th := range s.Threads {
-		if th.ProjectID == projectID && th.AgentKind == agentKind && !th.Archived {
+		if th.ProjectID == projectID && !th.Archived {
 			out = append(out, th)
 		}
 	}

@@ -159,11 +159,13 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
-	// Ensure ActiveThreadID exists and matches ActiveAgentKind; otherwise open Direct New Chat Draft.
+	// Ensure ActiveThreadID exists and sync ActiveAgentKind to it; otherwise open Direct New Chat Draft.
 	if c.state.ActiveThreadID != "" {
 		th := c.state.activeThread()
-		if th == nil || th.AgentKind != c.state.ActiveAgentKind {
+		if th == nil {
 			c.state.ActiveThreadID = ""
+		} else if th.AgentKind != "" {
+			c.state.ActiveAgentKind = th.AgentKind
 		}
 	}
 
@@ -609,8 +611,11 @@ func (c *StudioController) switchAgent(agentKind string) {
 	if c.state.ActiveAgentKind == agentKind {
 		return
 	}
+	// Preserve current thread's project context when switching Agent so users never need to re-select or re-create a project.
+	if prev := c.state.activeThread(); prev != nil {
+		c.selectDraftProject(prev.ProjectID)
+	}
 	c.state.ActiveAgentKind = agentKind
-	// Switch to most recent thread for this Agent or direct Draft New Chat page.
 	c.state.ActiveThreadID = ""
 	c.closeComputePopover()
 	c.state.ShowPermissionPopover = false
@@ -629,12 +634,14 @@ func (c *StudioController) switchAgent(agentKind string) {
 }
 
 func (c *StudioController) openNewDraftChat(projectID string) {
-	c.state.ActiveThreadID = ""
 	if projectID != "" {
 		c.selectDraftProject(projectID)
+	} else if prev := c.state.activeThread(); prev != nil {
+		c.selectDraftProject(prev.ProjectID)
 	} else if c.state.Draft.ProjectID == "" && len(c.state.Projects) > 0 {
 		c.selectDraftProject(c.state.Projects[0].ID)
 	}
+	c.state.ActiveThreadID = ""
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -643,6 +650,11 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 func (c *StudioController) selectThread(threadID string) {
 	c.state.ActiveThreadID = threadID
 	delete(c.state.UnreadThreads, threadID)
+	if th := c.state.activeThread(); th != nil && th.AgentKind != "" {
+		c.state.ActiveAgentKind = th.AgentKind
+	}
+	c.closeComputePopover()
+	c.state.ShowPermissionPopover = false
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())

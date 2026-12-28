@@ -336,24 +336,28 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 		},
 	})
 
-	// Initial state: Claude agent active -> shows Claude thread, not Codex thread.
-	if !studioHasText(driver, "Claude重构任务") {
-		t.Fatal("expected Claude thread visible in sidebar")
-	}
-	if studioHasText(driver, "Codex性能优化") {
-		t.Fatal("did not expect Codex thread visible while Claude agent is active")
+	// Projects & threads are shared across all Agents: both Claude and Codex threads are visible together.
+	if !studioHasText(driver, "Claude重构任务") || !studioHasText(driver, "Codex性能优化") {
+		t.Fatal("expected both Claude and Codex threads visible together in shared project sidebar")
 	}
 
-	// Switch Agent rail to Codex -> filters sidebar to Codex threads.
+	// Clicking a Codex thread while Claude is active automatically switches ActiveAgentKind to codex.
+	studioClickHit(t, driver, "会话 Codex性能优化")
+	if ctrl.State().ActiveAgentKind != "codex" {
+		t.Fatalf("expected ActiveAgentKind=codex after selecting Codex thread, got %q", ctrl.State().ActiveAgentKind)
+	}
+
+	// Switching Agent rail back to Claude keeps all shared threads visible and preserves project context.
+	studioClickHit(t, driver, "Agent Claude Code")
+	if !studioHasText(driver, "Claude重构任务") || !studioHasText(driver, "Codex性能优化") {
+		t.Fatal("expected all shared threads to remain visible after switching Agent rail")
+	}
+	if ctrl.State().Draft.ProjectID != proj.ID {
+		t.Fatalf("expected project context %q preserved when switching Agent, got %q", proj.ID, ctrl.State().Draft.ProjectID)
+	}
+
+	// Switch Agent rail to Codex and click "新建对话" to verify direct Draft New Chat page + branch switch.
 	studioClickHit(t, driver, "Agent Codex")
-	if !studioHasText(driver, "Codex性能优化") {
-		t.Fatal("expected Codex thread visible after switching Agent rail")
-	}
-	if studioHasText(driver, "Claude重构任务") {
-		t.Fatal("did not expect Claude thread visible while Codex agent is active")
-	}
-
-	// Click "新建对话" opens direct Draft New Chat page and lets us switch base branch.
 	studioClickHit(t, driver, "新建对话")
 	if !studioHasText(driver, "Codex 已就绪") {
 		t.Fatal("expected direct Draft New Chat welcome view")

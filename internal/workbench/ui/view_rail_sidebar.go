@@ -193,7 +193,7 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 
 func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 	ui.Column().FillWidth().PadX(8).PadY(8).Gap(10).Children(func() {
-		generalThreads := c.state.threadsForProjectAndAgent("", c.state.ActiveAgentKind)
+		generalThreads := c.state.threadsForProject("")
 		if len(generalThreads) > 0 {
 			const genKey = "__general__"
 			collapsed := c.state.CollapsedProjects[genKey]
@@ -254,7 +254,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 		for _, p := range c.state.Projects {
 			proj := p
 			collapsed := c.state.CollapsedProjects[proj.ID]
-			threads := c.state.threadsForProjectAndAgent(proj.ID, c.state.ActiveAgentKind)
+			threads := c.state.threadsForProject(proj.ID)
 			hasDraftHere := c.state.ActiveThreadID == "" && c.state.Draft.ProjectID == proj.ID
 
 			ui.Column().FillWidth().Gap(3).Children(func() {
@@ -463,10 +463,10 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 			portText = c.state.Snapshot.GatewayAddr[idx:]
 		}
 	}
-	agentThreads := 0
+	totalThreads := 0
 	for _, th := range c.state.Threads {
-		if th.AgentKind == c.state.ActiveAgentKind && !th.Archived {
-			agentThreads++
+		if !th.Archived {
+			totalThreads++
 		}
 	}
 
@@ -476,7 +476,7 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 			emui.StatusDot(6, sp.AccEmerald)
 			ui.Text(portText).FontSize(11).Mono().Color(sp.Ink3)
 		})
-		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), agentThreads)).FontSize(11).Color(sp.Ink3)
+		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), totalThreads)).FontSize(11).Color(sp.Ink3)
 	})
 }
 
