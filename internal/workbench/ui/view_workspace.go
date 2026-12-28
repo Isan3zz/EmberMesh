@@ -511,17 +511,18 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		}
 
 		if len(m.Segments) > 0 {
-			for i := range m.Segments {
-				seg := &m.Segments[i]
-				switch seg.Kind {
-				case SegmentThinking:
-					isLive := m.Streaming && !hasPendingPerm && i == len(m.Segments)-1
-					c.renderThinkingBlock(sp, fmt.Sprintf("%s_%d", m.TurnID, i), seg.Text, seg.ThinkingKind, seg.ThinkingDurationMs, isLive, &seg.ThinkingExpanded, &seg.ThinkingUserToggled)
-				case SegmentTools:
-					c.renderToolSlice(sp, seg.Tools, &seg.ToolsExpanded, fmt.Sprintf("%s_%d", m.TurnID, i))
-				case SegmentText:
-					c.renderMarkdownBlock(fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), seg.Text, &seg.mdState)
+			for i := 0; i < len(m.Segments); {
+				if m.Segments[i].Kind == SegmentText {
+					c.renderMarkdownBlock(fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState)
+					i++
+					continue
 				}
+				j := i + 1
+				for j < len(m.Segments) && m.Segments[j].Kind != SegmentText {
+					j++
+				}
+				c.renderProcessSegmentGroup(sp, m, i, j, hasPendingPerm)
+				i = j
 			}
 		} else {
 			liveTopThink := m.Streaming && m.Text == "" && len(m.Tools) == 0 && len(m.Permissions) == 0
@@ -559,6 +560,118 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		if m.Attribution != nil {
 			c.renderAttributionFooter(sp, m.Attribution)
 		}
+	})
+}
+
+func formatProcessGroupLabel(thinkCount int, thinkMs int64, toolCount int, hasRunning bool) string {
+	var parts []string
+	if toolCount > 0 {
+		if hasRunning {
+			parts = append(parts, fmt.Sprintf("正在执行 %d 步操作", toolCount))
+		} else {
+			parts = append(parts, fmt.Sprintf("已执行 %d 步操作", toolCount))
+		}
+	}
+	if thinkCount > 0 {
+		if thinkMs >= 500 {
+			parts = append(parts, fmt.Sprintf("思考 %.1fs", float64(thinkMs)/1000.0))
+		} else if thinkCount > 1 {
+			parts = append(parts, fmt.Sprintf("思考 %d 次", thinkCount))
+		} else {
+			parts = append(parts, "已思考")
+		}
+	}
+	if len(parts) == 0 {
+		return "执行过程"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (c *StudioController) renderProcessSegmentGroup(sp StudioPalette, m *ChatMessage, startIdx, endIdx int, hasPendingPerm bool) {
+	renderItem := func(idx int) {
+		seg := &m.Segments[idx]
+		switch seg.Kind {
+		case SegmentThinking:
+			isLive := m.Streaming && !hasPendingPerm && idx == len(m.Segments)-1
+			c.renderThinkingBlock(sp, fmt.Sprintf("%s_%d", m.TurnID, idx), seg.Text, seg.ThinkingKind, seg.ThinkingDurationMs, isLive, &seg.ThinkingExpanded, &seg.ThinkingUserToggled)
+		case SegmentTools:
+			c.renderToolSlice(sp, seg.Tools, &seg.ToolsExpanded, fmt.Sprintf("%s_%d", m.TurnID, idx))
+		}
+	}
+
+	var thinkCount, toolCount int
+	var thinkMs int64
+	var hasRunning, hasErr bool
+	for idx := startIdx; idx < endIdx; idx++ {
+		seg := &m.Segments[idx]
+		if seg.Kind == SegmentThinking {
+			thinkCount++
+			thinkMs += seg.ThinkingDurationMs
+		} else if seg.Kind == SegmentTools {
+			toolCount += len(seg.Tools)
+			for ti := range seg.Tools {
+				if !seg.Tools[ti].Done {
+					hasRunning = true
+				}
+				if seg.Tools[ti].IsError {
+					hasErr = true
+				}
+			}
+		}
+	}
+	if endIdx-startIdx == 1 && (m.Segments[startIdx].Kind == SegmentThinking || toolCount <= 1) {
+		renderItem(startIdx)
+		return
+	}
+	isTail := endIdx == len(m.Segments)
+	expanded := (m.Streaming && isTail) || hasRunning || hasErr || (hasPendingPerm && isTail)
+	if v, ok := m.GroupExpanded[startIdx]; ok {
+		expanded = v
+	}
+	setExpanded := func(v bool) {
+		if m.GroupExpanded == nil {
+			m.GroupExpanded = make(map[int]bool)
+		}
+		m.GroupExpanded[startIdx] = v
+	}
+	summary := formatProcessGroupLabel(thinkCount, thinkMs, toolCount, hasRunning)
+	if !expanded {
+		hdr := ui.Row().PadX(6).PadY(4).Radius(7).Items(ui.Center).Gap(6).
+			Hit(ui.ID(), fmt.Sprintf("展开执行过程 %s_%d", m.TurnID, startIdx)).
+			Hover(ui.Look{}.Background(sp.BgHover))
+		hdr.Children(func() {
+			ui.Icon(emui.IconChevronRight).Size(11, 11).Color(sp.Ink3)
+			if toolCount > 0 && !hasErr && !hasRunning {
+				ui.Icon(emui.IconCheck).Size(11.5, 11.5).Color(sp.AccEmerald)
+			}
+			ui.Text(summary).FontSize(12).Color(sp.Ink2)
+		})
+		if hdr.Clicked() {
+			setExpanded(true)
+		}
+		return
+	}
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		hdr := ui.Row().PadX(6).PadY(3).Radius(6).Items(ui.Center).Gap(6).
+			Hit(ui.ID(), fmt.Sprintf("收起执行过程 %s_%d", m.TurnID, startIdx)).
+			Hover(ui.Look{}.Background(sp.BgHover))
+		hdr.Children(func() {
+			ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
+			ui.Text(summary).FontSize(11.5).Color(sp.Ink3)
+		})
+		if hdr.Clicked() {
+			setExpanded(false)
+		}
+		ui.Row().FillWidth().Items(ui.Stretch).Gap(10).PadLeft(8).Children(func() {
+			ui.Column().Width(1.5).FillHeight().PadY(4).Shrink(0).Children(func() {
+				ui.Row().Fill().Radius(1).Background(sp.LineSubtle)
+			})
+			ui.Column().Grow(1).Gap(6).Children(func() {
+				for idx := startIdx; idx < endIdx; idx++ {
+					renderItem(idx)
+				}
+			})
+		})
 	})
 }
 

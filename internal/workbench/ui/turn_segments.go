@@ -222,6 +222,7 @@ func (m *ChatMessage) CloneForFork() *ChatMessage {
 	cp.Streaming = false
 	cp.ThinkingExpanded = false
 	cp.ThinkingUserToggled = false
+	cp.GroupExpanded = nil
 	cp.mdState = nil
 	cp.Segments = m.SnapshotSegments()
 	for si := range cp.Segments {

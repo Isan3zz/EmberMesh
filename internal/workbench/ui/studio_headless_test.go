@@ -929,6 +929,19 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	ctrl.PostUI(func() {
 		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], msg)
 	})
+	// Finished interleaved work groups auto-collapse while keeping intermediate & final prose visible.
+	bGrp1 := studioHitBounds(t, driver, "展开执行过程 turn_interleaved_0")
+	bGrp2 := studioHitBounds(t, driver, "展开执行过程 turn_interleaved_3")
+	if !(bGrp1.Y < bGrp2.Y) {
+		t.Fatalf("expected folded group 1 above group 2, got grp1=%.1f grp2=%.1f", bGrp1.Y, bGrp2.Y)
+	}
+	if !studioHasText(driver, "我看到配置里有旧字段") || !studioHasText(driver, "全部修复并验证通过") {
+		t.Fatal("expected both intermediate prose and final reply rendered")
+	}
+
+	// Expanding both groups reveals inner thinking & tool rows in strict chronological order.
+	studioClickHit(t, driver, "展开执行过程 turn_interleaved_0")
+	studioClickHit(t, driver, "展开执行过程 turn_interleaved_3")
 	bThink1 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_0")
 	bTool1 := studioHitBounds(t, driver, "工具调用 t1")
 	bThink2 := studioHitBounds(t, driver, "展开思考过程 turn_interleaved_3")
@@ -936,9 +949,9 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	if !(bThink1.Y < bTool1.Y && bTool1.Y < bThink2.Y && bThink2.Y < bTool2.Y) {
 		t.Fatalf("expected strictly increasing Y order, got think1=%.1f tool1=%.1f think2=%.1f tool2=%.1f", bThink1.Y, bTool1.Y, bThink2.Y, bTool2.Y)
 	}
-	if !studioHasText(driver, "我看到配置里有旧字段") || !studioHasText(driver, "全部修复并验证通过") {
-		t.Fatal("expected both intermediate prose and final reply rendered")
-	}
+	// Clicking collapse header folds the group back.
+	studioClickHit(t, driver, "收起执行过程 turn_interleaved_0")
+	_ = studioHitBounds(t, driver, "展开执行过程 turn_interleaved_0")
 
 	// Verify persistence round-trip preserves exact 6-segment order.
 	raw, _ := json.Marshal(StoredAssistantMessage{Segments: msg.SnapshotSegments()})

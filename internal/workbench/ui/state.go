@@ -173,6 +173,7 @@ type ChatMessage struct {
 	Effort              string
 	Tools               []ToolCardItem
 	ToolsExpanded       bool
+	GroupExpanded       map[int]bool
 	Permissions         []PermissionCardItem
 	Failovers           []string
 	RetryNotice         string
