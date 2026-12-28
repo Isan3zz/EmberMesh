@@ -541,19 +541,20 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 				toolName = itemType
 			}
 			mcpSrv, _ := item["server"].(string)
-			summary, _ := item["command"].(string)
-			if summary == "" {
-				if b, err := json.Marshal(item); err == nil {
-					summary = TruncatePreview(string(b), 160)
-				}
+			rawArgs := any(item)
+			if argsObj, ok := item["arguments"]; ok && argsObj != nil {
+				rawArgs = argsObj
 			}
+			sum := SummarizeToolCall(toolName, "", mcpSrv, rawArgs)
 			s.emit(AgentEvent{
 				Type:         EventToolUseStart,
 				TurnID:       tid,
 				CallID:       callID,
 				MCPServer:    mcpSrv,
-				ToolName:     toolName,
-				InputSummary: summary,
+				ToolKind:     sum.Kind,
+				ToolName:     sum.ToolName,
+				InputSummary: sum.InputSummary,
+				RawInput:     sum.RawInput,
 			})
 		}
 
@@ -618,6 +619,7 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			if output == "" {
 				output, _ = item["output"].(string)
 			}
+			output = FormatToolOutput(output)
 			s.emit(AgentEvent{
 				Type:          EventToolResult,
 				TurnID:        tid,
@@ -636,18 +638,17 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		if strings.Contains(msg.Method, "fileChange") {
 			toolName = "fileChange"
 		}
-		cmdStr, _ := params["command"].(string)
+		sum := SummarizeToolCall(toolName, "", "", params)
+		cmdStr := sum.RawInput
 		if cmdStr == "" {
-			if b, err := json.Marshal(params); err == nil {
-				cmdStr = TruncatePreview(string(b), 512)
-			}
+			cmdStr = sum.InputSummary
 		}
 		s.emit(AgentEvent{
 			Type:          EventPermissionRequest,
 			TurnID:        tid,
 			RequestID:     reqID,
 			ToolName:      toolName,
-			CommandOrPath: cmdStr,
+			CommandOrPath: TruncatePreview(cmdStr, 512),
 		})
 
 	case "$/cancelRequest":

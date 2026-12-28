@@ -98,12 +98,15 @@ type ToolCardItem struct {
 	AgentPath     []string
 	CallID        string
 	MCPServer     string
+	ToolKind      string // "shell" | "read" | "write" | "edit" | "search" | "web" | "mcp" | "tool"
 	ToolName      string
 	InputSummary  string
+	RawInput      string
 	OutputPreview string
 	IsError       bool
 	Done          bool
 	DurationMs    int64
+	StartedAt     time.Time
 	Expanded      bool
 }
 
@@ -144,6 +147,7 @@ type ChatMessage struct {
 	ModelApplied        string
 	Effort              string
 	Tools               []ToolCardItem
+	ToolsExpanded       bool
 	Permissions         []PermissionCardItem
 	Failovers           []string
 	RetryNotice         string
@@ -183,6 +187,7 @@ type StudioHooks struct {
 	InterruptThread       func(threadID string) error
 	DeleteThreadWorkspace func(thread store.ThreadMeta) error
 	OpenInIDE             func(workDir string) error
+	PickDirectory         func(title, initialDir string) (string, error)
 	HighlightCode         func(language, line string, dst []markdown.CodeRun) []markdown.CodeRun
 	RenderDiffPane        func(pal emui.EmberPalette, thread *store.ThreadMeta)
 	RenderTerminalPane    func(pal emui.EmberPalette, thread *store.ThreadMeta)
@@ -242,6 +247,7 @@ type StudioState struct {
 	NewProjPath       string
 	NewProjInitGit    bool
 	NewProjBranch     string
+	NewProjPicking    bool
 	NewProjError      string
 
 	// Add Custom ACP Agent modal form state

@@ -566,11 +566,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		}
 
 		if len(m.Tools) > 0 {
-			ui.Column().FillWidth().Gap(4).Children(func() {
-				for i := range m.Tools {
-					c.renderToolCallRow(sp, &m.Tools[i])
-				}
-			})
+			c.renderToolTimeline(sp, m)
 		}
 
 		if m.Text != "" {
@@ -620,45 +616,6 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 	})
 }
 
-func (c *StudioController) renderToolCallRow(sp StudioPalette, tool *ToolCardItem) {
-	dot := sp.AccAmber
-	if tool.Done {
-		dot = sp.AccEmerald
-		if tool.IsError {
-			dot = sp.AccRose
-		}
-	}
-	title := tool.ToolName
-	if tool.MCPServer != "" {
-		title = tool.MCPServer + "/" + title
-	}
-
-	tHdr := ui.Row().FillWidth().PadX(10).PadY(6).Radius(8).Items(ui.Center).Justify(ui.Between).Gap(8).
-		Background(sp.BgPill).
-		Hit(ui.ID(), "工具调用 "+tool.Key).
-		Hover(ui.Look{}.Background(sp.BgHover))
-	tHdr.Children(func() {
-		ui.Row().Grow(1).Items(ui.Center).Gap(8).Children(func() {
-			emui.StatusDot(6, dot)
-			ui.Text(title).FontSize(12).Weight(gfx.WeightMedium).Mono().Color(sp.Ink2)
-			if tool.InputSummary != "" {
-				ui.Text(tool.InputSummary).FontSize(12).Mono().Color(sp.Ink1).Ellipsis()
-			}
-		})
-		if tool.DurationMs > 0 {
-			ui.Text(fmt.Sprintf("%d ms", tool.DurationMs)).FontSize(11).Mono().Color(sp.Ink3)
-		}
-	})
-	if tHdr.Clicked() {
-		tool.Expanded = !tool.Expanded
-	}
-	if tool.Expanded && tool.OutputPreview != "" {
-		ui.Column().FillWidth().Pad(10).Radius(8).Background(sp.BgCode).Border(1, sp.LineSubtle).Children(func() {
-			ui.Wrap(tool.OutputPreview).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink2)
-		})
-	}
-}
-
 func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, perm *PermissionCardItem) {
 	if perm.Cancelled {
 		return
@@ -681,6 +638,22 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 					})
 			}
 			if !perm.Resolved {
+				sendDecision := func(allow, remember bool) {
+					perm.Resolved = true
+					perm.Allowed = allow
+					if c.hooks.RespondPermission != nil {
+						reqID := perm.RequestID
+						threadID := th.ID
+						go func() {
+							if err := c.hooks.RespondPermission(threadID, reqID, allow, remember); err != nil {
+								c.postUI(func() {
+									c.state.ToastText = "发送审批响应失败：" + err.Error()
+									c.state.ToastOK = false
+								})
+							}
+						}()
+					}
+				}
 				ui.Row().Items(ui.Center).Gap(8).Children(func() {
 					allowBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
 						Background(sp.BtnPrimaryBg).
@@ -690,12 +663,7 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 						ui.Text("允许一次").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
 					})
 					if allowBtn.Clicked() {
-						perm.Resolved = true
-						perm.Allowed = true
-						if c.hooks.RespondPermission != nil {
-							reqID := perm.RequestID
-							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, true, false) }()
-						}
+						sendDecision(true, false)
 					}
 
 					alwaysBtn := ui.Row().Height(28).PadX(12).Center().Radius(8).
@@ -706,12 +674,7 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 						ui.Text("本线程自动允许").FontSize(12).Color(sp.Ink2)
 					})
 					if alwaysBtn.Clicked() {
-						perm.Resolved = true
-						perm.Allowed = true
-						if c.hooks.RespondPermission != nil {
-							reqID := perm.RequestID
-							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, true, true) }()
-						}
+						sendDecision(true, true)
 					}
 
 					denyBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).
@@ -721,12 +684,7 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 						ui.Text("拒绝").FontSize(12).Color(sp.AccRose)
 					})
 					if denyBtn.Clicked() {
-						perm.Resolved = true
-						perm.Allowed = false
-						if c.hooks.RespondPermission != nil {
-							reqID := perm.RequestID
-							go func() { _ = c.hooks.RespondPermission(th.ID, reqID, false, false) }()
-						}
+						sendDecision(false, false)
 					}
 				})
 			} else {

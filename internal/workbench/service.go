@@ -648,17 +648,38 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 		case harness.EventToolUseStart:
 			s.appendStoredEvent(th.ID, ev)
 			evCopy := ev
+			nowTool := time.Now()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					msg := findOrCreateAssistantMsg(c.State(), th.ID, evCopy.TurnID)
 					key := harness.ToolCompositeKey(evCopy.AgentPath, evCopy.CallID)
+					for i := range msg.Tools {
+						if msg.Tools[i].Key == key {
+							if evCopy.ToolKind != "" {
+								msg.Tools[i].ToolKind = evCopy.ToolKind
+							}
+							if evCopy.ToolName != "" {
+								msg.Tools[i].ToolName = evCopy.ToolName
+							}
+							if evCopy.InputSummary != "" {
+								msg.Tools[i].InputSummary = evCopy.InputSummary
+							}
+							if evCopy.RawInput != "" {
+								msg.Tools[i].RawInput = evCopy.RawInput
+							}
+							return
+						}
+					}
 					msg.Tools = append(msg.Tools, wbui.ToolCardItem{
 						Key:          key,
 						AgentPath:    evCopy.AgentPath,
 						CallID:       evCopy.CallID,
 						MCPServer:    evCopy.MCPServer,
+						ToolKind:     evCopy.ToolKind,
 						ToolName:     evCopy.ToolName,
 						InputSummary: evCopy.InputSummary,
+						RawInput:     evCopy.RawInput,
+						StartedAt:    nowTool,
 					})
 				})
 			})
@@ -675,7 +696,11 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 							msg.Tools[i].Done = true
 							msg.Tools[i].IsError = evCopy.IsError
 							msg.Tools[i].OutputPreview = evCopy.OutputPreview
-							msg.Tools[i].DurationMs = evCopy.DurationMs
+							if evCopy.DurationMs > 0 {
+								msg.Tools[i].DurationMs = evCopy.DurationMs
+							} else if !msg.Tools[i].StartedAt.IsZero() {
+								msg.Tools[i].DurationMs = time.Since(msg.Tools[i].StartedAt).Milliseconds()
+							}
 							return
 						}
 					}

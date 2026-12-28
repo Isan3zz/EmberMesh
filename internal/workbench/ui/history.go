@@ -69,13 +69,45 @@ func applyStoredEvent(msgs *[]*ChatMessage, findAssistant func(string) *ChatMess
 			return
 		}
 		m := findAssistant(firstNonEmpty(ev.TurnID, aev.TurnID))
+		kind, name, summary, rawIn := aev.ToolKind, aev.ToolName, aev.InputSummary, aev.RawInput
+		if kind == "" {
+			src := rawIn
+			if src == "" {
+				src = summary
+			}
+			sum := harness.SummarizeToolCall(name, "", aev.MCPServer, src)
+			kind, summary = sum.Kind, sum.InputSummary
+			if rawIn == "" {
+				rawIn = sum.RawInput
+			}
+		}
+		key := harness.ToolCompositeKey(aev.AgentPath, aev.CallID)
+		for i := range m.Tools {
+			if m.Tools[i].Key == key {
+				if kind != "" {
+					m.Tools[i].ToolKind = kind
+				}
+				if name != "" {
+					m.Tools[i].ToolName = name
+				}
+				if summary != "" {
+					m.Tools[i].InputSummary = summary
+				}
+				if rawIn != "" {
+					m.Tools[i].RawInput = rawIn
+				}
+				return
+			}
+		}
 		m.Tools = append(m.Tools, ToolCardItem{
-			Key:          harness.ToolCompositeKey(aev.AgentPath, aev.CallID),
+			Key:          key,
 			AgentPath:    aev.AgentPath,
 			CallID:       aev.CallID,
 			MCPServer:    aev.MCPServer,
-			ToolName:     aev.ToolName,
-			InputSummary: aev.InputSummary,
+			ToolKind:     kind,
+			ToolName:     name,
+			InputSummary: summary,
+			RawInput:     rawIn,
 		})
 
 	case string(harness.EventToolResult):

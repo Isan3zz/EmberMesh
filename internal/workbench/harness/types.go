@@ -125,6 +125,7 @@ type AgentEvent struct {
 	Delta           string           `json:"delta,omitempty"`
 	CallID          string           `json:"call_id,omitempty"`
 	MCPServer       string           `json:"mcp_server,omitempty"`
+	ToolKind        string           `json:"tool_kind,omitempty"` // "shell" | "read" | "write" | "edit" | "search" | "web" | "mcp" | "tool"
 	ToolName        string           `json:"tool_name,omitempty"`
 	InputSummary    string           `json:"input_summary,omitempty"`
 	RawInput        string           `json:"raw_input,omitempty"`

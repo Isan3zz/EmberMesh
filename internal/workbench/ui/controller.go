@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -923,6 +924,60 @@ func (c *StudioController) approveComplianceAsync(req ComplianceRequest) {
 					scope = "failover"
 				}
 				c.applyComputeSelection(scope, req.SingleNode.NodeID, req.TargetModel)
+			}
+		})
+	}()
+}
+
+func (c *StudioController) browseProjectDirectory() {
+	if c.state.NewProjPicking {
+		return
+	}
+	c.state.NewProjPicking = true
+	c.state.NewProjError = ""
+	title := "选择本地项目目录"
+	if c.state.NewProjModeCreate {
+		title = "选择新项目所在父目录"
+	}
+	initialDir := strings.TrimSpace(c.state.NewProjPath)
+	if initialDir != "" {
+		if info, err := os.Stat(initialDir); err != nil || !info.IsDir() {
+			initialDir = ""
+		}
+	}
+	isCreate := c.state.NewProjModeCreate
+	picker := c.hooks.PickDirectory
+	if picker == nil {
+		picker = func(dlgTitle, startDir string) (string, error) {
+			return vapp.OpenDirectory(vapp.OpenDirectoryOptions{
+				Title:            dlgTitle,
+				InitialDirectory: startDir,
+			})
+		}
+	}
+
+	go func() {
+		selected, err := picker(title, initialDir)
+		c.postUI(func() {
+			c.state.NewProjPicking = false
+			if err != nil {
+				if errors.Is(err, vapp.ErrCanceled) {
+					return
+				}
+				c.state.NewProjError = "打开目录选择框失败：" + err.Error()
+				return
+			}
+			clean := strings.TrimSpace(selected)
+			if clean == "" {
+				return
+			}
+			c.state.NewProjPath = clean
+			c.state.NewProjError = ""
+			if !isCreate && strings.TrimSpace(c.state.NewProjName) == "" {
+				base := filepath.Base(clean)
+				if base != "" && base != "." && base != string(filepath.Separator) {
+					c.state.NewProjName = base
+				}
 			}
 		})
 	}()

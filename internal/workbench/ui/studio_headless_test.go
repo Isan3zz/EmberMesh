@@ -690,3 +690,90 @@ func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
 		t.Fatal("expected opening thread to clear unread completion highlight dot")
 	}
 }
+
+func TestStudioHeadlessToolTimelineCleanSummaryAndExpand(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	ctrl.State().ComposerText = "写个密码生成器并运行"
+	studioClickHit(t, driver, "发送消息")
+	tid := ctrl.State().ActiveThreadID
+
+	ctrl.PostUI(func() {
+		ctrl.State().MessagesByThread[tid] = append(ctrl.State().MessagesByThread[tid], &ChatMessage{
+			TurnID: "turn_tools",
+			Role:   "assistant",
+			Tools: []ToolCardItem{
+				{
+					Key:          "c_write",
+					ToolKind:     "write",
+					ToolName:     "File password_gen.py",
+					InputSummary: "password_gen.py",
+					RawInput:     "password_gen.py\n\nimport secrets",
+					Done:         true,
+					DurationMs:   120,
+				},
+				{
+					Key:           "c_shell",
+					ToolKind:      "shell",
+					ToolName:      "run_command",
+					InputSummary:  "python password_gen.py -n 3 -l 12",
+					RawInput:      "$ python password_gen.py -n 3 -l 12",
+					OutputPreview: "ModuleNotFoundError: no module",
+					Done:          true,
+					IsError:       true,
+					DurationMs:    340,
+				},
+			},
+		})
+	})
+
+	if !studioHasText(driver, "写入") || !studioHasText(driver, "password_gen.py") || !studioHasText(driver, "运行") {
+		t.Fatal("expected clean tool verbs and targets in timeline")
+	}
+	// Click to expand the failed shell tool and verify structured input + error output appear.
+	studioClickHit(t, driver, "工具调用 c_shell")
+	if !studioHasText(driver, "错误输出") || !studioHasText(driver, "ModuleNotFoundError") {
+		t.Fatal("expected expanded tool detail drawer with error output")
+	}
+}
+
+func TestStudioHeadlessProjectDialogBrowseFolderPicker(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickedDir := t.TempDir()
+	var pickCalls int
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
+		PickDirectory: func(title, initialDir string) (string, error) {
+			pickCalls++
+			if pickCalls == 1 {
+				return "", vapp.ErrCanceled
+			}
+			return pickedDir, nil
+		},
+	})
+
+	studioClickHit(t, driver, "新建项目")
+	// 1st browse: user cancels OS dialog -> no error shown, path stays empty.
+	studioClickHit(t, driver, "选择项目目录")
+	waitStudio(t, driver, func() bool { return !ctrl.State().NewProjPicking && pickCalls == 1 }, "first picker cancel")
+	if ctrl.State().NewProjError != "" || ctrl.State().NewProjPath != "" {
+		t.Fatalf("expected clean state after cancel, got err=%q path=%q", ctrl.State().NewProjError, ctrl.State().NewProjPath)
+	}
+
+	// 2nd browse: user picks folder -> fills path and auto-fills project name.
+	studioClickHit(t, driver, "选择项目目录")
+	waitStudio(t, driver, func() bool { return ctrl.State().NewProjPath == pickedDir }, "picked folder populated")
+	if ctrl.State().NewProjName == "" {
+		t.Fatal("expected project name auto-filled from picked directory basename")
+	}
+}

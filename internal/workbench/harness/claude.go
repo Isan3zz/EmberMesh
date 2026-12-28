@@ -142,6 +142,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		settingsPath: settingsPath,
 		events:       make(chan AgentEvent, 128),
 		doneCh:       make(chan struct{}),
+		permInputs:   make(map[string]any),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
 		nativeID:     opts.ResumeNativeID,
@@ -205,17 +206,18 @@ type claudeSession struct {
 	events       chan AgentEvent
 	doneCh       chan struct{}
 
-	writeMu  sync.Mutex
-	stateMu  sync.Mutex
-	seq      atomic.Uint64
-	reqSeq   atomic.Uint64
-	permMode PermissionMode
-	nativeID string
-	model    string
-	pendingM string
-	turnID   string
-	inTurn   bool
-	closed   bool
+	writeMu    sync.Mutex
+	stateMu    sync.Mutex
+	seq        atomic.Uint64
+	reqSeq     atomic.Uint64
+	permInputs map[string]any
+	permMode   PermissionMode
+	nativeID   string
+	model      string
+	pendingM   string
+	turnID     string
+	inTurn     bool
+	closed     bool
 }
 
 func (s *claudeSession) Events() <-chan AgentEvent { return s.events }
@@ -332,15 +334,25 @@ func (s *claudeSession) RespondPermission(ctx context.Context, dec PermissionDec
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	behavior := "deny"
+	s.stateMu.Lock()
+	origInput := s.permInputs[dec.RequestID]
+	delete(s.permInputs, dec.RequestID)
+	s.stateMu.Unlock()
+
+	resp := map[string]any{}
 	if dec.Allow {
-		behavior = "allow"
-	}
-	resp := map[string]any{
-		"behavior": behavior,
-	}
-	if dec.Reason != "" {
-		resp["message"] = dec.Reason
+		resp["behavior"] = "allow"
+		if origInput == nil {
+			origInput = map[string]any{}
+		}
+		resp["updatedInput"] = origInput
+	} else {
+		resp["behavior"] = "deny"
+		msg := strings.TrimSpace(dec.Reason)
+		if msg == "" {
+			msg = "User denied tool execution"
+		}
+		resp["message"] = msg
 	}
 	return s.writeJSONLine(map[string]any{
 		"type": "control_response",
@@ -471,7 +483,15 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			}
 			if sub, _ := reqObj["subtype"].(string); sub == "can_use_tool" {
 				toolName, _ := reqObj["tool_name"].(string)
-				inputRaw, _ := json.Marshal(reqObj["input"])
+				s.stateMu.Lock()
+				s.permInputs[reqID] = reqObj["input"]
+				s.stateMu.Unlock()
+				srv, cleanTool := ParseMCPToolName(toolName)
+				sum := SummarizeToolCall(cleanTool, "", srv, reqObj["input"])
+				cmdOrPath := sum.RawInput
+				if cmdOrPath == "" {
+					cmdOrPath = sum.InputSummary
+				}
 				var agentPath []string
 				if parentID, _ := doc["parent_tool_use_id"].(string); parentID != "" {
 					agentPath = []string{parentID}
@@ -482,7 +502,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 					AgentPath:     agentPath,
 					RequestID:     reqID,
 					ToolName:      toolName,
-					CommandOrPath: TruncatePreview(string(inputRaw), 512),
+					CommandOrPath: TruncatePreview(cmdOrPath, 512),
 				})
 			}
 
@@ -562,13 +582,15 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 			callID, _ := cb["id"].(string)
 			rawName, _ := cb["name"].(string)
 			srv, tool := ParseMCPToolName(rawName)
+			sum := SummarizeToolCall(tool, "", srv, nil)
 			s.emit(AgentEvent{
 				Type:      EventToolUseStart,
 				TurnID:    tid,
 				MessageID: *activeMsgID,
 				CallID:    callID,
 				MCPServer: srv,
-				ToolName:  tool,
+				ToolKind:  sum.Kind,
+				ToolName:  sum.ToolName,
 			})
 		}
 	case "content_block_delta":
@@ -657,7 +679,7 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 			callID, _ := blk["id"].(string)
 			rawName, _ := blk["name"].(string)
 			srv, tool := ParseMCPToolName(rawName)
-			inRaw, _ := json.Marshal(blk["input"])
+			sum := SummarizeToolCall(tool, "", srv, blk["input"])
 			s.emit(AgentEvent{
 				Type:         EventToolUseStart,
 				TurnID:       tid,
@@ -665,9 +687,10 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 				MessageID:    *activeMsgID,
 				CallID:       callID,
 				MCPServer:    srv,
-				ToolName:     tool,
-				InputSummary: TruncatePreview(string(inRaw), 160),
-				RawInput:     TruncatePreview(string(inRaw), MaxToolPreviewBytes),
+				ToolKind:     sum.Kind,
+				ToolName:     sum.ToolName,
+				InputSummary: sum.InputSummary,
+				RawInput:     sum.RawInput,
 			})
 		}
 	}
