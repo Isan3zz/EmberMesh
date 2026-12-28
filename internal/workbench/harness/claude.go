@@ -90,6 +90,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		"--include-partial-messages",
 		"--verbose",
 		"--permission-prompt-tool", "stdio",
+		"--permission-mode", claudePermissionMode(opts.PermissionMode),
 		"--settings", settingsPath,
 	)
 	if strings.TrimSpace(opts.Model) != "" {
@@ -223,6 +224,17 @@ func (s *claudeSession) NativeSessionID() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.nativeID
+}
+
+func claudePermissionMode(mode PermissionMode) string {
+	switch mode {
+	case PermAsk:
+		return "default"
+	case PermAuto:
+		return "bypassPermissions"
+	default:
+		return "acceptEdits"
+	}
 }
 
 func (s *claudeSession) emit(ev AgentEvent) {

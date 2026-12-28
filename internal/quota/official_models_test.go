@@ -57,16 +57,21 @@ func TestParseCodexOfficialModels(t *testing.T) {
 	payload := `{
 		"models": [
 			{"slug": "gpt-5.3-codex", "visibility": "list", "priority": 2, "supported_in_api": true},
-			{"slug": "gpt-5.4", "visibility": "list", "priority": 1, "supported_in_api": true},
-			{"slug": "gpt-5.4-hidden", "visibility": "hide", "priority": 0, "supported_in_api": true},
-			{"slug": "gpt-5.4-webonly", "visibility": "list", "priority": 3, "supported_in_api": false},
-			{"slug": "gpt-realtime-mini", "visibility": "list", "priority": 4, "supported_in_api": true}
+			{"slug": "gpt-6-luna", "visibility": "list", "priority": 1, "supported_in_api": true},
+			{"slug": "gpt-6-chat-thinking", "visibility": "hide", "priority": 0, "supported_in_api": false},
+			{"slug": "codex-auto-review", "visibility": "hide", "priority": 3, "supported_in_api": true},
+			{"slug": "codex-auto-review", "visibility": "list", "priority": 4, "supported_in_api": true},
+			{"slug": "gpt-5.4-webonly", "visibility": "list", "priority": 5, "supported_in_api": false},
+			{"slug": "gpt-realtime-mini", "visibility": "list", "priority": 6, "supported_in_api": true}
 		]
 	}`
 	got := ParseCodexOfficialModels([]byte(payload))
-	want := []string{"gpt-5.4", "gpt-5.3-codex"}
+	want := []string{"gpt-6-luna", "gpt-5.3-codex"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ParseCodexOfficialModels = %v, want %v", got, want)
+	}
+	if filtered := FilterCodingModelsPreserveOrder([]string{"gpt-6-luna", "codex-auto-review", "gpt-5.6-terra"}); !reflect.DeepEqual(filtered, []string{"gpt-6-luna", "gpt-5.6-terra"}) {
+		t.Fatalf("FilterCodingModelsPreserveOrder leaked internal review model: %v", filtered)
 	}
 }
 

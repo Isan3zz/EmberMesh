@@ -431,11 +431,21 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 }
 
 func (c *Collector) fetchCodexOfficialModels(ctx context.Context, authIndex string, headers map[string]string) []string {
+	reqHeaders := make(map[string]string, len(headers)+2)
+	for k, v := range headers {
+		reqHeaders[k] = v
+	}
+	if _, ok := reqHeaders["User-Agent"]; !ok {
+		reqHeaders["User-Agent"] = "codex_cli_rs/0.177.1"
+	}
+	if _, ok := reqHeaders["Originator"]; !ok {
+		reqHeaders["Originator"] = "codex_cli_rs"
+	}
 	resp, err := c.engine.APICall(ctx, cpa.APICallRequest{
 		AuthIndex: authIndex,
 		Method:    http.MethodGet,
-		URL:       "https://chatgpt.com/backend-api/codex/models?client_version=0.101.0",
-		Header:    headers,
+		URL:       "https://chatgpt.com/backend-api/codex/models?client_version=0.177.1",
+		Header:    reqHeaders,
 	})
 	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil

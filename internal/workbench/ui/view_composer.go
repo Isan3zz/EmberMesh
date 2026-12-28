@@ -147,8 +147,8 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 
 	ui.Popover(anchor, &c.state.ShowPermissionPopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
-		Width:   240,
-		Padding: 0,
+		Width:   252,
+		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
@@ -267,7 +267,7 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		emui.StatusDot(6, dotCol)
 		ui.Text(nodeLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
-		ui.Text(displayModel).FontSize(11.5).Mono().Weight(gfx.WeightMedium).Color(sp.Ink1)
+		ui.Text(FormatModelDisplayName(displayModel)).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
 		if effortBadge != "" {
 			ui.Text("·").FontSize(11).Color(sp.Ink4)
 			ui.Text(effortBadge).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink2)
@@ -666,7 +666,11 @@ func (c *StudioController) renderComputePoolSection(
 				row.Background(sp.BgActive).Border(1, sp.LineStrong)
 			}
 			row.Children(func() {
-				ui.Text(fam.BaseID).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+				famName := fam.DisplayName
+				if famName == "" {
+					famName = FormatModelDisplayName(fam.BaseID)
+				}
+				ui.Text(famName).FontSize(12).Color(sp.Ink1).Ellipsis()
 				ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 					if selected && hasEfforts {
 						activeEff, _ := fam.ResolveEffort(c.state.currentEffort())
@@ -710,7 +714,11 @@ func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam Mode
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 
 		ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
-			ui.Text(fam.BaseID).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+			famName := fam.DisplayName
+			if famName == "" {
+				famName = FormatModelDisplayName(fam.BaseID)
+			}
+			ui.Text(famName).FontSize(11).Color(sp.Ink3).Ellipsis()
 		})
 
 		ui.Column().FillWidth().Pad(6).Gap(3).Children(func() {
