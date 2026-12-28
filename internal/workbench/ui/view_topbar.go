@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"runtime"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -13,7 +12,7 @@ import (
 
 // renderTopBar renders the prototype 42px 3-zone titlebar:
 // Left: Brand Squircle + EmberMesh / Active Agent
-// Center: Quiet Mesh Telemetry Pill (opens Ctrl+K Command Palette)
+// Center: Quiet Mesh Telemetry Pill (opens Network & Peer Pairing settings)
 // Right: Sovereign Lending Capsule + Sidebar / Terminal / Diff Icon Toggles
 func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 	sp := c.studioPalette()
@@ -89,14 +88,10 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 	if bestLatency > 0 {
 		meta = fmt.Sprintf("%dms", bestLatency)
 	}
-	kbd := "Ctrl+K"
-	if runtime.GOOS == "darwin" {
-		kbd = "⌘K"
-	}
 
 	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
-		Hit(ui.ID(), "打开命令面板").
-		Tooltip("打开命令面板 (" + kbd + ")").
+		Hit(ui.ID(), "打开网络与节点配对设置").
+		Tooltip("查看网格状态与节点配对设置").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	btn.Children(func() {
 		ui.Row().Items(ui.Center).Gap(6).Children(func() {
@@ -107,10 +102,9 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
 			ui.Text(meta).FontSize(11.5).Mono().Color(sp.Ink3)
 		}
-		ui.Text(kbd).FontSize(10.5).Mono().Color(sp.Ink4)
 	})
 	if btn.Clicked() {
-		c.openCommandPalette()
+		c.openSettingsModal(SettingsTabNetwork)
 	}
 }
 
