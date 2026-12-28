@@ -206,3 +206,33 @@ func TestFormatThreadRelativeTime(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatModelDisplayName(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"gpt-6-luna", "GPT-6-Luna"},
+		{"gpt-5.6-luna", "GPT-5.6-Luna"},
+		{"gpt-5.6-terra", "GPT-5.6-Terra"},
+		{"gpt-5.3-codex", "GPT-5.3-Codex"},
+		{"gpt-4o-mini", "GPT-4o-Mini"},
+		{"o3", "o3"},
+		{"o4-mini", "o4-mini"},
+		{"claude-opus-5-5", "Claude Opus 5.5"},
+		{"claude-opus-5-5-high", "Claude Opus 5.5"},
+		{"claude-sonnet-4-6", "Claude Sonnet 4.6"},
+		{"claude-haiku-4-5-20251001", "Claude Haiku 4.5"},
+		{"gemini-4-neon-xhigh", "Gemini 4 Neon"},
+		{"gemini-4-carbon", "Gemini 4 Carbon"},
+		{"gemini-helium", "Gemini Helium"},
+		{"gemini-3.8-flash", "Gemini 3.8 Flash"},
+		{"deepseek-r1", "DeepSeek R1"},
+		{"glm-4.7", "GLM 4.7"},
+	}
+	for _, tc := range cases {
+		if got := FormatModelDisplayName(tc.raw); got != tc.want {
+			t.Fatalf("FormatModelDisplayName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

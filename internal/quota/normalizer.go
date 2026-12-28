@@ -1260,6 +1260,8 @@ func isNonCodingModel(modelID string, outputModalities []string) bool {
 		"realtime", "-live", "_live", "-audio", "_audio", "music", "lyria",
 		"chirp", "genie", "robotics", "deep-research",
 		"nano-banana", "orchestrator",
+		// Internal Codex Guardian automatic permission-review models (never user-selectable).
+		"auto-review", "auto_review", "codex-review", "guardian",
 	} {
 		if strings.Contains(lower, token) {
 			return true

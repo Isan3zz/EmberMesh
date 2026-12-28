@@ -746,8 +746,12 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 	if len(a.NodesUsed) > 0 {
 		nodesText = strings.Join(a.NodesUsed, " → ")
 	}
+	modelLabel := FormatModelDisplayName(a.PrimaryModel)
+	if modelLabel == "" {
+		modelLabel = a.PrimaryModel
+	}
 	summary := fmt.Sprintf("%s · %s · %d次请求 · %.1fs",
-		nodesText, a.PrimaryModel, a.RequestCount, float64(a.TotalDurationMs)/1000.0)
+		nodesText, modelLabel, a.RequestCount, float64(a.TotalDurationMs)/1000.0)
 	if a.LatestRemainingPct >= 0 {
 		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
 	}

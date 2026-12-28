@@ -12,6 +12,7 @@ import (
 // parameter-based effort tiers (Codex/Claude) under a single model name.
 type ModelFamilyOption struct {
 	BaseID        string
+	DisplayName   string
 	DefaultModel  string
 	DefaultEffort string
 	Efforts       []string
@@ -83,8 +84,9 @@ func GroupModelsByEffort(rawModels []string, providerKey string) []ModelFamilyOp
 		fam, exists := byKey[key]
 		if !exists {
 			fam = &ModelFamilyOption{
-				BaseID:     base,
-				EffortToID: make(map[string]string),
+				BaseID:      base,
+				DisplayName: FormatModelDisplayName(base),
+				EffortToID:  make(map[string]string),
 			}
 			byKey[key] = fam
 			order = append(order, key)
@@ -203,7 +205,99 @@ func ResolveModelAndEffort(families []ModelFamilyOption, curModel, curEffort str
 		eff, id := families[0].ResolveEffort(wantEff)
 		return families[0], eff, id, false
 	}
-	return ModelFamilyOption{BaseID: base, DefaultModel: curModel}, wantEff, curModel, false
+	return ModelFamilyOption{BaseID: base, DisplayName: FormatModelDisplayName(base), DefaultModel: curModel}, wantEff, curModel, false
+}
+
+// FormatModelDisplayName converts a raw upstream model slug (e.g. "gpt-6-luna",
+// "claude-opus-5-5", "gemini-4-neon-high") into a clean human-facing label
+// ("GPT-6-Luna", "Claude Opus 5.5", "Gemini 4 Neon") while keeping raw slugs
+// intact for API requests, CLI flags, and routing.
+func FormatModelDisplayName(modelID string) string {
+	base, _ := SplitModelEffortSuffix(modelID)
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return ""
+	}
+	lower := strings.ToLower(base)
+	if len(base) > 9 && base[len(base)-9] == '-' && isAllASCIIDigits(base[len(base)-8:]) {
+		base = base[:len(base)-9]
+		lower = strings.ToLower(base)
+	}
+	if len(lower) >= 2 && lower[0] == 'o' && lower[1] >= '0' && lower[1] <= '9' {
+		return lower
+	}
+
+	parts := strings.Split(base, "-")
+	if strings.EqualFold(parts[0], "gpt") {
+		out := make([]string, 0, len(parts))
+		for i, p := range parts {
+			if p == "" {
+				continue
+			}
+			if i == 0 {
+				out = append(out, "GPT")
+			} else {
+				out = append(out, formatModelToken(p))
+			}
+		}
+		return strings.Join(out, "-")
+	}
+
+	out := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		p := parts[i]
+		if p == "" {
+			continue
+		}
+		if i+1 < len(parts) && len(p) == 1 && isAllASCIIDigits(p) && len(parts[i+1]) == 1 && isAllASCIIDigits(parts[i+1]) {
+			out = append(out, p+"."+parts[i+1])
+			i++
+			continue
+		}
+		out = append(out, formatModelToken(p))
+	}
+	return strings.Join(out, " ")
+}
+
+func formatModelToken(tok string) string {
+	if tok == "" {
+		return ""
+	}
+	if tok[0] >= '0' && tok[0] <= '9' {
+		return tok
+	}
+	switch strings.ToLower(tok) {
+	case "gpt":
+		return "GPT"
+	case "glm":
+		return "GLM"
+	case "deepseek":
+		return "DeepSeek"
+	case "qwen":
+		return "Qwen"
+	case "api":
+		return "API"
+	}
+	if len(tok) == 2 && ((tok[0] >= 'a' && tok[0] <= 'z') || (tok[0] >= 'A' && tok[0] <= 'Z')) && tok[1] >= '0' && tok[1] <= '9' {
+		return strings.ToUpper(tok)
+	}
+	low := strings.ToLower(tok)
+	if low[0] >= 'a' && low[0] <= 'z' {
+		return strings.ToUpper(low[:1]) + low[1:]
+	}
+	return tok
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // activeNodeModelsForProvider returns the raw model list on the currently targeted node
