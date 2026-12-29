@@ -123,7 +123,7 @@ func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
 			Hover(ui.Look{}.Background(sp.BgHover))
 		wmBtn.Children(func() {
 			emui.StatusDot(6, wmDot)
-			ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
+			ui.Text(wmLabel).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		})
 		if wmBtn.Clicked() && canWorktree {
 			if isWT {
@@ -162,7 +162,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
 				ui.Text("选择已建立的项目").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
-				ui.Text(fmt.Sprintf("%d", len(c.state.Projects))).FontSize(11).Mono().Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d", len(c.state.Projects))).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 			})
 			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 			ui.Scroll().FillWidth().MaxHeight(220).Children(func() {
@@ -200,7 +200,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 						row.Children(func() {
 							ui.Column().Grow(1).Gap(2).Children(func() {
 								ui.Text(proj.Name).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
-								ui.Text(proj.Path).FontSize(10.5).Mono().Color(sp.Ink3).Ellipsis()
+								ui.Text(proj.Path).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3).Ellipsis()
 							})
 							if sel {
 								emui.StatusDot(6, sp.AccEmerald)
@@ -251,7 +251,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 		Hover(ui.Look{}.Background(sp.BgHover))
 	brAnchor.Children(func() {
 		ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink2)
-		ui.Text(brLabel).FontSize(12).Mono().Color(sp.Ink1)
+		ui.Text(brLabel).FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 		if editable {
 			ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
 		}
@@ -292,7 +292,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 						row.Children(func() {
 							ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
 								ui.Icon(IconGitBranch).Size(12, 12).Color(sp.Ink3)
-								ui.Text(br).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+								ui.Text(br).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1).Ellipsis()
 							})
 							if sel {
 								emui.StatusDot(6, sp.AccEmerald)
@@ -356,13 +356,13 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 				Hover(ui.Look{}.Background(sp.BgHover)).
 				Children(func() {
 					ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink3)
-					ui.Text(brDisplay).FontSize(12).Mono().Color(sp.Ink1)
+					ui.Text(brDisplay).FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 				})
 		}
 		ui.Row().Height(26).PadX(8).Radius(7).Items(ui.Center).Gap(5).
 			Children(func() {
 				emui.StatusDot(5.5, wmDot)
-				ui.Text(wmLabel).FontSize(11).Mono().Color(sp.Ink3)
+				ui.Text(wmLabel).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 			})
 	})
 }
@@ -484,7 +484,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			ui.Column().MaxWidth(580).PadX(16).PadY(10).Radius(16).
 				Background(sp.BgUserBubble).Border(1, sp.LineSubtle).
 				Children(func() {
-					ui.Wrap(m.Text).FontSize(13.5).LineHeight(21).Color(sp.Ink1)
+					ui.Wrap(m.Text).FontSize(14).LineHeight(22).Color(sp.Ink1)
 				})
 		})
 		return
@@ -715,7 +715,7 @@ func (c *StudioController) renderThinkingBlock(sp StudioPalette, hitKey, text, k
 	if *expanded && text != "" {
 		ui.Row().FillWidth().PadLeft(8).Gap(10).Children(func() {
 			ui.Row().Width(2).FillHeight().Radius(1).Background(sp.LineDefault)
-			ui.Wrap(text).FontSize(12).LineHeight(19).Color(sp.Ink3)
+			ui.Wrap(text).FontSize(12.5).LineHeight(20).Color(sp.Ink3)
 		})
 	}
 }
@@ -726,7 +726,15 @@ func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text str
 	}
 	if *statePtr == nil {
 		*statePtr = &markdown.State{
-			Style: markdown.Style{Size: 13.5, LineHeight: 22, FillTables: true, Highlight: c.hooks.HighlightCode},
+			Style: markdown.Style{
+				Size:       14,
+				CodeSize:   12.5,
+				LineHeight: 24,
+				Face:       emui.ProseFontFace(),
+				MonoFace:   emui.CodeMonoFace(),
+				FillTables: true,
+				Highlight:  c.hooks.HighlightCode,
+			},
 		}
 	}
 	(*statePtr).Look = studioMarkdownLook(sp)
@@ -817,7 +825,7 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 				ui.Column().FillWidth().PadX(12).PadY(8).Radius(8).
 					Background(sp.BgCode).Border(1, sp.LineSubtle).
 					Children(func() {
-						ui.Wrap(perm.CommandOrPath).FontSize(11.5).Mono().LineHeight(17).Color(sp.Ink1)
+						ui.Wrap(perm.CommandOrPath).FontSize(11.5).MonoFace(emui.CodeMonoFace()).LineHeight(17).Color(sp.Ink1)
 					})
 			}
 			sendDecision := func(allow, remember bool) {
@@ -887,7 +895,7 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
 	}
 	ui.Row().Items(ui.Center).PadTop(2).Children(func() {
-		ui.Text(summary).FontSize(11).Mono().Color(sp.Ink3)
+		ui.Text(summary).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 	})
 }
 
@@ -900,7 +908,7 @@ func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-			ui.Text("0").FontSize(11).Mono().Color(sp.Ink3)
+			ui.Text("0").FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 		ui.Column().Grow(1).FillWidth().Center().Pad(16).Gap(6).Children(func() {
@@ -919,7 +927,7 @@ func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 		ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
 			ui.Row().Items(ui.Center).Gap(6).Children(func() {
 				ui.Icon(emui.IconTerminal).Size(12, 12).Color(sp.AccEmerald)
-				ui.Text("pwsh").FontSize(11.5).Mono().Color(sp.Ink1)
+				ui.Text("pwsh").FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 			})
 			if studioGhostIconBtn(sp, emui.IconChevronDown, 13, "收起终端", false).Clicked() {
 				c.state.TerminalOpen = false
@@ -928,7 +936,7 @@ func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 		ui.Column().Grow(1).FillWidth().Center().Children(func() {
-			ui.Text("终端未启动").FontSize(11.5).Mono().Color(sp.Ink3)
+			ui.Text("终端未启动").FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		})
 	})
 }

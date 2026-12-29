@@ -204,7 +204,7 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 			ui.Icon(meta.icon).Size(13, 13).Color(iconCol).Shrink(0)
 			ui.Text(meta.verb).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Shrink(0)
 			if target != "" {
-				ui.Text(target).Grow(1).FontSize(11.5).Mono().Color(sp.Ink2).Ellipsis()
+				ui.Text(target).Grow(1).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2).Ellipsis()
 			}
 		})
 		ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
@@ -216,7 +216,7 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 				ui.Icon(emui.IconCheck).Size(11.5, 11.5).Color(sp.AccEmerald)
 			}
 			if dur := formatToolDuration(tool.DurationMs); dur != "" {
-				ui.Text(dur).FontSize(10.5).Mono().Color(sp.Ink3)
+				ui.Text(dur).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 			}
 			chev := emui.IconChevronRight
 			chevCol := sp.Ink4
@@ -257,7 +257,7 @@ func (c *StudioController) renderToolDetailDrawer(sp StudioPalette, meta toolVis
 				if inputBody != "" {
 					ui.Column().FillWidth().Gap(3).Children(func() {
 						ui.Text(meta.inputTitle).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.Ink3)
-						ui.Wrap(harness.TruncatePreview(inputBody, 1200)).FontSize(11).Mono().LineHeight(16.5).Color(sp.Ink1)
+						ui.Wrap(harness.TruncatePreview(inputBody, 1200)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).LineHeight(18).Color(sp.Ink1)
 					})
 				}
 				if outputBody != "" {
@@ -274,7 +274,7 @@ func (c *StudioController) renderToolDetailDrawer(sp StudioPalette, meta toolVis
 					}
 					ui.Column().FillWidth().Gap(3).Children(func() {
 						ui.Text(outLabel).FontSize(10.5).Weight(gfx.WeightMedium).Color(outLabelCol)
-						ui.Wrap(harness.TruncatePreview(outputBody, 1600)).FontSize(11).Mono().LineHeight(16.5).Color(outTextCol)
+						ui.Wrap(harness.TruncatePreview(outputBody, 1600)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).LineHeight(18).Color(outTextCol)
 					})
 				} else if !tool.Done {
 					ui.Text("正在执行中…").FontSize(11).Color(sp.Ink3)

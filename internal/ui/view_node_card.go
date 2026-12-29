@@ -114,14 +114,14 @@ func (c *Controller) renderNodeCard(pal EmberPalette, node quota.PeerNode, selec
 						ui.Text("离线").FontSize(10.5).Color(pal.TextMuted)
 					} else if node.ConnectionMode == "p2p" {
 						StatusDot(6, pal.EmeraldBar)
-						ui.Text(fmt.Sprintf("P2P 直连 · %dms", node.LatencyMs)).FontSize(10.5).Mono().Color(pal.TextSecondary)
+						ui.Text(fmt.Sprintf("P2P 直连 · %dms", node.LatencyMs)).FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextSecondary)
 					} else {
 						StatusDot(6, pal.AmberBar)
 						relayTxt := "中继"
 						if node.DERPRegion != "" {
 							relayTxt += " " + node.DERPRegion
 						}
-						ui.Text(fmt.Sprintf("%s · %dms", relayTxt, node.LatencyMs)).FontSize(10.5).Mono().Color(pal.TextSecondary)
+						ui.Text(fmt.Sprintf("%s · %dms", relayTxt, node.LatencyMs)).FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextSecondary)
 					}
 
 					if !node.IsSelf && hostPolicy != nil {
@@ -335,7 +335,7 @@ func (c *Controller) renderProviderBox(pal EmberPalette, node quota.PeerNode, pr
 			})
 
 			if isCollapsed && summary != "" {
-				ui.Text(summary).FillWidth().PadLeft(16).FontSize(10).Mono().Color(pal.TextMuted).Ellipsis()
+				ui.Text(summary).FillWidth().PadLeft(16).FontSize(10).MonoFace(CodeMonoFace()).Color(pal.TextMuted).Ellipsis()
 			}
 
 			if !isCollapsed {
@@ -391,7 +391,7 @@ func (c *Controller) renderQuotaWindows(pal EmberPalette, windows []quota.QuotaW
 				ui.Text(w.Label).Width(42).Shrink(0).FontSize(10.5).Color(pal.TextMuted).Ellipsis()
 				QuotaProgressBar(pal, pct, string(w.State), 3.5)
 				ui.Text(fmt.Sprintf("%d%%", int(math.Round(pct)))).
-					Width(32).Shrink(0).TextEnd().FontSize(10.5).Mono().Color(pal.TextSecondary)
+					Width(32).Shrink(0).TextEnd().FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextSecondary)
 				ui.Text(resetTxt).
 					Width(66).Shrink(0).TextEnd().FontSize(10).Weight(resetWeight).Color(resetCol).Ellipsis()
 			})

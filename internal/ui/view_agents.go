@@ -102,7 +102,7 @@ func (c *Controller) renderAgentsView(pal EmberPalette) {
 							ui.Column().FillWidth().Pad(9).Radius(7).
 								Background(pal.CodeBlockBg).Border(1, pal.BorderSubtle).
 								Children(func() {
-									ui.Wrap(s.Snippet).FillWidth().Mono().FontSize(10).LineHeight(15).Color(pal.TextSecondary)
+									ui.Wrap(s.Snippet).FillWidth().MonoFace(CodeMonoFace()).FontSize(10).LineHeight(15).Color(pal.TextSecondary)
 								})
 						})
 				}

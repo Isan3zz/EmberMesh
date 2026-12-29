@@ -282,7 +282,7 @@ func (c *Controller) renderAccountsView(pal EmberPalette) {
 									Children(func() {
 										ui.Column().Gap(2).Children(func() {
 											ui.Text("GitHub 设备验证码").FontSize(10).Color(pal.TextSecondary)
-											ui.Text(oauth.UserCode).FontSize(15).Mono().Weight(gfx.WeightSemibold).Color(pal.AmberText)
+											ui.Text(oauth.UserCode).FontSize(15).MonoFace(CodeMonoFace()).Weight(gfx.WeightSemibold).Color(pal.AmberText)
 										})
 										codeLbl := "复制验证码"
 										if c.state.AccountsCopiedCode {
@@ -304,7 +304,7 @@ func (c *Controller) renderAccountsView(pal EmberPalette) {
 									FontSize(10.5).Color(pal.TextMuted)
 								ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
 									ui.TextField(&c.state.AccountsCallbackURL, "回调 URL", "http://localhost:1455/auth/callback?...").
-										Grow(1).Mono().FontSize(11)
+										Grow(1).MonoFace(CodeMonoFace()).FontSize(11)
 									canSubmit := !c.state.AccountsBusy && strings.TrimSpace(c.state.AccountsCallbackURL) != ""
 									if SmallActionBtn(pal, "提交", true, false, !canSubmit).Clicked() {
 										c.submitManualCallbackAsync()

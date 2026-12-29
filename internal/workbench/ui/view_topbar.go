@@ -100,7 +100,7 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 		})
 		if meta != "" {
 			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
-			ui.Text(meta).FontSize(11.5).Mono().Color(sp.Ink3)
+			ui.Text(meta).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		}
 	})
 	if btn.Clicked() {
@@ -163,7 +163,7 @@ func (c *StudioController) renderLendingCapsule(sp StudioPalette) {
 		emui.StatusDot(6, dotCol)
 		ui.Text(label).FontSize(11.5).Color(sp.Ink2)
 		if activeStreams > 0 {
-			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(10.5).Mono().Color(sp.AccSky)
+			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccSky)
 		}
 	})
 	if btn.Clicked() {

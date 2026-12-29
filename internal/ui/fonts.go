@@ -11,19 +11,71 @@ import (
 
 var registerFontOnce sync.Once
 
-// InstallEmbeddedFonts registers Inter-Medium with the native OS text shaper once per process.
-// Platform CJK fallbacks (DirectWrite / CoreText / Pango) remain active automatically for Chinese glyphs.
+var proseFontFaceOnce = sync.OnceValue(func() gfx.FontFace {
+	return gfx.FontStack(
+		gfx.FontFamily("Inter"),
+		"PingFang SC",
+		"HarmonyOS Sans SC",
+		"MiSans",
+		"Noto Sans SC",
+		"Source Han Sans SC",
+		"Microsoft YaHei UI",
+	)
+})
+
+var codeMonoFaceOnce = sync.OnceValue(func() gfx.MonoFace {
+	return gfx.MonoStack(
+		gfx.MonoFamily("JetBrains Mono"),
+		"PingFang SC",
+		"HarmonyOS Sans SC",
+		"MiSans",
+		"Noto Sans SC",
+		"Source Han Sans SC",
+		"Microsoft YaHei UI",
+	)
+})
+
+// ProseFontFace returns the cached proportional font stack (Inter + modern CJK sans fallbacks).
+func ProseFontFace() gfx.FontFace {
+	return proseFontFaceOnce()
+}
+
+// CodeMonoFace returns the cached monospace font stack (JetBrains Mono + modern CJK sans fallbacks).
+func CodeMonoFace() gfx.MonoFace {
+	return codeMonoFaceOnce()
+}
+
+// InstallEmbeddedFonts registers embedded multi-weight Inter and JetBrains Mono fonts once per process.
+// Platform CJK fallbacks remain active for Chinese glyphs via ProseFontFace / CodeMonoFace.
 func InstallEmbeddedFonts() {
 	registerFontOnce.Do(func() {
-		if len(assets.InterMediumTTF) == 0 {
-			return
+		interFonts := [][]byte{
+			assets.InterRegularTTF,
+			assets.InterMediumTTF,
+			assets.InterSemiBoldTTF,
 		}
-		family, _, err := app.RegisterFont(assets.InterMediumTTF)
-		if err != nil || family == "" {
-			return
+		var interFamily string
+		for _, data := range interFonts {
+			if len(data) == 0 {
+				continue
+			}
+			if family, _, err := app.RegisterFont(data); err == nil && family != "" && interFamily == "" {
+				interFamily = family
+			}
 		}
-		if engine, ok := app.PlatformTextEngine().(gfx.FontFamilyAware); ok {
-			engine.SetFontFamily(family)
+		for _, data := range [][]byte{
+			assets.JetBrainsMonoRegularTTF,
+			assets.JetBrainsMonoMediumTTF,
+		} {
+			if len(data) == 0 {
+				continue
+			}
+			_, _, _ = app.RegisterFont(data)
+		}
+		if interFamily != "" {
+			if engine, ok := app.PlatformTextEngine().(gfx.FontFamilyAware); ok {
+				engine.SetFontFamily(interFamily)
+			}
 		}
 	})
 }

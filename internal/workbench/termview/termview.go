@@ -230,7 +230,8 @@ func (v *View) paint(c *gfx.Canvas, bounds gfx.Rect, pal emui.EmberPalette) {
 	c.Fill(bounds, pal.CodeBlockBg)
 	c.Clip(bounds)
 
-	cw, ch := c.CellSize(defaultTermFontSize)
+	monoFace := emui.CodeMonoFace()
+	cw, ch := c.MonoCellSize(defaultTermFontSize, monoFace)
 	if cw <= 0 {
 		cw = 7.5
 	}
@@ -262,7 +263,7 @@ func (v *View) paint(c *gfx.Canvas, bounds gfx.Rect, pal emui.EmberPalette) {
 
 	baseStyle := gfx.TextStyle{
 		Size:     defaultTermFontSize,
-		MonoFace: gfx.MonoSystem,
+		MonoFace: monoFace,
 		Color:    pal.TextPrimary,
 	}
 
@@ -477,7 +478,7 @@ func (v *View) handleTextInput(ctx window.TextInputContext) *window.TextInput {
 	return &window.TextInput{
 		Bounds:             cursorRect,
 		FontSize:           defaultTermFontSize,
-		MonoFace:           gfx.MonoSystem,
+		MonoFace:           emui.CodeMonoFace(),
 		AltSendsEscape:     true,
 		HideNativeOverlays: true,
 		CopyOverride:       true,

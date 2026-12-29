@@ -141,42 +141,42 @@ func (c *Controller) renderNetworkView(pal EmberPalette) {
 						})
 					})
 					ui.TextField(&c.state.NetPairingSecret, "搭子配对密钥", "em_pair_...（同号个人设备免填）").
-						FillWidth().Mono().FontSize(11)
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				// 3. Upstream AI Outbound Proxy
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("AI 出站代理（仅用于海外模型 API）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetUpstreamProxy, "AI 出站代理", "socks5://127.0.0.1:7890（留空直连）").
-						FillWidth().Mono().FontSize(11)
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				// 4. Enterprise Mesh Proxy
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("内网组网代理（可选，受限办公网连 DERP）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetMeshProxy, "内网组网代理", "留空默认国内直连（自动隔离系统代理）").
-						FillWidth().Mono().FontSize(11)
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				// 5. Custom Control URL (Headscale)
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("Control URL（可选，私有 Headscale）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetControlURL, "Control URL", "默认官方控制面（修改需重启）").
-						FillWidth().Mono().FontSize(11)
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				// 6. Tailscale AuthKey (Masked Password Field)
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("Tailscale AuthKey（可选）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetAuthKey, "Tailscale AuthKey", "tskey-auth-...（修改需重启）").
-						FillWidth().Mono().FontSize(11).Secure()
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11).Secure()
 				})
 
 				// 7. Local Gateway API Key (Masked Password Field)
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("本地网关鉴权密钥（可选）").FontSize(11).Color(pal.TextSecondary)
 					ui.TextField(&c.state.NetLocalAPIKey, "本地网关鉴权密钥", "留空则本机 127.0.0.1 免密接入").
-						FillWidth().Mono().FontSize(11).Secure()
+						FillWidth().MonoFace(CodeMonoFace()).FontSize(11).Secure()
 				})
 
 				// 8. Cross-Protocol Fallback Switch
