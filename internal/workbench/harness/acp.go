@@ -709,20 +709,24 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 			})
 		case "tool_call_update":
 			callID, _ := upd["toolCallId"].(string)
-			status, _ := upd["status"].(string)
-			if status == "completed" || status == "failed" {
+			status := strings.ToLower(strings.TrimSpace(firstStringVal(upd, "status")))
+			switch status {
+			case "completed", "failed", "cancelled", "canceled", "error":
 				outText := extractACPContentText(upd["content"])
 				if outText == "" && upd["rawOutput"] != nil {
 					if b, err := json.Marshal(upd["rawOutput"]); err == nil {
 						outText = string(b)
 					}
 				}
+				if outText == "" && (status == "cancelled" || status == "canceled") {
+					outText = "工具调用已取消"
+				}
 				outText = FormatToolOutput(outText)
 				s.emit(AgentEvent{
 					Type:          EventToolResult,
 					TurnID:        tid,
 					CallID:        callID,
-					IsError:       status == "failed",
+					IsError:       status != "completed",
 					OutputPreview: TruncatePreview(outText, MaxToolPreviewBytes),
 					OutsideTurn:   outsideTurn,
 				})

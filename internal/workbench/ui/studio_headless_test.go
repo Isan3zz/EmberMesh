@@ -1020,4 +1020,20 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	if cloned.Streaming || len(cloned.Permissions) != 0 || !cloned.Segments[1].Tools[0].Done {
 		t.Fatalf("CloneForFork leaked active runtime state: streaming=%v perms=%d toolDone=%v", cloned.Streaming, len(cloned.Permissions), cloned.Segments[1].Tools[0].Done)
 	}
+
+	// Regression: replaying an interrupted tool call after app restart must NOT spin forever.
+	startPayload, _ := json.Marshal(map[string]any{
+		"turn_id":       "turn_interrupted",
+		"call_id":       "call_stuck",
+		"tool_kind":     "shell",
+		"tool_name":     "run_command",
+		"input_summary": "Get-CimInstance Win32_LogicalDisk",
+	})
+	interrupted := ReplayStoredEvents([]store.StoredEvent{
+		{Type: "turn_start", TurnID: "turn_interrupted"},
+		{Type: "tool_use_start", TurnID: "turn_interrupted", Payload: startPayload},
+	})
+	if len(interrupted) != 1 || len(interrupted[0].Tools) != 1 || !interrupted[0].Tools[0].Done || !interrupted[0].Tools[0].IsError || interrupted[0].ExitBanner == "" {
+		t.Fatalf("expected interrupted historical tool marked done/error on replay, got %+v", interrupted)
+	}
 }

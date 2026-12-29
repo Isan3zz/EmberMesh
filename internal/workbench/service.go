@@ -977,11 +977,20 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			delete(s.sessions, th.ID)
 			s.mu.Unlock()
 			evCopy := ev
+			turnCopy := activeTurnID
+			nowExit := time.Now()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
-					if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
-						msg := findOrCreateAssistantMsg(c.State(), th.ID, activeTurnID)
+					if turnCopy != "" {
+						msg := findOrCreateAssistantMsg(c.State(), th.ID, turnCopy)
+						msg.FinalizeSegments(nowExit)
+						if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
+							msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
+						}
+					} else if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
+						msg := findOrCreateAssistantMsg(c.State(), th.ID, "")
+						msg.Streaming = false
 						msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
 					}
 				})
