@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 
 	"embermesh/internal/quota"
@@ -17,6 +18,36 @@ type RequestMeta struct {
 	IsModelsList      bool
 	SessionID         string
 	Source            string // "agent" | "terminal"
+}
+
+// peekRequestBody reads up to modelPeekBytes (4 KiB) from body for model/provider detection,
+// automatically expanding up to maxVirtualModelPeekBytes (256 KiB) on JSON inference paths
+// when no depth-1 "model" field was seen in the initial chunk.
+func peekRequestBody(body io.ReadCloser, path string) (prefixBuf []byte, bodyRest io.Reader, exhausted bool) {
+	if body == nil || body == http.NoBody {
+		return nil, nil, true
+	}
+	peek := make([]byte, modelPeekBytes)
+	n, err := io.ReadFull(body, peek)
+	prefixBuf = peek[:n]
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return prefixBuf, nil, true
+	}
+	bodyRest = body
+	if isJSONInferencePath(path) && extractTopLevelJSONModel(prefixBuf) == "" {
+		extra := make([]byte, maxVirtualModelPeekBytes-len(prefixBuf))
+		n2, err2 := io.ReadFull(bodyRest, extra)
+		if n2 > 0 {
+			combined := make([]byte, len(prefixBuf)+n2)
+			copy(combined, prefixBuf)
+			copy(combined[len(prefixBuf):], extra[:n2])
+			prefixBuf = combined
+		}
+		if err2 == io.EOF || err2 == io.ErrUnexpectedEOF {
+			return prefixBuf, nil, true
+		}
+	}
+	return prefixBuf, bodyRest, false
 }
 
 // DetectRequestMeta infers protocol family, model ID, and preferred AI provider

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,5 +126,75 @@ func TestGuardAuthMiddleware(t *testing.T) {
 	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec4, signedReq)
 	if rec4.Code != http.StatusForbidden || rec4.Header().Get(HeaderRejectReason) != quota.RejectCallerBlocked {
 		t.Fatalf("expected blocked partner 403 + caller_blocked, got code=%d reason=%q", rec4.Code, rec4.Header().Get(HeaderRejectReason))
+	}
+}
+
+func TestNodePeersCloneAndPiggybackConcurrency(t *testing.T) {
+	node := &Node{
+		Hostname:   "em-self",
+		blockedIDs: make(map[string]struct{}),
+		peers: map[string]quota.PeerNode{
+			"peer-1": {
+				NodeID:   "peer-1",
+				Hostname: "em-peer-1",
+				Online:   true,
+				Status: &quota.NodeStatus{
+					NodeID: "peer-1",
+					Providers: []quota.ProviderStatus{{
+						Provider:           "codex",
+						AvailableForCaller: true,
+						SupportedProtocols: []string{quota.ProtocolResponses},
+						Windows: []quota.QuotaWindow{{
+							ID:           quota.WindowID5h,
+							State:        quota.WindowStateActive,
+							RemainingPct: 90,
+							ResetAtUnix:  1800000000,
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	// Verify snapshot isolation: mutating returned Peers() slice or piggyback updates must not alias.
+	before := node.Peers()
+	if len(before) != 1 || before[0].Status == nil {
+		t.Fatalf("expected 1 peer with status, got %+v", before)
+	}
+	node.ApplyPiggybackTelemetry("peer-1", "codex", 42.5, 1800001234)
+	if before[0].Status.Providers[0].Windows[0].RemainingPct != 90 {
+		t.Fatalf("ApplyPiggybackTelemetry mutated previously returned snapshot: got %.1f", before[0].Status.Providers[0].Windows[0].RemainingPct)
+	}
+
+	var wg sync.WaitGroup
+	for r := 0; r < 6; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				peers := node.Peers()
+				for _, p := range peers {
+					if p.Status != nil && len(p.Status.Providers) > 0 && len(p.Status.Providers[0].Windows) > 0 {
+						_ = p.Status.Providers[0].Windows[0].RemainingPct
+						p.Status.Providers[0].Windows[0].RemainingPct = -1 // mutate caller copy
+					}
+				}
+			}
+		}()
+	}
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				node.ApplyPiggybackTelemetry("peer-1", "codex", float64((i+worker)%100), int64(1800000000+i))
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	after := node.Peers()
+	if after[0].Status.Providers[0].Windows[0].RemainingPct < 0 {
+		t.Fatalf("caller mutation leaked into node state: %.1f", after[0].Status.Providers[0].Windows[0].RemainingPct)
 	}
 }

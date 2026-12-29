@@ -1,5 +1,7 @@
 package quota
 
+import "slices"
+
 type WindowState string
 
 const (
@@ -96,6 +98,48 @@ type PeerNode struct {
 	Status         *NodeStatus `json:"status,omitempty"`
 	LastSyncUnix   int64       `json:"last_sync_unix"`
 	Error          string      `json:"error,omitempty"`
+}
+
+func (p QuotaPool) Clone() QuotaPool {
+	out := p
+	out.SupportedProtocols = slices.Clone(p.SupportedProtocols)
+	out.AvailableModels = slices.Clone(p.AvailableModels)
+	out.Windows = slices.Clone(p.Windows)
+	return out
+}
+
+func (p ProviderStatus) Clone() ProviderStatus {
+	out := p
+	out.SupportedProtocols = slices.Clone(p.SupportedProtocols)
+	out.AvailableModels = slices.Clone(p.AvailableModels)
+	out.Windows = slices.Clone(p.Windows)
+	if len(p.Pools) > 0 {
+		out.Pools = make([]QuotaPool, len(p.Pools))
+		for i := range p.Pools {
+			out.Pools[i] = p.Pools[i].Clone()
+		}
+	}
+	return out
+}
+
+func (s *NodeStatus) Clone() *NodeStatus {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	if len(s.Providers) > 0 {
+		out.Providers = make([]ProviderStatus, len(s.Providers))
+		for i := range s.Providers {
+			out.Providers[i] = s.Providers[i].Clone()
+		}
+	}
+	return &out
+}
+
+func (p PeerNode) Clone() PeerNode {
+	out := p
+	out.Status = p.Status.Clone()
+	return out
 }
 
 type ActiveStreamInfo struct {

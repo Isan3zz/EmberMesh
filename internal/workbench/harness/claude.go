@@ -140,8 +140,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		pg:           pg,
 		stdin:        stdin,
 		settingsPath: settingsPath,
-		events:       make(chan AgentEvent, 128),
-		doneCh:       make(chan struct{}),
+		stream:       newEventStream(128),
 		permInputs:   make(map[string]any),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
@@ -203,12 +202,10 @@ type claudeSession struct {
 	pg           *procutil.ProcessGroup
 	stdin        io.WriteCloser
 	settingsPath string
-	events       chan AgentEvent
-	doneCh       chan struct{}
+	stream       *eventStream
 
 	writeMu    sync.Mutex
 	stateMu    sync.Mutex
-	seq        atomic.Uint64
 	reqSeq     atomic.Uint64
 	permInputs map[string]any
 	permMode   PermissionMode
@@ -220,7 +217,7 @@ type claudeSession struct {
 	closed     bool
 }
 
-func (s *claudeSession) Events() <-chan AgentEvent { return s.events }
+func (s *claudeSession) Events() <-chan AgentEvent { return s.stream.Events() }
 
 func (s *claudeSession) NativeSessionID() string {
 	s.stateMu.Lock()
@@ -240,14 +237,7 @@ func claudePermissionMode(mode PermissionMode) string {
 }
 
 func (s *claudeSession) emit(ev AgentEvent) {
-	ev.Seq = s.seq.Add(1)
-	if ev.Timestamp <= 0 {
-		ev.Timestamp = time.Now().Unix()
-	}
-	select {
-	case s.events <- ev:
-	case <-s.doneCh:
-	}
+	s.stream.Emit(ev)
 }
 
 func (s *claudeSession) writeJSONLine(payload any) error {
@@ -417,8 +407,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			ExitCode: &code,
 			Reason:   reason,
 		})
-		close(s.doneCh)
-		close(s.events)
+		s.stream.Close()
 		if s.settingsPath != "" {
 			_ = os.Remove(s.settingsPath)
 		}

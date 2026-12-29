@@ -198,22 +198,24 @@ func NewAppService(
 		},
 		GetSelfStatus: func(activeStreams int) quota.NodeStatus {
 			nodeID, host := svc.selfIdentity()
-			return svc.collector.BuildSelfNodeStatus(nodeID, host, svc.GetConfig(), activeStreams, time.Now())
+			return svc.runtimeCollector().BuildSelfNodeStatus(nodeID, host, svc.GetConfig(), activeStreams, time.Now())
 		},
 		FindProvider: func(provider string) (*quota.ProviderStatus, bool) {
-			return svc.collector.FindProviderStatus(provider, time.Now())
+			return svc.runtimeCollector().FindProviderStatus(provider, time.Now())
 		},
 		CPABaseURL: func() string {
-			if svc.engine == nil {
+			eng := svc.runtimeEngine()
+			if eng == nil {
 				return ""
 			}
-			return svc.engine.BaseURL()
+			return eng.BaseURL()
 		},
 		CPAInternalKey: func() string {
-			if svc.engine == nil {
+			eng := svc.runtimeEngine()
+			if eng == nil {
 				return ""
 			}
-			return svc.engine.InternalAPIKey
+			return eng.InternalAPIKey
 		},
 		OnActiveChanged: func(streams []quota.ActiveStreamInfo) {
 			svc.emit("mesh:active_streams", streams)
@@ -236,26 +238,29 @@ func NewAppService(
 			return svc.currentPeers()
 		},
 		CPABaseURL: func() string {
-			if svc.engine == nil {
+			eng := svc.runtimeEngine()
+			if eng == nil {
 				return ""
 			}
-			return svc.engine.BaseURL()
+			return eng.BaseURL()
 		},
 		CPAInternalKey: func() string {
-			if svc.engine == nil {
+			eng := svc.runtimeEngine()
+			if eng == nil {
 				return ""
 			}
-			return svc.engine.InternalAPIKey
+			return eng.InternalAPIKey
 		},
 		MeshTransport: func() http.RoundTripper {
-			if svc.node == nil {
+			n := svc.runtimeNode()
+			if n == nil {
 				return nil
 			}
-			return svc.node.MeshTransport()
+			return n.MeshTransport()
 		},
 		OnPiggybackTelemetry: func(nodeID, provider string, remainingPct float64, resetUnix int64) {
-			if svc.node != nil {
-				svc.node.ApplyPiggybackTelemetry(nodeID, provider, remainingPct, resetUnix)
+			if n := svc.runtimeNode(); n != nil {
+				n.ApplyPiggybackTelemetry(nodeID, provider, remainingPct, resetUnix)
 			}
 		},
 		OnFailover: func(ev quota.FailoverEvent) {
@@ -278,6 +283,24 @@ func NewAppService(
 	svc.attachRuntime(node, engine)
 
 	return svc
+}
+
+func (s *AppService) runtimeNode() *mesh.Node {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.node
+}
+
+func (s *AppService) runtimeEngine() *cpa.EmbeddedEngine {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.engine
+}
+
+func (s *AppService) runtimeCollector() *quota.Collector {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.collector
 }
 
 func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) {
@@ -389,7 +412,7 @@ func (s *AppService) Start(ctx context.Context) error {
 		}
 	}
 
-	if s.node == nil && s.engine == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
+	if s.runtimeNode() == nil && s.runtimeEngine() == nil && s.hooks != nil && s.hooks.InitRuntime != nil {
 		node, engine, err := s.hooks.InitRuntime()
 		if err != nil {
 			s.releaseKernelLock()
@@ -414,13 +437,13 @@ func (s *AppService) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// 1. Start embedded CLIProxyAPI/v8 SDK engine on internal loopback port.
-	if s.engine != nil {
+	if eng := s.runtimeEngine(); eng != nil {
 		go func() {
-			if err := s.engine.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+			if err := eng.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("embermesh: embedded cpa exited: %v", err)
 			}
 		}()
-		if err := s.engine.WaitReady(runCtx); err != nil {
+		if err := eng.WaitReady(runCtx); err != nil {
 			log.Printf("embermesh: embedded cpa wait ready warning: %v", err)
 		} else {
 			s.autoSyncLocalCredentials(runCtx)
@@ -435,13 +458,13 @@ func (s *AppService) Start(ctx context.Context) error {
 	}
 
 	// 3. Start Track 1 + Track 2 quota collector.
-	if s.collector != nil {
-		s.collector.Start(runCtx)
+	if col := s.runtimeCollector(); col != nil {
+		col.Start(runCtx)
 	}
 
 	// 4. Start embedded tsnet mesh node non-blockingly.
-	if s.node != nil {
-		if err := s.node.Start(runCtx, s.inbound); err != nil {
+	if node := s.runtimeNode(); node != nil {
+		if err := node.Start(runCtx, s.inbound); err != nil {
 			log.Printf("embermesh: start tsnet node warning: %v", err)
 		}
 	}
@@ -505,11 +528,11 @@ func (s *AppService) Shutdown() error {
 	if s.keepAwakeMgr != nil {
 		_ = s.keepAwakeMgr.Close()
 	}
-	if s.node != nil {
-		_ = s.node.Close()
+	if node := s.runtimeNode(); node != nil {
+		_ = node.Close()
 	}
-	if s.engine != nil {
-		_ = s.engine.Shutdown(shutdownCtx)
+	if eng := s.runtimeEngine(); eng != nil {
+		_ = eng.Shutdown(shutdownCtx)
 	}
 	if s.configDir != "" {
 		_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
@@ -543,7 +566,7 @@ func (s *AppService) GetSelfStatus() quota.NodeStatus {
 	if s.inbound != nil {
 		active = s.inbound.ActiveStreamCount()
 	}
-	return s.collector.BuildSelfNodeStatus(nodeID, host, s.GetConfig(), active, time.Now())
+	return s.runtimeCollector().BuildSelfNodeStatus(nodeID, host, s.GetConfig(), active, time.Now())
 }
 
 func (s *AppService) GetMeshSnapshot() (*MeshSnapshot, error) {
@@ -553,11 +576,11 @@ func (s *AppService) GetMeshSnapshot() (*MeshSnapshot, error) {
 func (s *AppService) RefreshMesh() (*MeshSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if s.collector != nil {
-		s.collector.RefreshActiveNow(ctx)
+	if col := s.runtimeCollector(); col != nil {
+		col.RefreshActiveNow(ctx)
 	}
-	if s.node != nil {
-		s.node.RefreshPeers(ctx)
+	if node := s.runtimeNode(); node != nil {
+		node.RefreshPeers(ctx)
 	}
 	snap := s.buildSnapshot()
 	s.emit("mesh:peers_updated", snap)
@@ -744,10 +767,11 @@ func (s *AppService) currentPeers() []quota.PeerNode {
 	if s.peersOverride != nil {
 		return s.peersOverride()
 	}
-	if s.node == nil {
+	node := s.runtimeNode()
+	if node == nil {
 		return nil
 	}
-	return s.node.Peers()
+	return node.Peers()
 }
 
 func (s *AppService) migrateLegacyApprovedHostnames(peers []quota.PeerNode) {
@@ -931,8 +955,8 @@ func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
 	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if s.node != nil {
-		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
+	if node := s.runtimeNode(); node != nil {
+		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
 	if blocked && s.inbound != nil {
 		s.inbound.KillStreamsByNode(id)
@@ -956,8 +980,8 @@ func (s *AppService) GeneratePairingSecret() (string, error) {
 	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if s.node != nil {
-		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
+	if node := s.runtimeNode(); node != nil {
+		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
 	if err := s.saveCurrentConfig(); err != nil {
 		return "", err
@@ -977,9 +1001,9 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	}
 
 	// 2. Hot-update embedded CPA upstream AI proxy URL.
-	if s.engine != nil {
+	if eng := s.runtimeEngine(); eng != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := s.engine.UpdateUpstreamProxy(ctx, cpa.ResolveUpstreamAIProxy(upstreamProxy))
+		err := eng.UpdateUpstreamProxy(ctx, cpa.ResolveUpstreamAIProxy(upstreamProxy))
 		cancel()
 		if err != nil {
 			log.Printf("embermesh: hot-update cpa proxy warning: %v", err)
@@ -1001,8 +1025,8 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	cfgCopy := s.cfg
 	s.mu.Unlock()
 
-	if s.node != nil {
-		s.node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
+	if node := s.runtimeNode(); node != nil {
+		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
 	}
 	if err := s.saveCurrentConfig(); err != nil {
 		return err
@@ -1012,12 +1036,13 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 }
 
 func (s *AppService) StartTailscaleLogin(openBrowser bool) (string, error) {
-	if s.node == nil {
+	node := s.runtimeNode()
+	if node == nil {
 		return "", errors.New("mesh node unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	authURL, err := s.node.RequestInteractiveLogin(ctx)
+	authURL, err := node.RequestInteractiveLogin(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -1028,13 +1053,14 @@ func (s *AppService) StartTailscaleLogin(openBrowser bool) (string, error) {
 }
 
 func (s *AppService) StartProviderOAuth(provider string, openBrowser bool) (*cpa.OAuthStartResult, error) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return nil, errors.New("embedded cpa engine unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	effectiveProxy := cpa.ResolveUpstreamAIProxy(s.GetConfig().UpstreamAIProxyURL)
-	res, err := s.engine.StartOAuth(ctx, provider, effectiveProxy)
+	res, err := eng.StartOAuth(ctx, provider, effectiveProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -1045,24 +1071,25 @@ func (s *AppService) StartProviderOAuth(provider string, openBrowser bool) (*cpa
 }
 
 func (s *AppService) PollProviderOAuth(state string) (*cpa.OAuthStatusResult, error) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return nil, errors.New("embedded cpa engine unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := s.engine.GetOAuthStatus(ctx, state)
+	res, err := eng.GetOAuthStatus(ctx, state)
 	if err != nil {
 		return nil, err
 	}
 	if strings.EqualFold(res.Status, "ok") {
-		for _, cred := range s.engine.ListCredentials() {
+		for _, cred := range eng.ListCredentials() {
 			s.setAutoImportSkipped(cred.Provider, false)
 		}
 		go func() {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer rCancel()
-			if s.collector != nil {
-				s.collector.RefreshActiveNow(rCtx)
+			if col := s.runtimeCollector(); col != nil {
+				col.RefreshActiveNow(rCtx)
 			}
 			s.emitMeshSnapshot()
 		}()
@@ -1071,12 +1098,13 @@ func (s *AppService) PollProviderOAuth(state string) (*cpa.OAuthStatusResult, er
 }
 
 func (s *AppService) SubmitProviderOAuthCallback(provider, state, redirectURL string) error {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return errors.New("embedded cpa engine unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := s.engine.SubmitOAuthCallback(ctx, provider, state, redirectURL); err != nil {
+	if err := eng.SubmitOAuthCallback(ctx, provider, state, redirectURL); err != nil {
 		return err
 	}
 	if canon := quota.CanonicalProvider(provider); canon != "" {
@@ -1085,8 +1113,8 @@ func (s *AppService) SubmitProviderOAuthCallback(provider, state, redirectURL st
 	go func() {
 		rCtx, rCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer rCancel()
-		if s.collector != nil {
-			s.collector.RefreshActiveNow(rCtx)
+		if col := s.runtimeCollector(); col != nil {
+			col.RefreshActiveNow(rCtx)
 		}
 		s.emitMeshSnapshot()
 	}()
@@ -1094,35 +1122,38 @@ func (s *AppService) SubmitProviderOAuthCallback(provider, state, redirectURL st
 }
 
 func (s *AppService) ImportLocalCodexAuth(customPath string) error {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return errors.New("embedded cpa engine unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.engine.ImportLocalCodexAuth(ctx, customPath); err != nil {
+	if err := eng.ImportLocalCodexAuth(ctx, customPath); err != nil {
 		return err
 	}
 	s.setAutoImportSkipped("codex", false)
-	if s.collector != nil {
-		s.collector.RefreshActiveNow(ctx)
+	if col := s.runtimeCollector(); col != nil {
+		col.RefreshActiveNow(ctx)
 	}
 	s.emitMeshSnapshot()
 	return nil
 }
 
 func (s *AppService) DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return []cpa.DetectedLocalAuth{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.engine.DetectLocalCredentials(ctx), nil
+	return eng.DetectLocalCredentials(ctx), nil
 }
 
 // SyncLocalCredentials imports locally signed-in client accounts (Antigravity, Codex,
 // Claude Code) into embedded CPA without browser OAuth callbacks.
 func (s *AppService) SyncLocalCredentials(provider string) ([]string, error) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return nil, errors.New("embedded cpa engine unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -1152,12 +1183,12 @@ func (s *AppService) SyncLocalCredentials(provider string) ([]string, error) {
 		imported = append(imported, displayName)
 	}
 
-	tryOne("gemini", "Google Antigravity", s.engine.ImportLocalAntigravityAuth)
+	tryOne("gemini", "Google Antigravity", eng.ImportLocalAntigravityAuth)
 	tryOne("codex", "OpenAI Codex", func(c context.Context) error {
-		return s.engine.ImportLocalCodexAuth(c, "")
+		return eng.ImportLocalCodexAuth(c, "")
 	})
 	tryOne("claude", "Claude Code", func(c context.Context) error {
-		return s.engine.ImportLocalClaudeAuth(c, "")
+		return eng.ImportLocalClaudeAuth(c, "")
 	})
 
 	if len(imported) == 0 {
@@ -1167,20 +1198,21 @@ func (s *AppService) SyncLocalCredentials(provider string) ([]string, error) {
 		return []string{}, nil
 	}
 
-	if s.collector != nil {
-		s.collector.RefreshActiveNow(ctx)
+	if col := s.runtimeCollector(); col != nil {
+		col.RefreshActiveNow(ctx)
 	}
 	s.emitMeshSnapshot()
 	return imported, nil
 }
 
 func (s *AppService) autoSyncLocalCredentials(parentCtx context.Context) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return
 	}
 	cfg := s.GetConfig()
 	existing := make(map[string]bool)
-	for _, cred := range s.engine.ListCredentials() {
+	for _, cred := range eng.ListCredentials() {
 		if canon := quota.CanonicalProvider(cred.Provider); canon != "" {
 			existing[canon] = true
 		}
@@ -1190,13 +1222,13 @@ func (s *AppService) autoSyncLocalCredentials(parentCtx context.Context) {
 	defer cancel()
 
 	if !existing["gemini"] && !cfg.IsAutoImportSkipped("gemini") {
-		_ = s.engine.ImportLocalAntigravityAuth(ctx)
+		_ = eng.ImportLocalAntigravityAuth(ctx)
 	}
 	if !existing["codex"] && !cfg.IsAutoImportSkipped("codex") {
-		_ = s.engine.ImportLocalCodexAuth(ctx, "")
+		_ = eng.ImportLocalCodexAuth(ctx, "")
 	}
 	if !existing["claude"] && !cfg.IsAutoImportSkipped("claude") {
-		_ = s.engine.ImportLocalClaudeAuth(ctx, "")
+		_ = eng.ImportLocalClaudeAuth(ctx, "")
 	}
 }
 
@@ -1217,19 +1249,21 @@ func (s *AppService) setAutoImportSkipped(canonicalProvider string, skipped bool
 }
 
 func (s *AppService) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return []cpa.CredentialSummary{}, nil
 	}
-	return s.engine.ListCredentials(), nil
+	return eng.ListCredentials(), nil
 }
 
 func (s *AppService) RemoveLocalCredential(name string) error {
-	if s.engine == nil {
+	eng := s.runtimeEngine()
+	if eng == nil {
 		return errors.New("embedded cpa engine unavailable")
 	}
 	trimmed := strings.TrimSpace(name)
 	var removedProvider string
-	for _, cred := range s.engine.ListCredentials() {
+	for _, cred := range eng.ListCredentials() {
 		if cred.FileName == trimmed || cred.ID == trimmed {
 			removedProvider = quota.CanonicalProvider(cred.Provider)
 			break
@@ -1238,7 +1272,7 @@ func (s *AppService) RemoveLocalCredential(name string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.engine.DeleteCredential(ctx, name); err != nil {
+	if err := eng.DeleteCredential(ctx, name); err != nil {
 		return err
 	}
 
@@ -1246,7 +1280,7 @@ func (s *AppService) RemoveLocalCredential(name string) error {
 	// that choice so restarting EmberMesh respects zero-credential borrower mode.
 	if removedProvider != "" {
 		stillHas := false
-		for _, cred := range s.engine.ListCredentials() {
+		for _, cred := range eng.ListCredentials() {
 			if quota.CanonicalProvider(cred.Provider) == removedProvider {
 				stillHas = true
 				break
@@ -1272,9 +1306,10 @@ func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, 
 	if err != nil {
 		return nil, err
 	}
-	if res != nil && res.Applied && s.engine != nil && strings.EqualFold(strings.TrimSpace(agentType), "codex") {
+	eng := s.runtimeEngine()
+	if res != nil && res.Applied && eng != nil && strings.EqualFold(strings.TrimSpace(agentType), "codex") {
 		hasCodex := false
-		for _, cred := range s.engine.ListCredentials() {
+		for _, cred := range eng.ListCredentials() {
 			if quota.CanonicalProvider(cred.Provider) == "codex" {
 				hasCodex = true
 				break
@@ -1282,10 +1317,10 @@ func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, 
 		}
 		if !hasCodex {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			if errImport := s.engine.ImportLocalCodexAuth(ctx, ""); errImport == nil {
+			if errImport := eng.ImportLocalCodexAuth(ctx, ""); errImport == nil {
 				s.setAutoImportSkipped("codex", false)
-				if s.collector != nil {
-					s.collector.RefreshActiveNow(ctx)
+				if col := s.runtimeCollector(); col != nil {
+					col.RefreshActiveNow(ctx)
 				}
 				s.emitMeshSnapshot()
 				res.Message += "（已自动同步导入本机 ~/.codex/auth.json 凭证）"
@@ -1447,8 +1482,8 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 }
 
 func (s *AppService) selfIdentity() (string, string) {
-	if s.node != nil {
-		_, _, id, host, _ := s.node.State()
+	if node := s.runtimeNode(); node != nil {
+		_, _, id, host, _ := node.State()
 		return id, host
 	}
 	return "self", "local"
@@ -1463,8 +1498,8 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	selfHost := "local"
 	selfIP := ""
 
-	if s.node != nil {
-		meshState, authURL, selfNodeID, selfHost, selfIP = s.node.State()
+	if node := s.runtimeNode(); node != nil {
+		meshState, authURL, selfNodeID, selfHost, selfIP = node.State()
 	}
 	rawPeers := s.currentPeers()
 	s.migrateLegacyApprovedHostnames(rawPeers)
@@ -1507,7 +1542,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	if selfAlias == "" && selfNodeID != "" {
 		selfAlias = cfg.GetNodeAlias(selfNodeID)
 	}
-	selfStatus := s.collector.BuildSelfNodeStatus(selfNodeID, selfHost, cfg, len(activeStreams), now)
+	selfStatus := s.runtimeCollector().BuildSelfNodeStatus(selfNodeID, selfHost, cfg, len(activeStreams), now)
 	selfPeer := quota.PeerNode{
 		NodeID:         selfNodeID,
 		Hostname:       selfHost,

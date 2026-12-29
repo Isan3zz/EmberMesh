@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +24,7 @@ import (
 type activeStreamEntry struct {
 	info   quota.ActiveStreamInfo
 	cancel context.CancelFunc
+	killed atomic.Bool
 }
 
 type InboundDeps struct {
@@ -90,6 +94,7 @@ func (h *InboundHandler) KillAllStreams() int {
 	h.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(h.streams))
 	for _, entry := range h.streams {
+		entry.killed.Store(true)
 		cancels = append(cancels, entry.cancel)
 	}
 	h.mu.Unlock()
@@ -109,6 +114,7 @@ func (h *InboundHandler) KillStreamsByNode(nodeID string) int {
 	var cancels []context.CancelFunc
 	for _, entry := range h.streams {
 		if entry.info.CallerNodeID == target || entry.info.CallerName == target {
+			entry.killed.Store(true)
 			cancels = append(cancels, entry.cancel)
 		}
 	}
@@ -132,30 +138,26 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		upstreamPath = "/"
 	}
 
-	targetProvider := strings.TrimSpace(r.Header.Get(mesh.HeaderTargetProvider))
-	if targetProvider == "" {
-		meta := DetectRequestMeta(r.Method, upstreamPath, nil)
-		targetProvider = meta.PreferredProvider
+	var peekBuf []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		origBody := r.Body
+		var bodyRest io.Reader
+		var exhausted bool
+		peekBuf, bodyRest, exhausted = peekRequestBody(origBody, upstreamPath)
+		if exhausted || bodyRest == nil {
+			r.Body = &compositeReadCloser{Reader: bytes.NewReader(peekBuf), Closer: origBody}
+		} else {
+			r.Body = &compositeReadCloser{Reader: io.MultiReader(bytes.NewReader(peekBuf), bodyRest), Closer: origBody}
+		}
 	}
+
+	meta := DetectRequestMeta(r.Method, upstreamPath, peekBuf)
+	headerTarget := strings.TrimSpace(r.Header.Get(mesh.HeaderTargetProvider))
 
 	cfg := h.deps.GetConfig()
 	now := time.Now()
-	var provStatus *quota.ProviderStatus
-	if targetProvider != "" && h.deps.FindProvider != nil {
-		if p, ok := h.deps.FindProvider(targetProvider); ok {
-			provStatus = p
-		}
-	}
-	if provStatus == nil {
-		// Fall back to first available local provider if path was generic (e.g. /v1/models).
-		selfSt := h.deps.GetSelfStatus(h.ActiveStreamCount())
-		if len(selfSt.Providers) > 0 {
-			provStatus = &selfSt.Providers[0]
-			if targetProvider == "" {
-				targetProvider = provStatus.Provider
-			}
-		}
-	}
+	selfSt := h.deps.GetSelfStatus(h.ActiveStreamCount())
+	resolvedProvider, resolvedPoolID, provStatus := resolveInboundProvider(selfSt, upstreamPath, meta, headerTarget)
 
 	// Atomically check sovereign lending guard and reserve a stream slot.
 	caller, _ := mesh.CallerIdentityFromContext(r.Context())
@@ -186,16 +188,17 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.streams[streamID] = &activeStreamEntry{
+	entry := &activeStreamEntry{
 		info: quota.ActiveStreamInfo{
 			StreamID:      streamID,
 			CallerNodeID:  caller.NodeID,
 			CallerName:    caller.NodeName,
-			Provider:      targetProvider,
+			Provider:      resolvedProvider,
 			StartedAtUnix: now.Unix(),
 		},
 		cancel: cancel,
 	}
+	h.streams[streamID] = entry
 	snapshot := h.snapshotActiveLocked()
 	h.mu.Unlock()
 
@@ -203,6 +206,7 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		h.deps.OnActiveChanged(snapshot)
 	}
 
+	var upstreamStatus atomic.Int32
 	startedAt := time.Now()
 	defer func() {
 		cancel()
@@ -213,7 +217,8 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if h.deps.OnActiveChanged != nil {
 			h.deps.OnActiveChanged(afterSnap)
 		}
-		if h.deps.OnRequestServed != nil {
+		st := int(upstreamStatus.Load())
+		if h.deps.OnRequestServed != nil && st >= http.StatusOK && st < http.StatusMultipleChoices && !entry.killed.Load() {
 			h.deps.OnRequestServed(time.Since(startedAt).Milliseconds())
 		}
 	}()
@@ -241,18 +246,17 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 			ScrubAndInjectCPAHeaders(pr.Out.Header, internalKey)
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			upstreamStatus.Store(int32(resp.StatusCode))
 			if resp.StatusCode == http.StatusTooManyRequests {
 				resp.Header.Set(mesh.HeaderRejectReason, quota.RejectUpstreamRateLimited)
 			}
 			// Piggyback latest passive quota snapshot in response headers (PRD Q-03).
-			if targetProvider != "" && h.deps.FindProvider != nil {
-				if latest, ok := h.deps.FindProvider(targetProvider); ok {
-					resp.Header.Set(mesh.HeaderServedProvider, latest.Provider)
-					if rem, resetAt, hasWin := quota.PrimaryWindowSummary(latest); hasWin {
-						resp.Header.Set(mesh.HeaderPrimaryRemaining, strconv.FormatFloat(rem, 'f', 1, 64))
-						if resetAt > 0 {
-							resp.Header.Set(mesh.HeaderPrimaryReset, strconv.FormatInt(resetAt, 10))
-						}
+			if latest := h.lookupLatestProvider(resolvedProvider, resolvedPoolID, provStatus); latest != nil {
+				resp.Header.Set(mesh.HeaderServedProvider, latest.Provider)
+				if rem, resetAt, hasWin := quota.PrimaryWindowSummary(latest); hasWin {
+					resp.Header.Set(mesh.HeaderPrimaryRemaining, strconv.FormatFloat(rem, 'f', 1, 64))
+					if resetAt > 0 {
+						resp.Header.Set(mesh.HeaderPrimaryReset, strconv.FormatInt(resetAt, 10))
 					}
 				}
 			}
@@ -273,4 +277,118 @@ func (h *InboundHandler) snapshotActiveLocked() []quota.ActiveStreamInfo {
 		out = append(out, entry.info)
 	}
 	return out
+}
+
+type compositeReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func resolveInboundProvider(selfSt quota.NodeStatus, upstreamPath string, meta RequestMeta, headerTarget string) (string, string, *quota.ProviderStatus) {
+	findByCanon := func(canon string) *quota.ProviderStatus {
+		if canon == "" {
+			return nil
+		}
+		for i := range selfSt.Providers {
+			if quota.CanonicalProvider(selfSt.Providers[i].Provider) == canon {
+				return &selfSt.Providers[i]
+			}
+		}
+		return nil
+	}
+
+	actualProv := quota.CanonicalProvider(meta.PreferredProvider)
+	headerProv := quota.CanonicalProvider(headerTarget)
+
+	if actualProv != "" {
+		if native := findByCanon(actualProv); native != nil {
+			if view, pid := selectInboundPoolView(native, meta); view != nil {
+				return view.Provider, pid, view
+			}
+			return "", "", nil
+		}
+		// Local host lacks native actualProv: only honor headerTarget if it explicitly supports meta.Protocol.
+		if compat := findByCanon(headerProv); compat != nil {
+			if view, pid := selectInboundPoolView(compat, meta); view != nil &&
+				meta.Protocol != "" && slices.Contains(view.SupportedProtocols, meta.Protocol) {
+				return view.Provider, pid, view
+			}
+		}
+		return "", "", nil
+	}
+
+	// Fail-closed for JSON inference paths that do not lock a provider by path (e.g. /v1/chat/completions):
+	// if no depth-1 "model" was found within the 256 KiB peek window, reject rather than falling through
+	// to a caller-supplied X-EM-Target-Provider header.
+	if !meta.IsModelsList && isJSONInferencePath(upstreamPath) && meta.Model == "" {
+		return "", "", nil
+	}
+
+	// Generic path without locked provider (e.g. /v1/models or unknown model):
+	// honor matching headerTarget first, then pick first local provider supporting the protocol.
+	matchesGeneric := func(view *quota.ProviderStatus) bool {
+		if view == nil {
+			return false
+		}
+		if meta.IsModelsList || meta.Protocol == "" || len(view.SupportedProtocols) == 0 {
+			return true
+		}
+		return slices.Contains(view.SupportedProtocols, meta.Protocol)
+	}
+	if pref := findByCanon(headerProv); pref != nil {
+		if view, pid := selectInboundPoolView(pref, meta); matchesGeneric(view) {
+			return view.Provider, pid, view
+		}
+	}
+	for i := range selfSt.Providers {
+		if view, pid := selectInboundPoolView(&selfSt.Providers[i], meta); matchesGeneric(view) {
+			return view.Provider, pid, view
+		}
+	}
+	return "", "", nil
+}
+
+func selectInboundPoolView(p *quota.ProviderStatus, meta RequestMeta) (*quota.ProviderStatus, string) {
+	if p == nil {
+		return nil, ""
+	}
+	if len(p.Pools) == 0 {
+		return p, ""
+	}
+	poolID := "claude_gpt"
+	if meta.IsModelsList || meta.Protocol == "" || meta.Protocol == quota.ProtocolGemini {
+		poolID = "gemini"
+	}
+	if view, ok := quota.PoolAsProviderStatus(p, poolID); ok {
+		return view, poolID
+	}
+	if meta.IsModelsList {
+		if view, ok := quota.PoolAsProviderStatus(p, p.Pools[0].ID); ok {
+			return view, p.Pools[0].ID
+		}
+	}
+	return nil, ""
+}
+
+func (h *InboundHandler) lookupLatestProvider(provider, poolID string, fallback *quota.ProviderStatus) *quota.ProviderStatus {
+	if provider == "" {
+		return nil
+	}
+	if poolID != "" && h.deps.GetSelfStatus != nil {
+		latestSt := h.deps.GetSelfStatus(h.ActiveStreamCount())
+		canon := quota.CanonicalProvider(provider)
+		for i := range latestSt.Providers {
+			if quota.CanonicalProvider(latestSt.Providers[i].Provider) == canon {
+				if view, ok := quota.PoolAsProviderStatus(&latestSt.Providers[i], poolID); ok {
+					return view
+				}
+			}
+		}
+	}
+	if h.deps.FindProvider != nil {
+		if latest, ok := h.deps.FindProvider(provider); ok {
+			return latest
+		}
+	}
+	return fallback
 }

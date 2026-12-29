@@ -626,3 +626,304 @@ func TestPerProviderIndependentRoutingAndLocalServerDispatch(t *testing.T) {
 		t.Fatalf("expected codex to remain manual on peer-codex, got %+v", codexCands)
 	}
 }
+
+func TestInboundSpoofedTargetProviderBlockedByGuard(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.ReservePrimaryPct = 15
+
+	var upstreamHits int
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cpaMock.Close()
+
+	// Host has healthy codex (85%) and low claude (10% <= 15% reserve floor).
+	selfStatus := quota.NodeStatus{
+		NodeID:   "host-1",
+		Hostname: "em-host",
+		Providers: []quota.ProviderStatus{
+			{
+				Provider:           "codex",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolResponses, quota.ProtocolOpenAIChat},
+				Windows: []quota.QuotaWindow{{
+					ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 85, ResetAtUnix: now.Unix() + 1800,
+				}},
+			},
+			{
+				Provider:           "claude",
+				AvailableForCaller: false,
+				SupportedProtocols: []string{quota.ProtocolClaudeMessages},
+				Windows: []quota.QuotaWindow{{
+					ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 10, ResetAtUnix: now.Unix() + 1800,
+				}},
+			},
+		},
+	}
+
+	inbound := NewInboundHandler(InboundDeps{
+		GetConfig:       func() config.Config { return cfg },
+		GetSelfIdentity: func() (string, string) { return "host-1", "em-host" },
+		GetSelfStatus:   func(int) quota.NodeStatus { return selfStatus },
+		CPABaseURL:      func() string { return cpaMock.URL },
+		CPAInternalKey:  func() string { return "cpa-secret" },
+	})
+	srv := httptest.NewServer(inbound)
+	defer srv.Close()
+
+	// Attacker spoofs X-EM-Target-Provider: codex while sending /v1/messages (Claude protocol).
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/internal/v1/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6","messages":[]}`))
+	req.Header.Set(mesh.HeaderTargetProvider, "codex")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(mesh.HeaderRejectReason) != quota.RejectReserveThresholdReached {
+		t.Fatalf("expected spoofed /v1/messages rejected with 503 reserve_threshold_reached, got %d %q",
+			resp.StatusCode, resp.Header.Get(mesh.HeaderRejectReason))
+	}
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream hits when blocked by guard, got %d", upstreamHits)
+	}
+}
+
+func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.ReservePrimaryPct = 15
+
+	streamReady := make(chan struct{})
+	var lastBody string
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		lastBody = string(b)
+		switch r.URL.Query().Get("mode") {
+		case "429":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "500":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "kill":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				_, _ = fmt.Fprint(w, "data: partial\n\n")
+				fl.Flush()
+			}
+			close(streamReady)
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer cpaMock.Close()
+
+	var servedCount int
+	var servedMu sync.Mutex
+	prov := quota.ProviderStatus{
+		Provider:           "codex",
+		AvailableForCaller: true,
+		SupportedProtocols: []string{quota.ProtocolResponses},
+		Windows: []quota.QuotaWindow{{
+			ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80, ResetAtUnix: now.Unix() + 1800,
+		}},
+	}
+	inbound := NewInboundHandler(InboundDeps{
+		GetConfig:       func() config.Config { return cfg },
+		GetSelfIdentity: func() (string, string) { return "host-1", "em-host" },
+		GetSelfStatus: func(int) quota.NodeStatus {
+			return quota.NodeStatus{NodeID: "host-1", Providers: []quota.ProviderStatus{prov}}
+		},
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
+		OnRequestServed: func(int64) {
+			servedMu.Lock()
+			servedCount++
+			servedMu.Unlock()
+		},
+	})
+	srv := httptest.NewServer(inbound)
+	defer srv.Close()
+
+	post := func(query, body string) int {
+		resp, err := http.Post(srv.URL+"/internal/v1/proxy/v1/responses"+query, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", query, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := post("?mode=429", `{"model":"gpt-5.3-codex"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", code)
+	}
+	if code := post("?mode=500", `{"model":"gpt-5.3-codex"}`); code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", code)
+	}
+
+	killDone := make(chan struct{})
+	go func() {
+		defer close(killDone)
+		resp, err := http.Post(srv.URL+"/internal/v1/proxy/v1/responses?mode=kill", "application/json", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+		if err == nil {
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	<-streamReady
+	inbound.KillAllStreams()
+	<-killDone
+
+	servedMu.Lock()
+	afterFailed := servedCount
+	servedMu.Unlock()
+	if afterFailed != 0 {
+		t.Fatalf("expected 0 served counts after 429/500/killed, got %d", afterFailed)
+	}
+
+	payload := `{"model":"gpt-5.3-codex","input":"` + strings.Repeat("a", 5000) + `"}`
+	if code := post("?mode=ok", payload); code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if lastBody != payload {
+		t.Fatalf("expected lossless body forwarding (len %d), got len %d", len(payload), len(lastBody))
+	}
+	servedMu.Lock()
+	finalServed := servedCount
+	servedMu.Unlock()
+	if finalServed != 1 {
+		t.Fatalf("expected exactly 1 served count after 200 OK, got %d", finalServed)
+	}
+}
+
+func TestInboundMissingNativeProviderAndCompatPoolGuard(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.ReservePrimaryPct = 15
+
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cpaMock.Close()
+
+	// 1. Host only has codex (no claude): /v1/messages MUST NOT blindly fall back to Providers[0].
+	onlyCodex := quota.NodeStatus{
+		NodeID: "host-codex",
+		Providers: []quota.ProviderStatus{{
+			Provider:           "codex",
+			AvailableForCaller: true,
+			SupportedProtocols: []string{quota.ProtocolResponses, quota.ProtocolOpenAIChat},
+			Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 90, ResetAtUnix: now.Unix() + 1800}},
+		}},
+	}
+	h1 := NewInboundHandler(InboundDeps{
+		GetConfig:      func() config.Config { return cfg },
+		GetSelfStatus:  func(int) quota.NodeStatus { return onlyCodex },
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
+	req.Header.Set(mesh.HeaderTargetProvider, "codex")
+	h1.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when host lacks claude and codex does not support claude_messages, got %d", rec.Code)
+	}
+
+	// 2. Host has Antigravity gemini with claude_gpt sub-pool explicitly supporting claude_messages.
+	withAgy := quota.NodeStatus{
+		NodeID: "host-agy",
+		Providers: []quota.ProviderStatus{{
+			Provider:           "gemini",
+			AvailableForCaller: true,
+			Pools: []quota.QuotaPool{
+				{ID: "gemini", SupportedProtocols: []string{quota.ProtocolGemini}, Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 95}}},
+				{ID: "claude_gpt", SupportedProtocols: []string{quota.ProtocolClaudeMessages}, Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 10}}},
+			},
+		}},
+	}
+	h2 := NewInboundHandler(InboundDeps{
+		GetConfig:      func() config.Config { return cfg },
+		GetSelfStatus:  func(int) quota.NodeStatus { return withAgy },
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
+	})
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
+	req2.Header.Set(mesh.HeaderTargetProvider, "gemini")
+	h2.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable || rec2.Header().Get(mesh.HeaderRejectReason) != quota.RejectReserveThresholdReached {
+		t.Fatalf("expected Antigravity claude_gpt sub-pool (10%%) to trigger 503 reserve_threshold_reached, got %d %q",
+			rec2.Code, rec2.Header().Get(mesh.HeaderRejectReason))
+	}
+}
+
+func TestInboundChatCompletionsLateAndOversizedModelBypassBlocked(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.ReservePrimaryPct = 15
+
+	var upstreamHits int
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cpaMock.Close()
+
+	selfStatus := quota.NodeStatus{
+		NodeID: "host-1",
+		Providers: []quota.ProviderStatus{
+			{
+				Provider:           "codex",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolResponses, quota.ProtocolOpenAIChat},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 85, ResetAtUnix: now.Unix() + 1800}},
+			},
+			{
+				Provider:           "claude",
+				AvailableForCaller: false,
+				SupportedProtocols: []string{quota.ProtocolClaudeMessages, quota.ProtocolOpenAIChat},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 10, ResetAtUnix: now.Unix() + 1800}},
+			},
+		},
+	}
+
+	inbound := NewInboundHandler(InboundDeps{
+		GetConfig:      func() config.Config { return cfg },
+		GetSelfStatus:  func(int) quota.NodeStatus { return selfStatus },
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
+	})
+
+	// 1. 16 KiB leading messages field pushing "model":"claude-sonnet-4-6" past 4 KiB -> must expand peek and reject with 503 reserve_threshold_reached.
+	lateBody := `{"messages":[{"role":"user","content":"` + strings.Repeat("x", 16<<10) + `"}],"model":"claude-sonnet-4-6"}`
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/v1/chat/completions", strings.NewReader(lateBody))
+	req1.Header.Set(mesh.HeaderTargetProvider, "codex")
+	inbound.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusServiceUnavailable || rec1.Header().Get(mesh.HeaderRejectReason) != quota.RejectReserveThresholdReached {
+		t.Fatalf("expected 16KiB padded /v1/chat/completions rejected with 503 reserve_threshold_reached, got %d %q",
+			rec1.Code, rec1.Header().Get(mesh.HeaderRejectReason))
+	}
+
+	// 2. >260 KiB padding hiding "model" past 256 KiB peek cap -> must fail-closed with 503.
+	oversizedBody := `{"messages":[{"role":"user","content":"` + strings.Repeat("y", 260<<10) + `"}],"model":"claude-sonnet-4-6"}`
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/v1/chat/completions", strings.NewReader(oversizedBody))
+	req2.Header.Set(mesh.HeaderTargetProvider, "codex")
+	inbound.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected >260KiB hidden-model /v1/chat/completions fail-closed with 503, got %d", rec2.Code)
+	}
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream hits for bypass attempts, got %d", upstreamHits)
+	}
+}

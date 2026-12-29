@@ -414,3 +414,41 @@ func TestFilterRegistryModelsForCodingRemovesDeprecatedAliasesAndMedia(t *testin
 		}
 	}
 }
+
+func TestPeerNodeCloneDeepIsolation(t *testing.T) {
+	orig := PeerNode{
+		NodeID: "peer-1",
+		Status: &NodeStatus{
+			NodeID: "peer-1",
+			Providers: []ProviderStatus{{
+				Provider:           "gemini",
+				SupportedProtocols: []string{ProtocolGemini},
+				AvailableModels:    []string{"gemini-4-neon-high"},
+				Windows:            []QuotaWindow{{ID: WindowID5h, RemainingPct: 80}},
+				Pools: []QuotaPool{{
+					ID:                 "claude_gpt",
+					SupportedProtocols: []string{ProtocolClaudeMessages},
+					AvailableModels:    []string{"claude-sonnet-4-6"},
+					Windows:            []QuotaWindow{{ID: WindowID5h, RemainingPct: 60}},
+				}},
+			}},
+		},
+	}
+
+	cloned := orig.Clone()
+	cloned.Status.Providers[0].SupportedProtocols[0] = "mutated"
+	cloned.Status.Providers[0].AvailableModels[0] = "mutated"
+	cloned.Status.Providers[0].Windows[0].RemainingPct = 1
+	cloned.Status.Providers[0].Pools[0].SupportedProtocols[0] = "mutated"
+	cloned.Status.Providers[0].Pools[0].AvailableModels[0] = "mutated"
+	cloned.Status.Providers[0].Pools[0].Windows[0].RemainingPct = 2
+
+	p := orig.Status.Providers[0]
+	if p.SupportedProtocols[0] != ProtocolGemini || p.AvailableModels[0] != "gemini-4-neon-high" || p.Windows[0].RemainingPct != 80 {
+		t.Fatalf("provider clone aliased original: %+v", p)
+	}
+	pool := p.Pools[0]
+	if pool.SupportedProtocols[0] != ProtocolClaudeMessages || pool.AvailableModels[0] != "claude-sonnet-4-6" || pool.Windows[0].RemainingPct != 60 {
+		t.Fatalf("pool clone aliased original: %+v", pool)
+	}
+}

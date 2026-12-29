@@ -204,37 +204,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 5. Peek small prefix for model detection (and expand up to 256 KiB when scanning JSON
 	//    requests that didn't expose top-level "model" within the first 4 KiB).
-	var prefixBuf []byte
-	var bodyRest io.Reader
-	bodyExhausted := false
-
-	if r.Body != nil && r.Body != http.NoBody {
-		peek := make([]byte, modelPeekBytes)
-		n, err := io.ReadFull(r.Body, peek)
-		prefixBuf = peek[:n]
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			bodyExhausted = true
-		} else {
-			bodyRest = r.Body
-		}
-		// If JSON inference request didn't have top-level "model" in first 4 KiB, expand peek up to 256 KiB.
-		if !bodyExhausted && isJSONInferencePath(forwardPath) && extractTopLevelJSONModel(prefixBuf) == "" {
-			extra := make([]byte, maxVirtualModelPeekBytes-len(prefixBuf))
-			n2, err2 := io.ReadFull(bodyRest, extra)
-			if n2 > 0 {
-				combined := make([]byte, len(prefixBuf)+n2)
-				copy(combined, prefixBuf)
-				copy(combined[len(prefixBuf):], extra[:n2])
-				prefixBuf = combined
-			}
-			if err2 == io.EOF || err2 == io.ErrUnexpectedEOF {
-				bodyExhausted = true
-				bodyRest = nil
-			}
-		}
-	} else {
-		bodyExhausted = true
-	}
+	prefixBuf, bodyRest, bodyExhausted := peekRequestBody(r.Body, forwardPath)
 
 	// 5b. Dual-carrier model@selector extraction & rewrite (TECH_SPEC_WORKBENCH §2.4):
 	//     Strip @selector BEFORE provider inference so hostname substrings never mislead provider classification.
