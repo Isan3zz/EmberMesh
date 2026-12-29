@@ -38,14 +38,18 @@ type StudioService struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	mu            sync.Mutex
-	ctrl          *wbui.StudioController
-	sessions      map[string]harness.SessionHandle // threadID -> live handle
-	starting      map[string]chan struct{}         // threadID -> in-flight StartSession barrier
-	titleInFlight sync.Map
-	watcher       *worktree.DirWatcher
-	watchDir      string
-	unsubBridge   func()
+	mu               sync.Mutex
+	ctrl             *wbui.StudioController
+	sessions         map[string]harness.SessionHandle // threadID -> live handle
+	starting         map[string]chan struct{}         // threadID -> in-flight StartSession barrier
+	turnSeq          map[string]uint64                // threadID -> monotonic turn generation
+	turnRunning      map[string]bool                  // threadID -> turn currently in progress
+	turnCancels      map[string]context.CancelFunc    // threadID -> active sendPrompt/ensureSession cancel
+	interruptTimeout time.Duration
+	titleInFlight    sync.Map
+	watcher          *worktree.DirWatcher
+	watchDir         string
+	unsubBridge      func()
 }
 
 // NewStudioService wires the bridge, local store, built-in harness drivers, worktree/diff/terminal engines,
@@ -70,9 +74,13 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 			harness.KindCodex:       harness.NewCodexDriver(),
 			harness.KindAntigravity: harness.NewAntigravityDriver(),
 		},
-		diff:     wbui.NewDiffPanelState(),
-		sessions: make(map[string]harness.SessionHandle),
-		starting: make(map[string]chan struct{}),
+		diff:             wbui.NewDiffPanelState(),
+		sessions:         make(map[string]harness.SessionHandle),
+		starting:         make(map[string]chan struct{}),
+		turnSeq:          make(map[string]uint64),
+		turnRunning:      make(map[string]bool),
+		turnCancels:      make(map[string]context.CancelFunc),
+		interruptTimeout: 1500 * time.Millisecond,
 	}
 
 	// Wire Phase 4 single-hunk revert (--reverse --check) and quick git actions onto the Diff panel.
@@ -229,6 +237,11 @@ func (s *StudioService) Close() {
 		handles = append(handles, h)
 		delete(s.sessions, k)
 	}
+	for k, cancelFn := range s.turnCancels {
+		cancelFn()
+		delete(s.turnCancels, k)
+	}
+	clear(s.turnRunning)
 	s.mu.Unlock()
 
 	if unsub != nil {
@@ -467,6 +480,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					delete(c.State().RunningThreads, thCopy.ID)
+					delete(c.State().InterruptingThreads, thCopy.ID)
 					delete(c.State().MessagesByThread, thCopy.ID)
 					if c.State().ActiveThreadID == thCopy.ID {
 						c.State().ActiveThreadID = ""
@@ -479,8 +493,12 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 		s.withCtrl(func(c *wbui.StudioController) {
 			c.PostUI(func() {
 				c.State().RunningThreads[thCopy.ID] = false
+				delete(c.State().InterruptingThreads, thCopy.ID)
 			})
 		})
+		if errors.Is(err, context.Canceled) {
+			return &th, nil
+		}
 		return &th, err
 	}
 	return &th, nil
@@ -575,6 +593,11 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 		_ = handle.Close()
 		return nil, s.ctx.Err()
 	}
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = handle.Close()
+		return nil, ctx.Err()
+	}
 	if s.st != nil {
 		if _, ok := s.st.GetThread(th.ID); !ok {
 			s.mu.Unlock()
@@ -593,23 +616,60 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 }
 
 func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	if s.st != nil {
+		if latest, ok := s.st.GetThread(th.ID); ok {
+			th = latest
+		}
+	}
+	promptCtx, cancelPrompt := context.WithTimeout(s.ctx, 20*time.Second)
 
-	handle, err := s.ensureSession(ctx, th)
+	s.mu.Lock()
+	if prev := s.turnCancels[th.ID]; prev != nil {
+		prev()
+	}
+	seq := s.turnSeq[th.ID] + 1
+	s.turnSeq[th.ID] = seq
+	s.turnRunning[th.ID] = true
+	s.turnCancels[th.ID] = cancelPrompt
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if s.turnSeq[th.ID] == seq {
+			delete(s.turnCancels, th.ID)
+		}
+		s.mu.Unlock()
+		cancelPrompt()
+	}()
+
+	clearRunningOnErr := func() {
+		s.mu.Lock()
+		if s.turnSeq[th.ID] == seq {
+			delete(s.turnRunning, th.ID)
+		}
+		s.mu.Unlock()
+	}
+
+	handle, err := s.ensureSession(promptCtx, th)
 	if err != nil {
+		clearRunningOnErr()
 		return err
 	}
 	turnID := store.NewID("turn")
 	s.attr.BeginTurn(th.SessionID, turnID)
 	s.appendStoredPayload(th.ID, "user_message", turnID, 0, time.Now().Unix(), wbui.StoredUserMessage{Text: text})
 
-	return handle.SendPrompt(ctx, harness.PromptInput{
-		TurnID: turnID,
-		Text:   text,
-		Model:  th.Model,
-		Effort: th.Effort,
-	})
+	if err := handle.SendPrompt(promptCtx, harness.PromptInput{
+		TurnID:         turnID,
+		Text:           text,
+		Model:          th.Model,
+		Effort:         th.Effort,
+		PermissionMode: harness.PermissionMode(th.PermissionMode),
+	}); err != nil {
+		clearRunningOnErr()
+		return err
+	}
+	return nil
 }
 
 func (s *StudioService) switchModel(th store.ThreadMeta, model string) error {
@@ -641,15 +701,99 @@ func (s *StudioService) respondPermission(threadID, requestID string, allow, rem
 }
 
 func (s *StudioService) interruptThread(threadID string) error {
+	// 1. Immediately abort any in-flight non-terminal agent HTTP/SSE stream at the gateway.
+	if s.st != nil && s.br != nil {
+		if th, ok := s.st.GetThread(threadID); ok && th.SessionID != "" {
+			s.br.CancelSessionStreams(th.SessionID)
+		}
+	}
+
+	// 2. Cancel any in-flight StartSession/SendPrompt handshake immediately.
 	s.mu.Lock()
 	handle := s.sessions[threadID]
-	s.mu.Unlock()
+	cancelPrompt := s.turnCancels[threadID]
+	delete(s.turnCancels, threadID)
+	seq := s.turnSeq[threadID]
+	timeout := s.interruptTimeout
 	if handle == nil {
+		delete(s.turnRunning, threadID)
+	}
+	s.mu.Unlock()
+
+	if cancelPrompt != nil {
+		cancelPrompt()
+	}
+	if handle == nil {
+		s.finalizeInterruptedUI(threadID, "已中断")
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
+	}
+	intCtx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
-	return handle.Interrupt(ctx)
+
+	// 3. Send native Interrupt and arm a 1.5s watchdog fallback to kill stuck process trees.
+	err := handle.Interrupt(intCtx)
+	if err != nil {
+		s.forceStopTurn(threadID, seq)
+		return err
+	}
+
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			s.forceStopTurn(threadID, seq)
+		case <-s.ctx.Done():
+		}
+	}()
+	return nil
+}
+
+func (s *StudioService) forceStopTurn(threadID string, seq uint64) {
+	s.mu.Lock()
+	if s.turnSeq[threadID] != seq || !s.turnRunning[threadID] {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.turnRunning, threadID)
+	delete(s.turnCancels, threadID)
+	s.mu.Unlock()
+
+	_ = s.closeThreadSession(threadID)
+	s.finalizeInterruptedUI(threadID, "已中断")
+}
+
+func (s *StudioService) finalizeInterruptedUI(threadID, banner string) {
+	nowStop := time.Now()
+	s.withCtrl(func(c *wbui.StudioController) {
+		c.PostUI(func() {
+			c.State().RunningThreads[threadID] = false
+			delete(c.State().InterruptingThreads, threadID)
+			list := c.State().MessagesByThread[threadID]
+			if n := len(list); n > 0 && list[n-1].Role == "user" && banner != "" {
+				c.State().MessagesByThread[threadID] = append(list, &wbui.ChatMessage{
+					Role:       "assistant",
+					ExitBanner: banner,
+				})
+				return
+			}
+			for i := len(list) - 1; i >= 0; i-- {
+				if list[i].Role == "assistant" {
+					if list[i].Streaming {
+						list[i].FinalizeSegments(nowStop)
+						if list[i].ExitBanner == "" && banner != "" {
+							list[i].ExitBanner = banner
+						}
+					}
+					break
+				}
+			}
+		})
+	})
 }
 
 func (s *StudioService) closeThreadSession(threadID string) error {
@@ -685,6 +829,9 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.appendStoredEvent(th.ID, ev)
 
 		case harness.EventTurnStart:
+			s.mu.Lock()
+			s.turnRunning[th.ID] = true
+			s.mu.Unlock()
 			activeTurnID = ev.TurnID
 			activeUserText = ev.UserText
 			turnStartedAt = time.Now()
@@ -697,6 +844,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = true
+					delete(c.State().InterruptingThreads, th.ID)
 					c.State().MessagesByThread[th.ID] = append(c.State().MessagesByThread[th.ID], &wbui.ChatMessage{
 						TurnID:    ev.TurnID,
 						Role:      "assistant",
@@ -871,6 +1019,10 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			}
 
 		case harness.EventTurnComplete:
+			s.mu.Lock()
+			delete(s.turnRunning, th.ID)
+			delete(s.turnCancels, th.ID)
+			s.mu.Unlock()
 			// Run settle barrier so late loopback SSE outbound_done events fold into final attribution.
 			finalAttr := s.attr.FinalizeTurn(s.ctx, th.SessionID, ev.TurnID)
 			if finalAttr != nil {
@@ -918,6 +1070,7 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
+					delete(c.State().InterruptingThreads, th.ID)
 					if c.State().ActiveThreadID != th.ID {
 						if c.State().UnreadThreads == nil {
 							c.State().UnreadThreads = make(map[string]bool)
@@ -972,26 +1125,38 @@ func (s *StudioService) consumeSessionEvents(th store.ThreadMeta, handle harness
 			})
 
 		case harness.EventExited:
-			s.appendStoredEvent(th.ID, ev)
 			s.mu.Lock()
-			delete(s.sessions, th.ID)
+			wasManaged := s.sessions[th.ID] == handle
+			if wasManaged {
+				delete(s.sessions, th.ID)
+				delete(s.turnRunning, th.ID)
+				delete(s.turnCancels, th.ID)
+			}
 			s.mu.Unlock()
+			if !wasManaged {
+				// Intentionally closed/replaced session (e.g. watchdog interrupt or workspace delete).
+				continue
+			}
+			s.appendStoredEvent(th.ID, ev)
 			evCopy := ev
 			turnCopy := activeTurnID
 			nowExit := time.Now()
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					c.State().RunningThreads[th.ID] = false
+					delete(c.State().InterruptingThreads, th.ID)
 					if turnCopy != "" {
 						msg := findOrCreateAssistantMsg(c.State(), th.ID, turnCopy)
 						msg.FinalizeSegments(nowExit)
-						if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
+						if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 && msg.ExitBanner == "" {
 							msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
 						}
 					} else if evCopy.ExitCode != nil && *evCopy.ExitCode != 0 {
 						msg := findOrCreateAssistantMsg(c.State(), th.ID, "")
 						msg.Streaming = false
-						msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
+						if msg.ExitBanner == "" {
+							msg.ExitBanner = fmt.Sprintf("Agent 进程异常退出 (exit=%d): %s", *evCopy.ExitCode, evCopy.Reason)
+						}
 					}
 				})
 			})

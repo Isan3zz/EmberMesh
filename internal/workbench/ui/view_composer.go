@@ -27,7 +27,8 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 			Children(func() {
 				// Seamless borderless multiline input area inside rounded-16 Composer Card
 				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
-					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的改动，或输入 @ 引用 Worktree 文件…").
+					c.composerID = ui.ID()
+					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的改动，或输入 @ 引用 Worktree 文件…", ui.WithID(c.composerID)).
 						FillWidth().Height(58).
 						Background(sp.BgComposer).Border(0, gfx.Color{})
 				})
@@ -72,16 +73,37 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 
 func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, isRunning bool) {
 	if isRunning {
+		isInterrupting := th != nil && c.state.InterruptingThreads[th.ID]
+		tip := "中断当前回合"
+		if isInterrupting {
+			tip = "正在中断…"
+		}
+		ui.Key("composer-stop")
 		stopBtn := ui.Row().Size(28, 28).Center().Radius(99).
 			Background(sp.TintRose).Border(1, sp.AccRose).
 			Hit(ui.ID(), "停止生成").
-			Tooltip("中断当前回合").
-			Hover(ui.Look{}.Background(sp.BgActive))
+			Tooltip(tip)
+		if !isInterrupting {
+			stopBtn.Hover(ui.Look{}.Background(sp.BgActive))
+		}
 		stopBtn.Children(func() {
-			ui.Icon(IconStop).Size(12, 12).Color(sp.AccRose)
+			iconCol := sp.AccRose
+			if isInterrupting {
+				iconCol = sp.Ink3
+			}
+			ui.Icon(IconStop).Size(12, 12).Color(iconCol)
 		})
-		if stopBtn.Clicked() && c.hooks.InterruptThread != nil && th != nil {
+		if stopBtn.Clicked() && !isInterrupting && th != nil {
 			tid := th.ID
+			if c.hooks.InterruptThread == nil {
+				c.state.RunningThreads[tid] = false
+				delete(c.state.InterruptingThreads, tid)
+				return
+			}
+			if c.state.InterruptingThreads == nil {
+				c.state.InterruptingThreads = make(map[string]bool)
+			}
+			c.state.InterruptingThreads[tid] = true
 			go func() { _ = c.hooks.InterruptThread(tid) }()
 		}
 		return
@@ -94,10 +116,11 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 		bg = sp.BgActive
 		fg = sp.Ink3
 	}
+	ui.Key("composer-send")
 	sendBtn := ui.Row().Size(28, 28).Center().Radius(99).
 		Background(bg).
 		Hit(ui.ID(), "发送消息").
-		Tooltip("发送 (Ctrl+Enter)").
+		Tooltip("发送 (Enter · Shift+Enter 换行)").
 		Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
 	sendBtn.Children(func() {
 		ui.Icon(IconArrowUp).Size(14, 14).Color(fg)

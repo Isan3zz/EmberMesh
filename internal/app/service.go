@@ -394,6 +394,14 @@ func (s *AppService) ListSessionRoutes() []gateway.SessionRoutePolicy {
 	return s.sessionStore.ListSanitized()
 }
 
+// CancelSessionStreams immediately cancels in-flight non-terminal agent streams for sessionID.
+func (s *AppService) CancelSessionStreams(sessionID string) int {
+	if s.localGW == nil {
+		return 0
+	}
+	return s.localGW.CancelSessionStreams(sessionID)
+}
+
 // Start acquires kernel.lock (if not already held), then initializes and launches the embedded CPA engine,
 // keep-awake manager, quota collector, tsnet mesh node, local universal streaming gateway, and runtime.json.
 func (s *AppService) Start(ctx context.Context) error {

@@ -90,6 +90,7 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		"--include-partial-messages",
 		"--verbose",
 		"--permission-prompt-tool", "stdio",
+		"--allow-dangerously-skip-permissions",
 		"--permission-mode", claudePermissionMode(opts.PermissionMode),
 		"--settings", settingsPath,
 	)
@@ -273,6 +274,13 @@ func (s *claudeSession) SendPrompt(ctx context.Context, input PromptInput) error
 		_ = s.sendSetModelControl(modelToApply)
 		s.stateMu.Lock()
 	}
+	if input.PermissionMode != "" && input.PermissionMode != s.permMode {
+		s.permMode = input.PermissionMode
+		permToApply := input.PermissionMode
+		s.stateMu.Unlock()
+		_ = s.sendSetPermissionModeControl(permToApply)
+		s.stateMu.Lock()
+	}
 	s.turnID = input.TurnID
 	s.inTurn = true
 	s.stateMu.Unlock()
@@ -325,6 +333,18 @@ func (s *claudeSession) sendSetModelControl(model string) error {
 	})
 }
 
+func (s *claudeSession) sendSetPermissionModeControl(mode PermissionMode) error {
+	reqID := fmt.Sprintf("ctl-%d", s.reqSeq.Add(1))
+	return s.writeJSONLine(map[string]any{
+		"type":       "control_request",
+		"request_id": reqID,
+		"request": map[string]any{
+			"subtype": "set_permission_mode",
+			"mode":    claudePermissionMode(mode),
+		},
+	})
+}
+
 func (s *claudeSession) RespondPermission(ctx context.Context, dec PermissionDecision) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -360,6 +380,38 @@ func (s *claudeSession) RespondPermission(ctx context.Context, dec PermissionDec
 }
 
 func (s *claudeSession) Interrupt(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.stateMu.Lock()
+	pendingIDs := make([]string, 0, len(s.permInputs))
+	for reqID := range s.permInputs {
+		pendingIDs = append(pendingIDs, reqID)
+		delete(s.permInputs, reqID)
+	}
+	curTurn := s.turnID
+	s.stateMu.Unlock()
+
+	for _, reqID := range pendingIDs {
+		_ = s.writeJSONLine(map[string]any{
+			"type": "control_response",
+			"response": map[string]any{
+				"subtype":    "success",
+				"request_id": reqID,
+				"response": map[string]any{
+					"behavior": "deny",
+					"message":  "Turn interrupted by user",
+				},
+			},
+		})
+		s.emit(AgentEvent{
+			Type:      EventPermissionCancelled,
+			TurnID:    curTurn,
+			RequestID: reqID,
+			Reason:    "interrupted",
+		})
+	}
+
 	reqID := fmt.Sprintf("int-%d", s.reqSeq.Add(1))
 	return s.writeJSONLine(map[string]any{
 		"type":       "control_request",
@@ -487,8 +539,29 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			if sub, _ := reqObj["subtype"].(string); sub == "can_use_tool" {
 				toolName, _ := reqObj["tool_name"].(string)
 				s.stateMu.Lock()
-				s.permInputs[reqID] = reqObj["input"]
+				autoApprove := s.permMode == PermAuto
+				if !autoApprove {
+					s.permInputs[reqID] = reqObj["input"]
+				}
 				s.stateMu.Unlock()
+				if autoApprove {
+					origInput := reqObj["input"]
+					if origInput == nil {
+						origInput = map[string]any{}
+					}
+					_ = s.writeJSONLine(map[string]any{
+						"type": "control_response",
+						"response": map[string]any{
+							"subtype":    "success",
+							"request_id": reqID,
+							"response": map[string]any{
+								"behavior":     "allow",
+								"updatedInput": origInput,
+							},
+						},
+					})
+					continue
+				}
 				srv, cleanTool := ParseMCPToolName(toolName)
 				sum := SummarizeToolCall(cleanTool, "", srv, reqObj["input"])
 				cmdOrPath := sum.RawInput

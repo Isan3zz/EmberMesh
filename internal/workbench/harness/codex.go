@@ -149,7 +149,9 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 
 	method := "thread/start"
 	params := map[string]any{
-		"cwd": opts.WorkDir,
+		"cwd":            opts.WorkDir,
+		"sandbox":        codexThreadSandbox(opts.PermissionMode),
+		"approvalPolicy": codexApprovalPolicy(opts.PermissionMode),
 	}
 	if strings.TrimSpace(opts.ResumeNativeID) != "" {
 		method = "thread/resume"
@@ -231,6 +233,7 @@ type codexSession struct {
 	permRequests map[string]json.RawMessage // requestID -> raw JSON-RPC id
 	permMode     PermissionMode
 	nativeID     string
+	nativeTurnID string
 	model        string
 	effort       string
 	turnID       string
@@ -310,6 +313,20 @@ func codexApprovalPolicy(mode PermissionMode) string {
 	}
 }
 
+func codexThreadSandbox(mode PermissionMode) string {
+	if mode == PermAuto {
+		return "danger-full-access"
+	}
+	return "workspace-write"
+}
+
+func codexTurnSandboxPolicy(mode PermissionMode) map[string]any {
+	if mode == PermAuto {
+		return map[string]any{"type": "dangerFullAccess"}
+	}
+	return map[string]any{"type": "workspaceWrite", "networkAccess": true}
+}
+
 func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error {
 	s.stateMu.Lock()
 	if strings.TrimSpace(input.Model) != "" {
@@ -318,11 +335,15 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 	if strings.TrimSpace(input.Effort) != "" {
 		s.effort = strings.TrimSpace(input.Effort)
 	}
+	if input.PermissionMode != "" {
+		s.permMode = input.PermissionMode
+	}
 	model := s.model
 	effort := s.effort
 	threadID := s.nativeID
 	permMode := s.permMode
 	s.turnID = input.TurnID
+	s.nativeTurnID = ""
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{
@@ -335,7 +356,7 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 		"threadId":       threadID,
 		"input":          []map[string]string{{"type": "text", "text": input.Text}},
 		"approvalPolicy": codexApprovalPolicy(permMode),
-		"sandbox":        "workspace-write",
+		"sandboxPolicy":  codexTurnSandboxPolicy(permMode),
 		"summary":        "auto",
 	}
 	if model != "" {
@@ -345,7 +366,14 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 		params["effort"] = effort
 	}
 
-	_, err := s.callRPC(ctx, "turn/start", params)
+	res, err := s.callRPC(ctx, "turn/start", params)
+	if err == nil {
+		if ntid := extractCodexTurnID(res); ntid != "" {
+			s.stateMu.Lock()
+			s.nativeTurnID = ntid
+			s.stateMu.Unlock()
+		}
+	}
 	return err
 }
 
@@ -392,10 +420,64 @@ func (s *codexSession) RespondPermission(ctx context.Context, dec PermissionDeci
 }
 
 func (s *codexSession) Interrupt(ctx context.Context) error {
+	// Auto-decline any pending approval prompts so the CLI is unblocked before turn/interrupt.
+	s.rpcMu.Lock()
+	pendingPerms := make(map[string]json.RawMessage, len(s.permRequests))
+	for reqID, rawID := range s.permRequests {
+		pendingPerms[reqID] = rawID
+		delete(s.permRequests, reqID)
+	}
+	s.rpcMu.Unlock()
+
+	curTurn := s.currentTurnID()
+	for reqID, rawID := range pendingPerms {
+		_ = s.writeJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rawID,
+			"result":  map[string]any{"decision": "decline"},
+		})
+		s.emit(AgentEvent{
+			Type:      EventPermissionCancelled,
+			TurnID:    curTurn,
+			RequestID: reqID,
+			Reason:    "interrupted",
+		})
+	}
+
 	s.stateMu.Lock()
 	tid := s.nativeID
+	nativeTurn := s.nativeTurnID
 	s.stateMu.Unlock()
-	_, err := s.callRPC(ctx, "turn/interrupt", map[string]any{"threadId": tid})
+
+	if nativeTurn == "" {
+		deadline := time.NewTimer(400 * time.Millisecond)
+		defer deadline.Stop()
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for nativeTurn == "" {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-s.stream.Done():
+				return errors.New("codex session closed")
+			case <-deadline.C:
+				goto sendInterrupt
+			case <-ticker.C:
+				s.stateMu.Lock()
+				nativeTurn = s.nativeTurnID
+				s.stateMu.Unlock()
+			}
+		}
+	}
+
+sendInterrupt:
+	if nativeTurn == "" {
+		return errors.New("codex: no active turnId to interrupt")
+	}
+	_, err := s.callRPC(ctx, "turn/interrupt", map[string]any{
+		"threadId": tid,
+		"turnId":   nativeTurn,
+	})
 	return err
 }
 
@@ -486,6 +568,13 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 	tid := s.currentTurnID()
 
 	switch msg.Method {
+	case "turn/started":
+		if ntid := extractCodexTurnIDFromMap(params); ntid != "" {
+			s.stateMu.Lock()
+			s.nativeTurnID = ntid
+			s.stateMu.Unlock()
+		}
+
 	case "thread/name/updated":
 		if title := strings.TrimSpace(firstStringVal(params, "threadName", "name", "title")); title != "" {
 			s.emit(AgentEvent{
@@ -650,6 +739,19 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		}
 
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		s.stateMu.Lock()
+		autoApprove := s.permMode == PermAuto
+		s.stateMu.Unlock()
+		if autoApprove {
+			_ = s.writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"decision": "acceptForSession",
+				},
+			})
+			return
+		}
 		reqID := strings.Trim(string(msg.ID), `" `)
 		s.rpcMu.Lock()
 		s.permRequests[reqID] = append(json.RawMessage(nil), msg.ID...)
@@ -696,9 +798,24 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		})
 
 	case "turn/completed":
-		usage := parseCodexUsage(params["usage"])
+		usageRaw := params["usage"]
 		mod, _ := params["model"].(string)
 		stopReason, _ := params["status"].(string)
+		if turnObj, ok := params["turn"].(map[string]any); ok && turnObj != nil {
+			if usageRaw == nil {
+				usageRaw = turnObj["usage"]
+			}
+			if mod == "" {
+				mod, _ = turnObj["model"].(string)
+			}
+			if stopReason == "" {
+				stopReason, _ = turnObj["status"].(string)
+			}
+		}
+		usage := parseCodexUsage(usageRaw)
+		s.stateMu.Lock()
+		s.nativeTurnID = ""
+		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Type:           EventTurnComplete,
 			TurnID:         tid,
@@ -711,6 +828,32 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		textBuf.Reset()
 		thinkBuf.Reset()
 	}
+}
+
+func extractCodexTurnID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return extractCodexTurnIDFromMap(m)
+}
+
+func extractCodexTurnIDFromMap(params map[string]any) string {
+	if len(params) == 0 {
+		return ""
+	}
+	if turnObj, ok := params["turn"].(map[string]any); ok && turnObj != nil {
+		if id, _ := turnObj["id"].(string); strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	if id, _ := params["turnId"].(string); strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	return ""
 }
 
 func parseCodexUsage(raw any) *TokenUsage {
