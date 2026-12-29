@@ -231,10 +231,28 @@ func (a *TurnAttributionAggregator) FinalizeTurn(ctx context.Context, sessionID,
 	}
 }
 
+func isAuxiliarySideModel(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lm, "flash-lite") ||
+		strings.Contains(lm, "auto-review") ||
+		strings.Contains(lm, "guardian") ||
+		strings.Contains(lm, "-haiku")
+}
+
 func (st *turnAttrState) buildSnapshot() TurnAttribution {
+	hasPrimaryCandidate := false
+	for m := range st.modelDurMs {
+		if !isAuxiliarySideModel(m) {
+			hasPrimaryCandidate = true
+			break
+		}
+	}
 	primaryModel := st.firstModel
 	var bestWeight int64 = -1
 	for m, w := range st.modelDurMs {
+		if hasPrimaryCandidate && isAuxiliarySideModel(m) {
+			continue
+		}
 		if w > bestWeight || (w == bestWeight && m < primaryModel) {
 			bestWeight = w
 			primaryModel = m

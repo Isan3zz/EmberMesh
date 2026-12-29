@@ -919,13 +919,24 @@ func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
 		t.Fatal("must not duplicate running status line when tool timeline already shows running tool")
 	}
 
-	// Once tool finishes while still streaming, show reply-synthesis progress.
+	// Once tool finishes while still streaming, show reply-synthesis progress and hide attribution footer until done.
 	ctrl.PostUI(func() {
 		msg.Tools[0].Done = true
 		msg.Tools[0].DurationMs = 6000
+		msg.Attribution = &QuotaAttributionBadge{PrimaryModel: "gemini-3.1-flash-lite", RequestCount: 1, TotalDurationMs: 1700, LatestRemainingPct: -1}
 	})
 	if !studioHasText(driver, "正在思考并整理回复…") {
 		t.Fatal("expected post-tool thinking/synthesis progress indicator before reply text arrives")
+	}
+	if studioHasText(driver, "1次请求") {
+		t.Fatal("attribution footer must stay hidden while turn is still streaming")
+	}
+	ctrl.PostUI(func() {
+		msg.Streaming = false
+		msg.Attribution.PrimaryModel = "gemini-4-neon"
+	})
+	if !studioHasText(driver, "Gemini 4 Neon") || !studioHasText(driver, "1次请求") {
+		t.Fatal("expected attribution footer visible once turn completes")
 	}
 }
 
