@@ -10,10 +10,12 @@ import (
 
 const sseKeepaliveInterval = 15 * time.Second
 
-// ControlEvent represents a single Server-Sent Event pushed over /_embermesh/control/events.
+// ControlEvent represents a single control-plane event distributed in-process
+// and optionally marshaled to JSON for external /_embermesh/control/events SSE clients.
 type ControlEvent struct {
-	Event string
-	Data  []byte
+	Event   string
+	Data    []byte
+	Payload any
 }
 
 // ControlEventBus fans out control plane updates to connected SSE subscribers without ever blocking callers.
@@ -56,11 +58,7 @@ func (b *ControlEventBus) Publish(eventName string, payload any) {
 	if b == nil || eventName == "" {
 		return
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	ev := ControlEvent{Event: eventName, Data: raw}
+	ev := ControlEvent{Event: eventName, Payload: payload}
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -100,7 +98,16 @@ func (b *ControlEventBus) Close() {
 }
 
 func writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev ControlEvent) error {
-	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, ev.Data); err != nil {
+	data := ev.Data
+	if len(data) == 0 && ev.Payload != nil {
+		if raw, err := json.Marshal(ev.Payload); err == nil {
+			data = raw
+		}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, data); err != nil {
 		return err
 	}
 	if flusher != nil {

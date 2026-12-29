@@ -31,6 +31,8 @@ const AppVersion = "0.1.0"
 
 const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 
+const statsFlushDebounce = 10 * time.Second
+
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
 // to the native desktop UI host without leaking UI framework types into core services.
 type RuntimeHooks struct {
@@ -60,6 +62,7 @@ type AppInfo struct {
 type MeshSnapshot struct {
 	GatewayAddr              string                                `json:"gateway_addr"`
 	GatewayRunning           bool                                  `json:"gateway_running"`
+	RuntimeError             string                                `json:"runtime_error,omitempty"`
 	MeshState                string                                `json:"mesh_state"`
 	MeshAuthURL              string                                `json:"mesh_auth_url,omitempty"`
 	ThemeMode                string                                `json:"theme_mode"`
@@ -137,6 +140,10 @@ type AppService struct {
 	lightTrayIcon      []byte
 	lastFailover       *quota.FailoverEvent
 	gatewayReady       bool
+	cpaExitErr         string
+	closed             bool
+	statsDirty         bool
+	statsFlushTimer    *time.Timer
 	windowPinned       bool
 	miniMode           bool
 	outboundSeq        uint64
@@ -424,6 +431,8 @@ func (s *AppService) Start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.cancel = cancel
+	s.cpaExitErr = ""
+	s.closed = false
 	s.startedAtUnix = time.Now().Unix()
 	if s.controlToken == "" {
 		if tok, err := GenerateControlToken(); err == nil {
@@ -439,8 +448,8 @@ func (s *AppService) Start(ctx context.Context) error {
 	// 1. Start embedded CLIProxyAPI/v8 SDK engine on internal loopback port.
 	if eng := s.runtimeEngine(); eng != nil {
 		go func() {
-			if err := eng.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("embermesh: embedded cpa exited: %v", err)
+			if err := eng.Run(runCtx); err != nil && runCtx.Err() == nil {
+				s.handleCPAExit(err)
 			}
 		}()
 		if err := eng.WaitReady(runCtx); err != nil {
@@ -538,10 +547,37 @@ func (s *AppService) Shutdown() error {
 		_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
 	}
 	s.releaseKernelLock()
-	// Wait for any in-flight asynchronous saveCurrentConfig() to finish flushing and closing temp files.
+	// Flush any pending debounced stats before draining in-flight config writes.
+	s.mu.Lock()
+	if s.statsFlushTimer != nil {
+		s.statsFlushTimer.Stop()
+		s.statsFlushTimer = nil
+	}
+	needFlush := s.statsDirty
+	s.mu.Unlock()
+	if needFlush {
+		_ = s.saveCurrentConfig()
+	}
+	// Wait for any in-flight asynchronous saveCurrentConfig() to finish flushing and closing temp files,
+	// then mark the service closed so late AfterFunc callbacks cannot open or write new temp files.
 	s.saveMu.Lock()
-	s.saveMu.Unlock() //nolint:staticcheck // SA2001: intentional barrier waiting for in-flight saveCurrentConfig
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.saveMu.Unlock()
 	return nil
+}
+
+func (s *AppService) handleCPAExit(err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("embermesh: embedded cpa exited unexpectedly: %v", err)
+	s.mu.Lock()
+	s.cpaExitErr = err.Error()
+	s.mu.Unlock()
+	s.emit("cpa:exited", map[string]any{"error": err.Error()})
+	s.emitMeshSnapshot()
 }
 
 func (s *AppService) AppInfo() AppInfo {
@@ -586,8 +622,7 @@ func (s *AppService) RefreshMesh() (*MeshSnapshot, error) {
 		node.RefreshPeers(ctx)
 	}
 	snap := s.buildSnapshot()
-	s.emit("mesh:peers_updated", snap)
-	s.updateTrayUI()
+	s.publishSnapshot(snap)
 	return snap, nil
 }
 
@@ -812,9 +847,18 @@ func parseRoutingMode(mode string) (config.RoutingMode, error) {
 func (s *AppService) saveCurrentConfig() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	s.mu.RLock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	cfgCopy := s.cfg.Clone()
-	s.mu.RUnlock()
+	s.statsDirty = false
+	if s.statsFlushTimer != nil {
+		s.statsFlushTimer.Stop()
+		s.statsFlushTimer = nil
+	}
+	s.mu.Unlock()
 	return config.Save(s.configPath, cfgCopy)
 }
 
@@ -1432,8 +1476,7 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 
 	snap := s.buildSnapshot()
 	s.emit("mesh:outbound_updated", snap.Outbound)
-	s.emit("mesh:peers_updated", snap)
-	s.updateTrayUIWithSnapshot(snap)
+	s.publishSnapshot(snap)
 
 	var once sync.Once
 	return func(statusCode int, servedProvider string, remainingPct float64) {
@@ -1485,9 +1528,7 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 			}
 			after := s.buildSnapshot()
 			s.emit("mesh:outbound_updated", after.Outbound)
-			s.emit("mesh:peers_updated", after)
-			s.eventBus.Publish("snapshot", after)
-			s.updateTrayUIWithSnapshot(after)
+			s.publishSnapshot(after)
 		})
 	}
 }
@@ -1575,6 +1616,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 
 	s.mu.RLock()
 	gwReady := s.gatewayReady
+	cpaExitErr := s.cpaExitErr
 	pinned := s.windowPinned
 	mini := s.miniMode
 	var lastFO *quota.FailoverEvent
@@ -1626,7 +1668,8 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 
 	return &MeshSnapshot{
 		GatewayAddr:              gwAddr,
-		GatewayRunning:           gwReady,
+		GatewayRunning:           gwReady && s.localGW != nil && cpaExitErr == "",
+		RuntimeError:             cpaExitErr,
 		MeshState:                meshState,
 		MeshAuthURL:              authURL,
 		ThemeMode:                string(cfg.ThemeMode),
@@ -1692,194 +1735,53 @@ func (s *AppService) emit(name string, data any) {
 	}
 }
 
-func (s *AppService) emitMeshSnapshot() {
-	snap := s.buildSnapshot()
+func (s *AppService) publishSnapshot(snap *MeshSnapshot) {
+	if snap == nil {
+		return
+	}
 	s.emit("mesh:peers_updated", snap)
-	s.eventBus.Publish("snapshot", snap)
+	if s.eventBus != nil {
+		s.eventBus.Publish("snapshot", snap)
+	}
 	if s.hooks != nil && s.hooks.OnSnapshot != nil {
 		s.hooks.OnSnapshot(snap)
 	}
 	s.updateTrayUIWithSnapshot(snap)
 }
 
-func (s *AppService) updateTrayUI() {
-	s.updateTrayUIWithSnapshot(s.buildSnapshot())
+func (s *AppService) emitMeshSnapshot() {
+	s.publishSnapshot(s.buildSnapshot())
 }
 
-// RefreshTrayUI re-renders and pushes the system tray icon/tooltip for the latest
-// snapshot (for example after the OS taskbar switches between light and dark themes).
-func (s *AppService) RefreshTrayUI() {
-	s.updateTrayUI()
-}
-
-func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
-	if s.hooks == nil || s.hooks.UpdateTray == nil || snap == nil {
+func (s *AppService) scheduleStatsFlushLocked() {
+	if s.closed {
 		return
 	}
-
-	// Determine effective active node (live in-flight request wins over predicted next route).
-	effectiveNodeID := snap.Outbound.NextRoute.NodeID
-	effectiveIsSelf := snap.Outbound.NextRoute.IsSelf
-	effectiveIsPartner := snap.Outbound.NextRoute.IsPartner
-	effectiveName := snap.Outbound.NextRoute.Hostname
-	if snap.Outbound.InFlightCount > 0 && snap.Outbound.ActiveNodeName != "" {
-		effectiveNodeID = snap.Outbound.ActiveNodeID
-		effectiveIsSelf = snap.Outbound.ActiveIsSelf
-		effectiveIsPartner = snap.Outbound.ActiveIsPartner
-		effectiveName = snap.Outbound.ActiveNodeName
+	s.statsDirty = true
+	if s.statsFlushTimer != nil {
+		return
 	}
-
-	activeNode := snap.Self
-	if !effectiveIsSelf {
-		for _, p := range snap.Peers {
-			if p.NodeID == effectiveNodeID || p.Hostname == effectiveName {
-				activeNode = p
-				break
-			}
-		}
-	}
-
-	bestPct := -1.0
-	if activeNode.Status != nil {
-		for i := range activeNode.Status.Providers {
-			if rem, _, ok := quota.PrimaryWindowSummary(&activeNode.Status.Providers[i]); ok {
-				if rem > bestPct {
-					bestPct = rem
-				}
-			}
-		}
-	}
-
-	badgeState := TrayStateHealthy
-	if len(snap.ActiveStreams) > 0 {
-		badgeState = TrayStateBorrowing
-	} else if !effectiveIsSelf {
-		badgeState = TrayStateRemoteQuota
-	} else if snap.MeshState == "NeedsLogin" {
-		badgeState = TrayStateWarning
-	} else if bestPct >= 0 && bestPct <= 15 {
-		badgeState = TrayStateCritical
-	} else if bestPct >= 0 && bestPct <= 40 {
-		badgeState = TrayStateWarning
-	}
-
-	iconGlyph := "💻"
-	sourceLabel := "本机"
-	if !effectiveIsSelf {
-		if effectiveIsPartner {
-			iconGlyph = "🤝"
-			sourceLabel = "搭子:" + effectiveName
-		} else {
-			iconGlyph = "🏠"
-			sourceLabel = "远端:" + effectiveName
-		}
-	}
-
-	var label string
-	if len(snap.ActiveStreams) > 0 {
-		label = fmt.Sprintf(" ⚡代跑×%d", len(snap.ActiveStreams))
-	} else if snap.Outbound.InFlightCount > 0 {
-		label = fmt.Sprintf(" ⚡%s", iconGlyph)
-	} else if bestPct >= 0 {
-		label = fmt.Sprintf(" %s %.0f%%", iconGlyph, bestPct)
-	} else {
-		label = fmt.Sprintf(" %s EmberMesh", iconGlyph)
-	}
-
-	var tooltip string
-	if snap.Outbound.InFlightCount > 0 {
-		tooltip = fmt.Sprintf("🔥 正在消耗【%s】额度 (%s)", sourceLabel, snap.Outbound.ActiveProvider)
-	} else if splitSummary := formatTraySplitSummary(snap); splitSummary != "" {
-		tooltip = fmt.Sprintf("EmberMesh · 分流 (%s)", splitSummary)
-		if snap.Outbound.SessionSelfCount > 0 || snap.Outbound.SessionRemoteCount > 0 {
-			tooltip += fmt.Sprintf(" · 本机%d/远端%d", snap.Outbound.SessionSelfCount, snap.Outbound.SessionRemoteCount)
-		}
-	} else {
-		tooltip = fmt.Sprintf("EmberMesh · 当前走【%s】", sourceLabel)
-		if bestPct >= 0 {
-			tooltip += fmt.Sprintf(" (%.0f%%)", bestPct)
-		}
-		if snap.Outbound.SessionSelfCount > 0 || snap.Outbound.SessionRemoteCount > 0 {
-			tooltip += fmt.Sprintf(" · 本机%d/远端%d", snap.Outbound.SessionSelfCount, snap.Outbound.SessionRemoteCount)
-		}
-	}
-	if len(snap.ActiveStreams) > 0 {
-		tooltip += fmt.Sprintf(" · 代跑中×%d", len(snap.ActiveStreams))
-	}
-
-	baseIcon := s.baseTrayIcon
-	if s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0 {
-		baseIcon = s.lightTrayIcon
-	}
-	iconBytes := RenderTrayIconWithBadge(baseIcon, badgeState)
-	s.hooks.UpdateTray(label, tooltip, iconBytes)
+	s.statsFlushTimer = time.AfterFunc(statsFlushDebounce, func() {
+		s.flushDirtyStats()
+	})
 }
 
-func formatTraySplitSummary(snap *MeshSnapshot) string {
-	if snap == nil || len(snap.ProviderRoutes) == 0 {
-		return ""
+func (s *AppService) flushDirtyStats() {
+	s.mu.Lock()
+	dirty := s.statsDirty
+	s.statsFlushTimer = nil
+	s.mu.Unlock()
+	if !dirty {
+		return
 	}
-	order := []string{"claude", "codex", "gemini", "copilot"}
-	seen := make(map[string]struct{}, len(snap.ProviderRoutes))
-	keys := make([]string, 0, len(snap.ProviderRoutes))
-	for _, k := range order {
-		if _, ok := snap.ProviderRoutes[k]; ok {
-			keys = append(keys, k)
-			seen[k] = struct{}{}
-		}
-	}
-	var extras []string
-	for k := range snap.ProviderRoutes {
-		if _, ok := seen[k]; !ok {
-			extras = append(extras, k)
-		}
-	}
-	slices.Sort(extras)
-	keys = append(keys, extras...)
-
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		pol := snap.ProviderRoutes[k]
-		var lbl string
-		switch k {
-		case "claude":
-			lbl = "Claude"
-		case "codex":
-			lbl = "Codex"
-		case "gemini":
-			lbl = "Antigravity"
-		case "copilot":
-			lbl = "Copilot"
-		default:
-			lbl = k
-		}
-		dest := "本机"
-		if pol.RoutingMode == config.RoutingModeSmartBurn {
-			dest = "临期"
-		} else {
-			t := strings.TrimSpace(pol.TargetNodeID)
-			if t != "" && t != "self" && t != snap.Self.NodeID && t != snap.Self.Hostname {
-				dest = t
-				for _, p := range snap.Peers {
-					if p.NodeID == t || p.Hostname == t {
-						if p.Hostname != "" {
-							dest = p.Hostname
-						}
-						break
-					}
-				}
-			}
-		}
-		parts = append(parts, lbl+":"+dest)
-	}
-	return strings.Join(parts, " · ")
+	_ = s.saveCurrentConfig()
 }
 
 func (s *AppService) recordServed(durationMs int64) {
 	s.mu.Lock()
 	s.cfg.RecordServedRequest(durationMs, time.Now())
+	s.scheduleStatsFlushLocked()
 	s.mu.Unlock()
-	_ = s.saveCurrentConfig()
 	s.emitMeshSnapshot()
 }
 
@@ -1888,8 +1790,8 @@ func (s *AppService) recordFailover(ev quota.FailoverEvent) {
 	cp := ev
 	s.lastFailover = &cp
 	s.cfg.RecordFailoverSaved(time.Now())
+	s.scheduleStatsFlushLocked()
 	s.mu.Unlock()
-	_ = s.saveCurrentConfig()
 	if s.hooks != nil && s.hooks.OnFailover != nil {
 		s.hooks.OnFailover(ev)
 	}

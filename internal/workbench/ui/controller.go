@@ -1,11 +1,9 @@
 package ui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,6 +24,7 @@ import (
 	"embermesh/internal/ui/assets"
 	"embermesh/internal/workbench/bridge"
 	"embermesh/internal/workbench/store"
+	"embermesh/internal/workbench/worktree"
 )
 
 const (
@@ -39,6 +38,15 @@ const (
 	DefaultSidebarPos = 244
 	DefaultDiffWidth  = 396
 	DefaultTermHeight = 172
+
+	defaultDiffSplitPos   = 634
+	defaultTermSplitPos   = 575
+	diffSplitRefTotalW    = defaultDiffSplitPos + DefaultDiffWidth
+	termSplitRefTotalH    = defaultTermSplitPos + DefaultTermHeight
+	minCenterPaneWidth    = 360
+	minDiffPaneWidth      = 280
+	minChatPaneHeight     = 240
+	minTerminalPaneHeight = 140
 )
 
 // StudioController drives the native Viva GPU EmberMesh Studio workbench window.
@@ -112,10 +120,10 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			Pos: maxFloat32(prefs.SidebarWidth, 210),
 		},
 		diffSplit: ui.SplitterState{
-			Pos: 634,
+			Pos: diffSplitPosFromWidth(prefs.DiffWidth),
 		},
 		termSplit: ui.SplitterState{
-			Pos: 575,
+			Pos: termSplitPosFromHeight(prefs.TerminalHeight),
 		},
 		state: StudioState{
 			Snapshot:              snap,
@@ -351,7 +359,15 @@ func (c *StudioController) ApplySnapshotOnUI(snap *emapp.MeshSnapshot) {
 	if snap == nil {
 		return
 	}
+	prevErr := ""
+	if c.state.Snapshot != nil {
+		prevErr = c.state.Snapshot.RuntimeError
+	}
 	c.state.Snapshot = snap
+	if snap.RuntimeError != "" && snap.RuntimeError != prevErr {
+		c.state.ToastText = "内嵌代理引擎异常退出：" + snap.RuntimeError
+		c.state.ToastOK = false
+	}
 	prevTheme := c.state.Config.ThemeMode
 	if c.br != nil {
 		c.state.Config = c.br.GetConfig()
@@ -532,6 +548,8 @@ func (c *StudioController) persistLayoutPrefs() {
 		p.ActiveAgentKind = c.state.ActiveAgentKind
 		p.ActiveThreadID = c.state.ActiveThreadID
 		p.SidebarWidth = c.sidebarSplit.Pos
+		p.DiffWidth = diffWidthFromSplitPos(c.diffSplit.Pos)
+		p.TerminalHeight = termHeightFromSplitPos(c.termSplit.Pos)
 		p.DiffOpen = c.state.DiffOpen
 		p.TerminalOpen = c.state.TerminalOpen
 	})
@@ -1046,7 +1064,7 @@ func (c *StudioController) submitNewProject() {
 	if c.hooks.CreateOrImportProject != nil {
 		proj, err = c.hooks.CreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
 	} else {
-		proj, err = defaultCreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
+		proj, err = worktree.CreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
 	}
 	if err != nil {
 		c.state.NewProjError = err.Error()
@@ -1070,58 +1088,6 @@ func (c *StudioController) submitNewProject() {
 	c.selectDraftProject(proj.ID)
 	c.state.ToastText = fmt.Sprintf("已添加项目「%s」", proj.Name)
 	c.state.ToastOK = true
-}
-
-func defaultCreateOrImportProject(isCreate bool, name, fullPath string, initGit bool, initBranch string) (store.Project, error) {
-	if isCreate {
-		if err := os.MkdirAll(fullPath, 0o750); err != nil {
-			return store.Project{}, fmt.Errorf("创建目录失败: %w", err)
-		}
-		if initGit {
-			br := initBranch
-			if br == "" {
-				br = "main"
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, "git", "init", "-b", br, fullPath)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return store.Project{}, fmt.Errorf("git init 失败: %w (%s)", err, strings.TrimSpace(string(out)))
-			}
-		}
-	} else {
-		info, err := os.Stat(fullPath)
-		if err != nil || !info.IsDir() {
-			return store.Project{}, fmt.Errorf("目录不存在或无法访问: %s", fullPath)
-		}
-	}
-
-	isGit := false
-	hasCommits := false
-	defBranch := initBranch
-	if _, err := os.Stat(filepath.Join(fullPath, ".git")); err == nil {
-		isGit = true
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(ctx, "git", "-C", fullPath, "rev-parse", "--verify", "HEAD").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
-			hasCommits = true
-		}
-		if out, err := exec.CommandContext(ctx, "git", "-C", fullPath, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
-			if b := strings.TrimSpace(string(out)); b != "" {
-				defBranch = b
-			}
-		}
-	}
-	if defBranch == "" {
-		defBranch = "main"
-	}
-	return store.Project{
-		Name:          name,
-		Path:          fullPath,
-		IsGitRepo:     isGit,
-		DefaultBranch: defBranch,
-		HasCommits:    hasCommits,
-	}, nil
 }
 
 func (c *StudioController) submitNewCustomAgent() {
@@ -1499,4 +1465,42 @@ func maxFloat32(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+func clampFloat32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func diffSplitPosFromWidth(diffW float32) float32 {
+	if diffW <= 0 {
+		diffW = DefaultDiffWidth
+	}
+	return clampFloat32(diffSplitRefTotalW-diffW, minCenterPaneWidth, diffSplitRefTotalW-minDiffPaneWidth)
+}
+
+func diffWidthFromSplitPos(pos float32) float32 {
+	if pos <= 0 {
+		return DefaultDiffWidth
+	}
+	return clampFloat32(diffSplitRefTotalW-pos, minDiffPaneWidth, diffSplitRefTotalW-minCenterPaneWidth)
+}
+
+func termSplitPosFromHeight(termH float32) float32 {
+	if termH <= 0 {
+		termH = DefaultTermHeight
+	}
+	return clampFloat32(termSplitRefTotalH-termH, minChatPaneHeight, termSplitRefTotalH-minTerminalPaneHeight)
+}
+
+func termHeightFromSplitPos(pos float32) float32 {
+	if pos <= 0 {
+		return DefaultTermHeight
+	}
+	return clampFloat32(termSplitRefTotalH-pos, minTerminalPaneHeight, termSplitRefTotalH-minChatPaneHeight)
 }

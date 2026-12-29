@@ -230,7 +230,17 @@ func (c *Controller) recomputeTheme() {
 }
 
 func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
+	if snap == nil {
+		return
+	}
+	prevErr := ""
+	if c.state.Snapshot != nil {
+		prevErr = c.state.Snapshot.RuntimeError
+	}
 	c.state.Snapshot = snap
+	if snap.RuntimeError != "" && snap.RuntimeError != prevErr {
+		c.state.ErrorToast = "内嵌代理引擎异常退出：" + snap.RuntimeError
+	}
 	if snap.MeshAuthURL != "" {
 		c.state.LoginURL = snap.MeshAuthURL
 	}

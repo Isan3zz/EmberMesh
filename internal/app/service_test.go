@@ -2,14 +2,19 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"embermesh/internal/config"
+	"embermesh/internal/quota"
 	"embermesh/internal/ui/assets"
 )
 
@@ -434,5 +439,141 @@ func TestAppServicePerProviderRoutingComplianceAndUnify(t *testing.T) {
 	afterUnify := svc.GetConfig()
 	if afterUnify.RoutingMode != config.RoutingModeSmartBurn || len(afterUnify.ProviderRoutes) != 0 {
 		t.Fatalf("expected unified smart_burn with cleared provider routes, got %+v", afterUnify)
+	}
+}
+
+func TestAppServiceCPAExitHealthState(t *testing.T) {
+	dir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve free port: %v", err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	cfg := config.Default()
+	cfg.LocalGatewayPort = freePort
+
+	var exitedPayload map[string]any
+	var lastSnap *MeshSnapshot
+	svc := NewAppService(cfg, dir, nil, nil, nil, &RuntimeHooks{
+		Emit: func(name string, data any) {
+			if name == "cpa:exited" {
+				exitedPayload, _ = data.(map[string]any)
+			}
+		},
+		OnSnapshot: func(snap *MeshSnapshot) {
+			lastSnap = snap
+		},
+	})
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = svc.Shutdown() }()
+
+	// With eng == nil, GatewayRunning stays true and RuntimeError is empty.
+	snap, _ := svc.GetMeshSnapshot()
+	if !snap.GatewayRunning || snap.RuntimeError != "" {
+		t.Fatalf("expected healthy gateway before CPA exit, got running=%v err=%q", snap.GatewayRunning, snap.RuntimeError)
+	}
+
+	svc.handleCPAExit(errors.New("embedded cpa crashed"))
+	if exitedPayload == nil || exitedPayload["error"] != "embedded cpa crashed" {
+		t.Fatalf("expected cpa:exited event payload, got %+v", exitedPayload)
+	}
+	if lastSnap == nil || lastSnap.GatewayRunning || lastSnap.RuntimeError != "embedded cpa crashed" {
+		t.Fatalf("expected snapshot unhealthy with RuntimeError, got %+v", lastSnap)
+	}
+}
+
+func TestAppServiceStatsFlushDebounceAndShutdownPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+
+	svc.recordServed(250)
+	svc.recordFailover(quota.FailoverEvent{FromNode: "em-a", ToNode: "em-b", Reason: "http_502"})
+
+	// In-memory stats reflect updates immediately.
+	mem := svc.GetConfig().LocalStats
+	if mem.TotalServedCount != 1 || mem.TodayServedCount != 1 || mem.TotalFailoverSavedCount != 1 {
+		t.Fatalf("expected immediate in-memory stats update, got %+v", mem)
+	}
+
+	// Debounced flush has not yet written config.json synchronously.
+	cfgPath := filepath.Join(dir, "config.json")
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected debounced stats not yet flushed to disk, stat err=%v", err)
+	}
+
+	// Shutdown must flush pending dirty stats synchronously before returning.
+	if err := svc.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config.json after shutdown: %v", err)
+	}
+	if loaded.LocalStats.TotalServedCount != 1 || loaded.LocalStats.TodayServedCount != 1 || loaded.LocalStats.TotalFailoverSavedCount != 1 {
+		t.Fatalf("expected stats persisted on Shutdown, got %+v", loaded.LocalStats)
+	}
+
+	// Late flush after Shutdown must not touch disk again.
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatalf("remove config.json: %v", err)
+	}
+	svc.mu.Lock()
+	svc.statsDirty = true
+	svc.mu.Unlock()
+	svc.flushDirtyStats()
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no config write after Shutdown, stat err=%v", err)
+	}
+}
+
+func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+
+	var hookSnap *MeshSnapshot
+	var emittedSnap *MeshSnapshot
+	var trayUpdated bool
+	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
+		Emit: func(name string, data any) {
+			if name == "mesh:peers_updated" {
+				emittedSnap, _ = data.(*MeshSnapshot)
+			}
+		},
+		OnSnapshot: func(snap *MeshSnapshot) {
+			hookSnap = snap
+		},
+		UpdateTray: func(_, _ string, _ []byte) {
+			trayUpdated = true
+		},
+	})
+	defer func() { _ = svc.Shutdown() }()
+
+	ch, unsub := svc.eventBus.Subscribe()
+	defer unsub()
+
+	snap, err := svc.RefreshMesh()
+	if err != nil {
+		t.Fatalf("RefreshMesh failed: %v", err)
+	}
+	if snap == nil || hookSnap != snap || emittedSnap != snap || !trayUpdated {
+		t.Fatalf("expected RefreshMesh to publish identical snapshot to hooks/emit/tray: snap=%v hook=%v emit=%v tray=%v",
+			snap != nil, hookSnap == snap, emittedSnap == snap, trayUpdated)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Event != "snapshot" {
+			t.Fatalf("expected eventBus event 'snapshot', got %q", ev.Event)
+		}
+		busSnap, ok := ev.Payload.(*MeshSnapshot)
+		if !ok || busSnap != snap {
+			t.Fatalf("expected eventBus payload to match returned snapshot, got %T", ev.Payload)
+		}
+	default:
+		t.Fatal("expected RefreshMesh to publish 'snapshot' event onto eventBus")
 	}
 }

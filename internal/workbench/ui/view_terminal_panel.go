@@ -16,9 +16,10 @@ import (
 )
 
 type termTabEntry struct {
-	id    string
-	title string
-	view  *termview.View
+	id       string
+	title    string
+	injected bool
+	view     *termview.View
 }
 
 // TerminalPanelState manages multi-tab pure-Go GPU terminals per thread using Viva editabletabs.
@@ -115,11 +116,12 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 	t.mu.Unlock()
 
 	go func() {
+		effectiveInject := inject && sid != ""
 		view, err := termview.Start(context.Background(), pty.Options{
 			WorkDir:          workDir,
 			Cols:             100,
 			Rows:             20,
-			InjectSessionEnv: inject && sid != "",
+			InjectSessionEnv: effectiveInject,
 			GatewayBaseURL:   gwURL,
 			SessionID:        sid,
 			GatewayToken:     tok,
@@ -145,9 +147,10 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 		idx := len(t.tabsByThread[key]) + 1
 		delete(t.errByThread, key)
 		t.tabsByThread[key] = append(t.tabsByThread[key], &termTabEntry{
-			id:    store.NewID("term"),
-			title: fmt.Sprintf("终端 %d", idx),
-			view:  view,
+			id:       store.NewID("term"),
+			title:    fmt.Sprintf("终端 %d", idx),
+			injected: effectiveInject,
+			view:     view,
 		})
 		t.activeByThread[key] = len(t.tabsByThread[key]) - 1
 		t.mu.Unlock()
@@ -221,15 +224,18 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 				}
 
 				ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+					var activeTab *termTabEntry
+					if len(tabs) > 0 && active >= 0 && active < len(tabs) {
+						activeTab = tabs[active]
+					}
+					envLbl, envTip, dotActive := terminalEnvPillState(activeTab, inject)
 					envDot := sp.Ink3
-					envLbl := "未共享算力"
-					if inject {
+					if dotActive {
 						envDot = sp.AccAmber
-						envLbl = "共享本会话算力"
 					}
 					envBtn := ui.Row().Height(22).PadX(8).Radius(6).Items(ui.Center).Gap(5).
 						Hit(ui.ID(), "切换终端路由注入").
-						Tooltip("让终端内执行的命令自动共享本会话所选的算力节点").
+						Tooltip(envTip).
 						Hover(ui.Look{}.Background(sp.BgHover))
 					envBtn.Children(func() {
 						emui.StatusDot(5.5, envDot)
@@ -280,6 +286,19 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 			})
 		}
 	})
+}
+
+func terminalEnvPillState(activeTab *termTabEntry, inject bool) (label, tooltip string, dotActive bool) {
+	if activeTab != nil && activeTab.injected != inject {
+		if inject {
+			return "新标签共享算力", "已打开终端保持创建时未共享环境；点击 + 新建标签将共享本会话所选算力节点", true
+		}
+		return "新标签不共享", "已打开终端保持创建时共享算力环境；点击 + 新建标签将不注入本会话算力路由", false
+	}
+	if inject {
+		return "共享本会话算力", "当前终端共享本会话所选算力节点；切换开关仅对新建 + 标签生效", true
+	}
+	return "未共享算力", "当前终端未注入会话算力路由；切换开关仅对新建 + 标签生效", false
 }
 
 func maxInt(a, b int) int {

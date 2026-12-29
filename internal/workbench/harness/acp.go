@@ -136,7 +136,8 @@ func (d *ACPDriver) startWithCommand(
 		cleanupAllPaths(cleanupDirs)
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
+	stderrBuf := newStderrTailBuffer(defaultStderrTailBytes)
+	cmd.Stderr = stderrBuf
 
 	pg, err := procutil.StartInTree(cmd)
 	if err != nil {
@@ -154,6 +155,9 @@ func (d *ACPDriver) startWithCommand(
 		pg:           pg,
 		stdin:        stdin,
 		workDir:      opts.WorkDir,
+		stderrBuf:    stderrBuf,
+		gatewayToken: opts.GatewayToken,
+		waitDone:     make(chan struct{}),
 		sessCtx:      sessCtx,
 		sessCancel:   sessCancel,
 		stream:       newEventStream(128),
@@ -187,6 +191,9 @@ func (d *ACPDriver) startWithCommand(
 	})
 	if err != nil {
 		_ = s.Close()
+		if diag := s.waitStderrDiag(); diag != "" {
+			return nil, fmt.Errorf("acp initialize: %w (stderr: %s)", err, diag)
+		}
 		return nil, fmt.Errorf("acp initialize: %w", err)
 	}
 
@@ -208,6 +215,9 @@ func (d *ACPDriver) startWithCommand(
 		})
 		if nErr != nil {
 			_ = s.Close()
+			if diag := s.waitStderrDiag(); diag != "" {
+				return nil, fmt.Errorf("acp session/new: %w (stderr: %s)", nErr, diag)
+			}
 			return nil, fmt.Errorf("acp session/new: %w", nErr)
 		}
 		sessRes = res
@@ -293,6 +303,9 @@ type acpSession struct {
 	pg           *procutil.ProcessGroup
 	stdin        io.WriteCloser
 	workDir      string
+	stderrBuf    *stderrTailBuffer
+	gatewayToken string
+	waitDone     chan struct{}
 	sessCtx      context.Context
 	sessCancel   context.CancelFunc
 	stream       *eventStream
@@ -567,9 +580,18 @@ func (s *acpSession) Close() error {
 	return err
 }
 
+func (s *acpSession) waitStderrDiag() string {
+	select {
+	case <-s.waitDone:
+	case <-time.After(300 * time.Millisecond):
+	}
+	return s.stderrBuf.Summary(s.gatewayToken)
+}
+
 func (s *acpSession) readLoop(stdout io.Reader) {
 	defer func() {
 		waitErr := s.pg.Wait()
+		close(s.waitDone)
 		code := 0
 		reason := ""
 		if waitErr != nil {
@@ -579,7 +601,7 @@ func (s *acpSession) readLoop(stdout io.Reader) {
 			} else {
 				code = 1
 			}
-			reason = waitErr.Error()
+			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
 		}
 		s.emit(AgentEvent{
 			Type:     EventExited,

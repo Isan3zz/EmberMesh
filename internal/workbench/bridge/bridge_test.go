@@ -8,6 +8,7 @@ import (
 	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
 	"embermesh/internal/gateway"
+	"embermesh/internal/quota"
 )
 
 func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
@@ -59,5 +60,46 @@ func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for in-process bridge snapshot event")
+	}
+}
+
+func TestDispatchControlEventTypedAndFallback(t *testing.T) {
+	var (
+		gotSnap   *emapp.MeshSnapshot
+		gotStart  quota.OutboundStartEvent
+		gotDone   quota.OutboundRecord
+		gotFO     quota.FailoverEvent
+		gotLogin  string
+		gotStream int
+	)
+	cb := EventCallbacks{
+		OnSnapshot:      func(s *emapp.MeshSnapshot) { gotSnap = s },
+		OnOutboundStart: func(ev quota.OutboundStartEvent) { gotStart = ev },
+		OnOutboundDone:  func(rec quota.OutboundRecord) { gotDone = rec },
+		OnFailover:      func(ev quota.FailoverEvent) { gotFO = ev },
+		OnActiveStreams: func(st []quota.ActiveStreamInfo) { gotStream = len(st) },
+		OnLoginURL:      func(u string) { gotLogin = u },
+	}
+
+	// Direct typed payload path (zero JSON).
+	srcSnap := &emapp.MeshSnapshot{MeshState: "Running"}
+	dispatchControlEvent(emapp.ControlEvent{Event: "snapshot", Payload: srcSnap}, cb)
+	if gotSnap != srcSnap {
+		t.Fatalf("expected direct pointer pass-through for snapshot")
+	}
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_start", Payload: quota.OutboundStartEvent{SessionID: "s1"}}, cb)
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_done", Payload: quota.OutboundRecord{ID: "r1"}}, cb)
+	dispatchControlEvent(emapp.ControlEvent{Event: "failover", Payload: quota.FailoverEvent{Reason: "http_502"}}, cb)
+	dispatchControlEvent(emapp.ControlEvent{Event: "active_streams", Payload: []quota.ActiveStreamInfo{{StreamID: "st1"}}}, cb)
+	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Payload: map[string]any{"url": "https://login.example"}}, cb)
+	if gotStart.SessionID != "s1" || gotDone.ID != "r1" || gotFO.Reason != "http_502" || gotStream != 1 || gotLogin != "https://login.example" {
+		t.Fatalf("typed dispatch mismatch: start=%+v done=%+v fo=%+v streams=%d login=%q", gotStart, gotDone, gotFO, gotStream, gotLogin)
+	}
+
+	// JSON fallback when Payload is nil.
+	gotLogin = ""
+	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Data: []byte(`{"url":"https://fallback.example"}`)}, cb)
+	if gotLogin != "https://fallback.example" {
+		t.Fatalf("expected JSON fallback login_url, got %q", gotLogin)
 	}
 }

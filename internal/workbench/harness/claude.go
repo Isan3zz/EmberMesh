@@ -128,7 +128,8 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		_ = os.Remove(settingsPath)
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
+	stderrBuf := newStderrTailBuffer(defaultStderrTailBytes)
+	cmd.Stderr = stderrBuf
 
 	pg, err := procutil.StartInTree(cmd)
 	if err != nil {
@@ -140,6 +141,8 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		pg:           pg,
 		stdin:        stdin,
 		settingsPath: settingsPath,
+		stderrBuf:    stderrBuf,
+		gatewayToken: opts.GatewayToken,
 		stream:       newEventStream(128),
 		permInputs:   make(map[string]any),
 		permMode:     opts.PermissionMode,
@@ -202,6 +205,8 @@ type claudeSession struct {
 	pg           *procutil.ProcessGroup
 	stdin        io.WriteCloser
 	settingsPath string
+	stderrBuf    *stderrTailBuffer
+	gatewayToken string
 	stream       *eventStream
 
 	writeMu    sync.Mutex
@@ -400,7 +405,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			} else {
 				code = 1
 			}
-			reason = waitErr.Error()
+			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
 		}
 		s.emit(AgentEvent{
 			Type:     EventExited,

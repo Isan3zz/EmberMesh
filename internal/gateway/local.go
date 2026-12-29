@@ -21,8 +21,9 @@ import (
 
 const (
 	// MaxRetryBufferBytes caps request-body buffering for pre-first-byte failover at 32 MiB (PRD R-03).
-	MaxRetryBufferBytes = 32 << 20
-	modelPeekBytes      = 4096
+	MaxRetryBufferBytes  = 32 << 20
+	modelPeekBytes       = 4096
+	peerCooldownDuration = 15 * time.Second
 )
 
 type LocalGatewayDeps struct {
@@ -52,6 +53,8 @@ type LocalServer struct {
 	httpServer     *http.Server
 	listener       net.Listener
 	boundAddr      string
+	cooldownMu     sync.RWMutex
+	peerCooldown   map[string]time.Time
 }
 
 func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
@@ -62,6 +65,7 @@ func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
 	return &LocalServer{
 		deps:         deps,
 		sessionStore: store,
+		peerCooldown: make(map[string]time.Time),
 		loopbackClient: &http.Client{
 			Transport: &http.Transport{
 				DisableCompression:    true,
@@ -267,6 +271,9 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if len(candidates) > 1 {
+		candidates = s.applyPeerCooldownOrder(candidates, time.Now())
+	}
 
 	// 7. Bounded 32 MiB retry buffer (only when multiple candidates exist for failover/smart_burn).
 	var bufferedBody []byte
@@ -347,11 +354,23 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			lastErr = err
 			shouldRetry = true
 			failReason = "transport_error"
-		} else if isRetryableStatus(resp.StatusCode) {
-			shouldRetry = true
-			failReason = strings.TrimSpace(resp.Header.Get(mesh.HeaderRejectReason))
-			if failReason == "" {
-				failReason = fmt.Sprintf("http_%d", resp.StatusCode)
+			if !cand.IsSelf && r.Context().Err() == nil {
+				s.markPeerCooldown(cand.NodeID, time.Now())
+			}
+		} else {
+			if !cand.IsSelf {
+				if isPeerCooldownStatus(resp.StatusCode) {
+					s.markPeerCooldown(cand.NodeID, time.Now())
+				} else if resp.StatusCode < http.StatusInternalServerError {
+					s.clearPeerCooldown(cand.NodeID)
+				}
+			}
+			if isRetryableStatus(resp.StatusCode) {
+				shouldRetry = true
+				failReason = strings.TrimSpace(resp.Header.Get(mesh.HeaderRejectReason))
+				if failReason == "" {
+					failReason = fmt.Sprintf("http_%d", resp.StatusCode)
+				}
 			}
 		}
 
@@ -607,6 +626,73 @@ func isRetryableStatus(code int) bool {
 	default:
 		return false
 	}
+}
+
+func isPeerCooldownStatus(code int) bool {
+	switch code {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *LocalServer) markPeerCooldown(nodeID string, now time.Time) {
+	if nodeID == "" {
+		return
+	}
+	s.cooldownMu.Lock()
+	if s.peerCooldown == nil {
+		s.peerCooldown = make(map[string]time.Time)
+	}
+	s.peerCooldown[nodeID] = now.Add(peerCooldownDuration)
+	for id, exp := range s.peerCooldown {
+		if !now.Before(exp) {
+			delete(s.peerCooldown, id)
+		}
+	}
+	s.cooldownMu.Unlock()
+}
+
+func (s *LocalServer) clearPeerCooldown(nodeID string) {
+	if nodeID == "" {
+		return
+	}
+	s.cooldownMu.RLock()
+	_, exists := s.peerCooldown[nodeID]
+	s.cooldownMu.RUnlock()
+	if !exists {
+		return
+	}
+	s.cooldownMu.Lock()
+	delete(s.peerCooldown, nodeID)
+	s.cooldownMu.Unlock()
+}
+
+func (s *LocalServer) applyPeerCooldownOrder(candidates []RouteCandidate, now time.Time) []RouteCandidate {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	s.cooldownMu.RLock()
+	if len(s.peerCooldown) == 0 {
+		s.cooldownMu.RUnlock()
+		return candidates
+	}
+	var healthy, cooled []RouteCandidate
+	for _, c := range candidates {
+		if !c.IsSelf {
+			if exp, ok := s.peerCooldown[c.NodeID]; ok && now.Before(exp) {
+				cooled = append(cooled, c)
+				continue
+			}
+		}
+		healthy = append(healthy, c)
+	}
+	s.cooldownMu.RUnlock()
+	if len(cooled) == 0 {
+		return candidates
+	}
+	return append(healthy, cooled...)
 }
 
 func copyRequestHeaders(dst, src http.Header) {
