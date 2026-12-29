@@ -698,10 +698,13 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 	cfg.ReservePrimaryPct = 15
 
 	streamReady := make(chan struct{})
+	var lastBodyMu sync.Mutex
 	var lastBody string
 	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		lastBodyMu.Lock()
 		lastBody = string(b)
+		lastBodyMu.Unlock()
 		switch r.URL.Query().Get("mode") {
 		case "429":
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -747,7 +750,11 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 			servedMu.Unlock()
 		},
 	})
-	srv := httptest.NewServer(inbound)
+	reqDone := make(chan struct{}, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { reqDone <- struct{}{} }()
+		inbound.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 
 	post := func(query, body string) int {
@@ -757,6 +764,7 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 		}
 		_, _ = io.ReadAll(resp.Body)
 		resp.Body.Close()
+		<-reqDone
 		return resp.StatusCode
 	}
 
@@ -779,6 +787,7 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 	<-streamReady
 	inbound.KillAllStreams()
 	<-killDone
+	<-reqDone
 
 	servedMu.Lock()
 	afterFailed := servedCount
@@ -791,8 +800,11 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 	if code := post("?mode=ok", payload); code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", code)
 	}
-	if lastBody != payload {
-		t.Fatalf("expected lossless body forwarding (len %d), got len %d", len(payload), len(lastBody))
+	lastBodyMu.Lock()
+	gotBody := lastBody
+	lastBodyMu.Unlock()
+	if gotBody != payload {
+		t.Fatalf("expected lossless body forwarding (len %d), got len %d", len(payload), len(gotBody))
 	}
 	servedMu.Lock()
 	finalServed := servedCount
