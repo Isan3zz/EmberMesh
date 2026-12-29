@@ -1037,3 +1037,49 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 		t.Fatalf("expected interrupted historical tool marked done/error on replay, got %+v", interrupted)
 	}
 }
+
+func TestStudioHeadlessSplitterPersistenceAndTerminalEnvPill(t *testing.T) {
+	// Default zero/unset preferences must resolve to exact baseline split positions (634 / 575).
+	if got := diffSplitPosFromWidth(0); got != defaultDiffSplitPos {
+		t.Fatalf("expected default diffSplitPos=%v, got %v", defaultDiffSplitPos, got)
+	}
+	if got := termSplitPosFromHeight(0); got != defaultTermSplitPos {
+		t.Fatalf("expected default termSplitPos=%v, got %v", defaultTermSplitPos, got)
+	}
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl := NewStudioController(br, st, StudioHooks{})
+	ctrl.diffSplit.Pos = 512
+	ctrl.termSplit.Pos = 438
+	ctrl.persistLayoutPrefs()
+	ctrl.Close()
+
+	reloaded, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl2 := NewStudioController(newFakeBridge(), reloaded, StudioHooks{})
+	defer ctrl2.Close()
+	if ctrl2.diffSplit.Pos != 512 {
+		t.Fatalf("expected restored diffSplit.Pos=512, got %v", ctrl2.diffSplit.Pos)
+	}
+	if ctrl2.termSplit.Pos != 438 {
+		t.Fatalf("expected restored termSplit.Pos=438, got %v", ctrl2.termSplit.Pos)
+	}
+
+	// Verify per-tab terminal compute-sharing pill reflects mismatch vs active tab creation state.
+	if lbl, _, dot := terminalEnvPillState(&termTabEntry{injected: true}, true); lbl != "共享本会话算力" || !dot {
+		t.Fatalf("unexpected matching-true pill: %q dot=%v", lbl, dot)
+	}
+	if lbl, tip, dot := terminalEnvPillState(&termTabEntry{injected: true}, false); lbl != "新标签不共享" || dot || !strings.Contains(tip, "保持创建时") {
+		t.Fatalf("unexpected mismatch-false pill: %q tip=%q dot=%v", lbl, tip, dot)
+	}
+	if lbl, tip, dot := terminalEnvPillState(&termTabEntry{injected: false}, true); lbl != "新标签共享算力" || !dot || !strings.Contains(tip, "保持创建时") {
+		t.Fatalf("unexpected mismatch-true pill: %q tip=%q dot=%v", lbl, tip, dot)
+	}
+}

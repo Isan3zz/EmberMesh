@@ -939,3 +939,90 @@ func TestInboundChatCompletionsLateAndOversizedModelBypassBlocked(t *testing.T) 
 		t.Fatalf("expected 0 upstream hits for bypass attempts, got %d", upstreamHits)
 	}
 }
+
+func TestLocalGatewayPeerCooldownDemotesFailingPeer(t *testing.T) {
+	var peerAHits, peerBHits int
+	peerAStatus := http.StatusBadGateway
+	peerBStatus := http.StatusOK
+
+	peerA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerAHits++
+		w.WriteHeader(peerAStatus)
+		_, _ = w.Write([]byte("peer-a"))
+	}))
+	defer peerA.Close()
+
+	peerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerBHits++
+		w.WriteHeader(peerBStatus)
+		_, _ = w.Write([]byte("peer-b"))
+	}))
+	defer peerB.Close()
+
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.TargetNodeID = "peer-a"
+	cfg.ApproveExternalNodes("peer-a", "peer-b")
+
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     func() config.Config { return cfg },
+		GetSelfStatus: func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self", Hostname: "em-work"} },
+		GetPeers: func() []quota.PeerNode {
+			return []quota.PeerNode{
+				{
+					NodeID: "peer-a", Hostname: "em-a", TailscaleIP: "100.64.0.1", Online: true, ConnectionMode: "p2p", LatencyMs: 5,
+					Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{{
+						Provider: "codex", AvailableForCaller: true,
+						Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80}},
+					}}},
+				},
+				{
+					NodeID: "peer-b", Hostname: "em-b", TailscaleIP: "100.64.0.2", Online: true, ConnectionMode: "p2p", LatencyMs: 10,
+					Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{{
+						Provider: "codex", AvailableForCaller: true,
+						Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 70}},
+					}}},
+				},
+			}
+		},
+		PeerBaseURL: func(c RouteCandidate) string {
+			if c.NodeID == "peer-a" {
+				return peerA.URL
+			}
+			return peerB.URL
+		},
+	})
+
+	doReq := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5-codex"}`))
+		rec := httptest.NewRecorder()
+		local.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1st request: Peer A returns 502 -> fails over to Peer B and cools Peer A down.
+	if rec := doReq(); rec.Code != http.StatusOK || rec.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("1st req expected failover to em-b, got %d node=%q", rec.Code, rec.Header().Get("X-EmberMesh-Node"))
+	}
+	if peerAHits != 1 || peerBHits != 1 {
+		t.Fatalf("1st req expected hits A=1 B=1, got A=%d B=%d", peerAHits, peerBHits)
+	}
+
+	// 2nd request within 15s cooldown: Peer B is tried first without stalling on Peer A.
+	if rec := doReq(); rec.Code != http.StatusOK || rec.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("2nd req expected direct em-b, got %d node=%q", rec.Code, rec.Header().Get("X-EmberMesh-Node"))
+	}
+	if peerAHits != 1 || peerBHits != 2 {
+		t.Fatalf("2nd req should bypass cooled Peer A: got A=%d B=%d", peerAHits, peerBHits)
+	}
+
+	// 3rd request: Peer B fails (503), Peer A is still retained as fallback and recovers (200) clearing cooldown.
+	peerAStatus = http.StatusOK
+	peerBStatus = http.StatusServiceUnavailable
+	if rec := doReq(); rec.Code != http.StatusOK || rec.Header().Get("X-EmberMesh-Node") != "em-a" {
+		t.Fatalf("3rd req expected fallback recovery on em-a, got %d node=%q", rec.Code, rec.Header().Get("X-EmberMesh-Node"))
+	}
+	if peerAHits != 2 || peerBHits != 3 {
+		t.Fatalf("3rd req expected hits A=2 B=3, got A=%d B=%d", peerAHits, peerBHits)
+	}
+}

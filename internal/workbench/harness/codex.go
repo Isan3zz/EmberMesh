@@ -104,7 +104,8 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
+	stderrBuf := newStderrTailBuffer(defaultStderrTailBytes)
+	cmd.Stderr = stderrBuf
 
 	pg, err := procutil.StartInTree(cmd)
 	if err != nil {
@@ -115,6 +116,9 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		pg:           pg,
 		stdin:        stdin,
 		workDir:      opts.WorkDir,
+		stderrBuf:    stderrBuf,
+		gatewayToken: opts.GatewayToken,
+		waitDone:     make(chan struct{}),
 		stream:       newEventStream(128),
 		pendingRPC:   make(map[string]chan rpcMessage),
 		permRequests: make(map[string]json.RawMessage),
@@ -137,6 +141,9 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		},
 	}); err != nil {
 		_ = s.Close()
+		if diag := s.waitStderrDiag(); diag != "" {
+			return nil, fmt.Errorf("codex: initialize failed: %w (stderr: %s)", err, diag)
+		}
 		return nil, fmt.Errorf("codex: initialize failed: %w", err)
 	}
 
@@ -151,6 +158,9 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 	res, err := s.callRPC(initCtx, method, params)
 	if err != nil {
 		_ = s.Close()
+		if diag := s.waitStderrDiag(); diag != "" {
+			return nil, fmt.Errorf("codex: %s failed: %w (stderr: %s)", method, err, diag)
+		}
 		return nil, fmt.Errorf("codex: %s failed: %w", method, err)
 	}
 
@@ -204,10 +214,13 @@ type rpcError struct {
 }
 
 type codexSession struct {
-	pg      *procutil.ProcessGroup
-	stdin   io.WriteCloser
-	workDir string
-	stream  *eventStream
+	pg           *procutil.ProcessGroup
+	stdin        io.WriteCloser
+	workDir      string
+	stderrBuf    *stderrTailBuffer
+	gatewayToken string
+	waitDone     chan struct{}
+	stream       *eventStream
 
 	writeMu sync.Mutex
 	rpcMu   sync.Mutex
@@ -405,9 +418,18 @@ func (s *codexSession) currentTurnID() string {
 	return s.turnID
 }
 
+func (s *codexSession) waitStderrDiag() string {
+	select {
+	case <-s.waitDone:
+	case <-time.After(300 * time.Millisecond):
+	}
+	return s.stderrBuf.Summary(s.gatewayToken)
+}
+
 func (s *codexSession) readLoop(stdout io.Reader) {
 	defer func() {
 		waitErr := s.pg.Wait()
+		close(s.waitDone)
 		code := 0
 		reason := ""
 		if waitErr != nil {
@@ -417,7 +439,7 @@ func (s *codexSession) readLoop(stdout io.Reader) {
 			} else {
 				code = 1
 			}
-			reason = waitErr.Error()
+			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
 		}
 		s.emit(AgentEvent{
 			Type:     EventExited,

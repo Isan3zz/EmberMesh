@@ -123,62 +123,131 @@ func (b *InProcess) pump(ch <-chan emapp.ControlEvent) {
 		}
 		b.mu.RUnlock()
 		for _, cb := range cbs {
-			dispatchControlEvent(ev.Event, ev.Data, cb)
+			dispatchControlEvent(ev, cb)
 		}
 	}
 }
 
-func dispatchControlEvent(eventName string, data []byte, cb EventCallbacks) {
-	switch eventName {
+func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
+	switch ev.Event {
 	case "snapshot":
 		if cb.OnSnapshot == nil {
 			return
 		}
-		var snap emapp.MeshSnapshot
-		if json.Unmarshal(data, &snap) == nil {
-			cb.OnSnapshot(&snap)
+		switch v := ev.Payload.(type) {
+		case *emapp.MeshSnapshot:
+			if v != nil {
+				cb.OnSnapshot(v)
+			}
+			return
+		case emapp.MeshSnapshot:
+			cp := v
+			cb.OnSnapshot(&cp)
+			return
+		}
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var snap emapp.MeshSnapshot
+			if json.Unmarshal(ev.Data, &snap) == nil {
+				cb.OnSnapshot(&snap)
+			}
 		}
 	case "outbound_start":
 		if cb.OnOutboundStart == nil {
 			return
 		}
-		var ev quota.OutboundStartEvent
-		if json.Unmarshal(data, &ev) == nil {
-			cb.OnOutboundStart(ev)
+		switch v := ev.Payload.(type) {
+		case quota.OutboundStartEvent:
+			cb.OnOutboundStart(v)
+			return
+		case *quota.OutboundStartEvent:
+			if v != nil {
+				cb.OnOutboundStart(*v)
+			}
+			return
+		}
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var outEv quota.OutboundStartEvent
+			if json.Unmarshal(ev.Data, &outEv) == nil {
+				cb.OnOutboundStart(outEv)
+			}
 		}
 	case "outbound_done":
 		if cb.OnOutboundDone == nil {
 			return
 		}
-		var rec quota.OutboundRecord
-		if json.Unmarshal(data, &rec) == nil {
-			cb.OnOutboundDone(rec)
+		switch v := ev.Payload.(type) {
+		case quota.OutboundRecord:
+			cb.OnOutboundDone(v)
+			return
+		case *quota.OutboundRecord:
+			if v != nil {
+				cb.OnOutboundDone(*v)
+			}
+			return
+		}
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var rec quota.OutboundRecord
+			if json.Unmarshal(ev.Data, &rec) == nil {
+				cb.OnOutboundDone(rec)
+			}
 		}
 	case "failover":
 		if cb.OnFailover == nil {
 			return
 		}
-		var ev quota.FailoverEvent
-		if json.Unmarshal(data, &ev) == nil {
-			cb.OnFailover(ev)
+		switch v := ev.Payload.(type) {
+		case quota.FailoverEvent:
+			cb.OnFailover(v)
+			return
+		case *quota.FailoverEvent:
+			if v != nil {
+				cb.OnFailover(*v)
+			}
+			return
+		}
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var foEv quota.FailoverEvent
+			if json.Unmarshal(ev.Data, &foEv) == nil {
+				cb.OnFailover(foEv)
+			}
 		}
 	case "active_streams":
 		if cb.OnActiveStreams == nil {
 			return
 		}
-		var streams []quota.ActiveStreamInfo
-		if json.Unmarshal(data, &streams) == nil {
+		if streams, ok := ev.Payload.([]quota.ActiveStreamInfo); ok {
 			cb.OnActiveStreams(streams)
+			return
+		}
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var streams []quota.ActiveStreamInfo
+			if json.Unmarshal(ev.Data, &streams) == nil {
+				cb.OnActiveStreams(streams)
+			}
 		}
 	case "login_url":
 		if cb.OnLoginURL == nil {
 			return
 		}
-		var payload struct {
-			URL string `json:"url"`
+		switch v := ev.Payload.(type) {
+		case map[string]string:
+			if u := v["url"]; u != "" {
+				cb.OnLoginURL(u)
+			}
+			return
+		case map[string]any:
+			if u, ok := v["url"].(string); ok && u != "" {
+				cb.OnLoginURL(u)
+			}
+			return
 		}
-		if json.Unmarshal(data, &payload) == nil && payload.URL != "" {
-			cb.OnLoginURL(payload.URL)
+		if ev.Payload == nil && len(ev.Data) > 0 {
+			var payload struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(ev.Data, &payload) == nil && payload.URL != "" {
+				cb.OnLoginURL(payload.URL)
+			}
 		}
 	}
 }

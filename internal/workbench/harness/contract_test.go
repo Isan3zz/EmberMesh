@@ -31,8 +31,24 @@ func TestMockHarnessHelper(t *testing.T) {
 		runMockACPCLI(true)
 	case "acp":
 		runMockACPCLI(false)
+	case "stderr_crash":
+		runMockStderrCrashCLI()
 	}
 	os.Exit(0)
+}
+
+func runMockStderrCrashCLI() {
+	tok := os.Getenv("EMBERMESH_LOCAL_TOKEN")
+	if tok == "" {
+		tok = os.Getenv("ANTHROPIC_AUTH_TOKEN")
+	}
+	if tok == "" {
+		tok = os.Getenv("OPENAI_API_KEY")
+	}
+	// Write >4 KiB noise first, then the final diagnostic line containing sensitive tokens.
+	_, _ = os.Stderr.WriteString(strings.Repeat("noise-line-0123456789\n", 300))
+	_, _ = fmt.Fprintf(os.Stderr, "fatal: auth failed for token=%s header=Bearer abcdef123456 key=sk-testSecret9999\n", tok)
+	os.Exit(7)
 }
 
 func runMockClaudeCLI() {
@@ -1005,4 +1021,90 @@ func TestACPSetModelDedupAndConcurrentAntigravitySettings(t *testing.T) {
 			t.Fatalf("lost concurrent model %q in settings.json: %s", m, string(raw))
 		}
 	}
+}
+
+func TestStderrTailBufferBoundedAndRedacted(t *testing.T) {
+	buf := newStderrTailBuffer(4096)
+	// Write 16 KiB with multi-byte UTF-8 runes to confirm memory stays <= 4096 and UTF-8 stays valid.
+	chunk := strings.Repeat("中文日志前缀-", 200) + "\n"
+	for i := 0; i < 6; i++ {
+		_, _ = buf.Write([]byte(chunk))
+	}
+	_, _ = buf.Write([]byte("final error: tok=my-gw-secret-42 Bearer xyz987654321 sk-liveKey123456789\n"))
+
+	if buf.Len() > 4096 {
+		t.Fatalf("stderr buffer exceeded 4096 bytes: got %d", buf.Len())
+	}
+	sum := buf.Summary("my-gw-secret-42")
+	if len(sum) > maxStderrSummaryBytes {
+		t.Fatalf("summary exceeded max bytes: got %d", len(sum))
+	}
+	if strings.Contains(sum, "my-gw-secret-42") || strings.Contains(sum, "xyz987654321") || strings.Contains(sum, "sk-liveKey123456789") {
+		t.Fatalf("sensitive token leaked in summary: %q", sum)
+	}
+	if !strings.Contains(sum, "final error:") || !strings.Contains(sum, "[REDACTED]") {
+		t.Fatalf("expected tail error and [REDACTED] placeholder in summary: %q", sum)
+	}
+}
+
+func TestHarnessStderrDiagnosticsRedactedOnCrash(t *testing.T) {
+	const gwTok = "em-gw-secret-token-998877"
+	assertRedactedDiag := func(t *testing.T, label, msg string) {
+		t.Helper()
+		if !strings.Contains(msg, "fatal: auth failed") {
+			t.Fatalf("%s missing stderr diagnostic reason: %q", label, msg)
+		}
+		if !strings.Contains(msg, "[REDACTED]") {
+			t.Fatalf("%s missing [REDACTED] marker: %q", label, msg)
+		}
+		if strings.Contains(msg, gwTok) || strings.Contains(msg, "abcdef123456") || strings.Contains(msg, "sk-testSecret9999") {
+			t.Fatalf("%s leaked secret in diagnostic: %q", label, msg)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	baseOpts := StartOptions{
+		ThreadID:       "thr_crash",
+		SessionID:      "sess_crash",
+		WorkDir:        t.TempDir(),
+		GatewayBaseURL: "http://127.0.0.1:17890",
+		GatewayToken:   gwTok,
+		RuntimeDir:     filepath.Join(t.TempDir(), "runtime"),
+		ExtraEnv:       map[string]string{"EMBERMESH_MOCK_HARNESS": "stderr_crash"},
+	}
+
+	// 1. Codex handshake failure includes redacted stderr summary.
+	codexDrv := &CodexDriver{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestMockHarnessHelper$", "--"}}
+	if _, err := codexDrv.StartSession(ctx, baseOpts); err == nil {
+		t.Fatal("expected codex handshake failure")
+	} else {
+		assertRedactedDiag(t, "codex", err.Error())
+	}
+
+	// 2. ACP handshake failure includes redacted stderr summary.
+	acpDrv := NewCustomACPDriver(os.Args[0], []string{"-test.run=^TestMockHarnessHelper$", "--"}, nil)
+	if _, err := acpDrv.StartSession(ctx, baseOpts); err == nil {
+		t.Fatal("expected acp handshake failure")
+	} else {
+		assertRedactedDiag(t, "acp", err.Error())
+	}
+
+	// 3. Claude non-zero exit attaches redacted stderr summary to EventExited.Reason.
+	claudeDrv := &ClaudeDriver{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestMockHarnessHelper$", "--"}}
+	sess, err := claudeDrv.StartSession(ctx, baseOpts)
+	if err != nil {
+		t.Fatalf("claude StartSession unexpected err: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	for ev := range sess.Events() {
+		if ev.Type == EventExited {
+			if ev.ExitCode == nil || *ev.ExitCode == 0 {
+				t.Fatalf("expected non-zero exit code, got %+v", ev)
+			}
+			assertRedactedDiag(t, "claude", ev.Reason)
+			return
+		}
+	}
+	t.Fatal("claude session closed without EventExited")
 }
