@@ -18,6 +18,7 @@ import (
 	"embermesh/internal/config"
 	"embermesh/internal/cpa"
 	"embermesh/internal/quota"
+	"embermesh/internal/ui/assets"
 )
 
 func makeTestTrayPNG(t *testing.T) []byte {
@@ -762,4 +763,42 @@ func TestHeadlessPerProviderSplitRoutingPlanAAndB(t *testing.T) {
 	waitCondition(t, driver, func() bool {
 		return len(ctrl.state.Config.ProviderRoutes) == 0 && len(svc.GetConfig().ProviderRoutes) == 0
 	}, "all provider overrides cleared via 恢复统一")
+}
+
+func TestEmbeddedFontsAndTypographyStacks(t *testing.T) {
+	if len(assets.InterRegularTTF) == 0 {
+		t.Fatal("expected InterRegularTTF to be embedded and non-empty")
+	}
+	if len(assets.InterMediumTTF) == 0 {
+		t.Fatal("expected InterMediumTTF to be embedded and non-empty")
+	}
+	if len(assets.InterSemiBoldTTF) == 0 {
+		t.Fatal("expected InterSemiBoldTTF to be embedded and non-empty")
+	}
+	if len(assets.JetBrainsMonoRegularTTF) == 0 {
+		t.Fatal("expected JetBrainsMonoRegularTTF to be embedded and non-empty")
+	}
+	if len(assets.JetBrainsMonoMediumTTF) == 0 {
+		t.Fatal("expected JetBrainsMonoMediumTTF to be embedded and non-empty")
+	}
+
+	prose := ProseFontFace()
+	if prose == 0 {
+		t.Fatal("expected ProseFontFace() to return a non-zero font face")
+	}
+	if got := ProseFontFace(); got != prose {
+		t.Fatalf("expected ProseFontFace() to be cached, got %v vs %v", got, prose)
+	}
+
+	mono := CodeMonoFace()
+	if mono == 0 {
+		t.Fatal("expected CodeMonoFace() to return a non-zero mono face")
+	}
+	if got := CodeMonoFace(); got != mono {
+		t.Fatalf("expected CodeMonoFace() to be cached, got %v vs %v", got, mono)
+	}
+
+	// Verify InstallEmbeddedFonts is safe and idempotent when invoked multiple times.
+	InstallEmbeddedFonts()
+	InstallEmbeddedFonts()
 }

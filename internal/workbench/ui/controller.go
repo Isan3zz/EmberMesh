@@ -25,6 +25,7 @@ import (
 	emui "embermesh/internal/ui"
 	"embermesh/internal/ui/assets"
 	"embermesh/internal/workbench/bridge"
+	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
 	"embermesh/internal/workbench/worktree"
 )
@@ -276,12 +277,14 @@ func (c *StudioController) PageConfig() ui.PageConfig {
 	}
 }
 
-// AttachWindowSync wires the controller's Invalidator, Delivery, and global keyboard shortcuts onto cfg.
+// AttachWindowSync wires the controller's Invalidator, Delivery, file drop, and global keyboard shortcuts onto cfg.
 func (c *StudioController) AttachWindowSync(cfg vapp.Config) vapp.Config {
 	cfg.Invalidator = &c.wake
 	cfg.Delivery = &c.delivery
 	cfg.OnKey = c.handleGlobalKey
+	cfg.OnShortcut = c.handleGlobalShortcut
 	cfg.OnScroll = c.handleGlobalScroll
+	cfg.OnFileDrop = c.handleFileDrop
 	return cfg
 }
 
@@ -303,10 +306,26 @@ func (c *StudioController) ConfigurePage(page *ui.Page, cfg vapp.Config) vapp.Co
 		wrapped.Editor = nil
 		wrapped.State = vapp.TextStateOf(ed)
 		wrapped.OnEvent = func(ev vapp.TextEvent) (vapp.TextState, error) {
+			if ev.Kind == vapp.TextPasteNoText && !c.hasBlockingModal() {
+				if c.tryPasteClipboardAttachments() {
+					st := vapp.TextStateOf(ed)
+					st.Redraw = true
+					return st, nil
+				}
+				return vapp.TextStateOf(ed), nil
+			}
+			if ev.Kind == vapp.TextPaste && !c.hasBlockingModal() {
+				if paths, err := vapp.ClipboardFiles(); err == nil && len(paths) > 0 {
+					c.addComposerAttachments(paths)
+					st := vapp.TextStateOf(ed)
+					st.Redraw = true
+					return st, nil
+				}
+			}
 			if ev.Kind == vapp.TextCommandEvent && ev.Command == vapp.TextInsertNewline && ev.CompositionPhase == 0 {
 				if _, composing := ed.Composition(); !composing && !ed.TentativeCompositionActive() {
 					th := c.state.activeThread()
-					if (th != nil && c.state.RunningThreads[th.ID]) || strings.TrimSpace(ed.String()) == "" {
+					if (th != nil && c.state.RunningThreads[th.ID]) || (strings.TrimSpace(ed.String()) == "" && len(c.state.ComposerAttachments) == 0) {
 						return vapp.TextStateOf(ed), nil
 					}
 					c.state.ComposerText = ed.String()
@@ -671,6 +690,29 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 			c.state.ShowBranchMenu = false
 			c.closeThreadMenu()
 			c.state.RenamingThreadID = ""
+			c.wake.Invalidate()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{}
+}
+
+func (c *StudioController) handleGlobalShortcut(ev gfx.KeyEvent) gfx.EventResult {
+	if ev.Release || c.hasBlockingModal() {
+		return gfx.EventResult{}
+	}
+	if (ev.Modifiers & (gfx.ModifierShift | gfx.ModifierAlt)) != 0 {
+		return gfx.EventResult{}
+	}
+	if !ev.Target.IsZero() && (c.composerID.IsZero() || ev.Target != c.composerID) {
+		return gfx.EventResult{}
+	}
+	cmdOrCtrl := (ev.Modifiers & gfx.ModifierControl) != 0
+	if runtime.GOOS == "darwin" {
+		cmdOrCtrl = (ev.Modifiers & gfx.ModifierMeta) != 0
+	}
+	if cmdOrCtrl && (ev.Key == gfx.Key('v') || ev.Key == gfx.Key('V')) {
+		if c.tryPasteClipboardAttachments() {
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -1184,10 +1226,12 @@ func (c *StudioController) sendComposerMessage() {
 		return
 	}
 	text := strings.TrimSpace(c.state.ComposerText)
-	if text == "" {
+	attachments := append([]harness.Attachment(nil), c.state.ComposerAttachments...)
+	if text == "" && len(attachments) == 0 {
 		return
 	}
 	c.state.ComposerText = ""
+	c.state.ComposerAttachments = nil
 
 	if th := c.state.activeThread(); th != nil {
 		c.ensureThreadMessagesLoaded(th.ID)
@@ -1201,14 +1245,15 @@ func (c *StudioController) sendComposerMessage() {
 		delete(c.state.InterruptingThreads, th.ID)
 		delete(c.state.UnreadThreads, th.ID)
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
-			TurnID: turnID,
-			Role:   "user",
-			Text:   text,
+			TurnID:      turnID,
+			Role:        "user",
+			Text:        text,
+			Attachments: attachments,
 		})
 		if c.hooks.SendPrompt != nil {
 			thCopy := *th
 			go func() {
-				if err := c.hooks.SendPrompt(thCopy, text); err != nil {
+				if err := c.hooks.SendPrompt(thCopy, text, attachments); err != nil {
 					c.postUI(func() {
 						c.state.RunningThreads[thCopy.ID] = false
 						delete(c.state.InterruptingThreads, thCopy.ID)
@@ -1234,12 +1279,13 @@ func (c *StudioController) sendComposerMessage() {
 
 	if c.hooks.MaterializeAndSend != nil {
 		go func() {
-			th, err := c.hooks.MaterializeAndSend(agentKind, draftCopy, text)
+			th, err := c.hooks.MaterializeAndSend(agentKind, draftCopy, text, attachments)
 			c.postUI(func() {
 				if err != nil {
 					c.state.ToastText = err.Error()
 					c.state.ToastOK = false
 					c.state.ComposerText = text
+					c.state.ComposerAttachments = attachments
 					return
 				}
 				if th != nil {
@@ -1248,9 +1294,10 @@ func (c *StudioController) sendComposerMessage() {
 					c.persistLayoutPrefs()
 					if len(c.state.MessagesByThread[th.ID]) == 0 {
 						c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
-							TurnID: store.NewID("turn"),
-							Role:   "user",
-							Text:   text,
+							TurnID:      store.NewID("turn"),
+							Role:        "user",
+							Text:        text,
+							Attachments: attachments,
 						})
 					}
 				}
@@ -1262,6 +1309,9 @@ func (c *StudioController) sendComposerMessage() {
 	// Phase 1 built-in local thread materialization fallback (replaced by StudioService in Phase 2/3).
 	proj, _ := c.state.projectByID(draftCopy.ProjectID)
 	title := text
+	if title == "" && len(attachments) > 0 {
+		title = "附件: " + attachments[0].Name
+	}
 	if r := []rune(title); len(r) > 28 {
 		title = string(r[:28]) + "…"
 	}
@@ -1295,9 +1345,10 @@ func (c *StudioController) sendComposerMessage() {
 	}
 	c.state.ActiveThreadID = th.ID
 	c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
-		TurnID: store.NewID("turn"),
-		Role:   "user",
-		Text:   text,
+		TurnID:      store.NewID("turn"),
+		Role:        "user",
+		Text:        text,
+		Attachments: attachments,
 	})
 	if c.br != nil {
 		go func() {

@@ -92,7 +92,7 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
 						}
 
-						ui.Text(fmt.Sprintf("%.0f%%", cfg.ReservePrimaryPct)).FontSize(12.5).Mono().Weight(gfx.WeightSemibold).Color(sp.Ink1)
+						ui.Text(fmt.Sprintf("%.0f%%", cfg.ReservePrimaryPct)).FontSize(12.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightSemibold).Color(sp.Ink1)
 
 						incBtn := ui.Row().Size(22, 22).Center().Radius(6).
 							Background(sp.BgCanvas).Border(1, sp.LineDefault).
@@ -115,7 +115,7 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 				ui.Text("当前外部借用流").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
-				ui.Text(fmt.Sprintf("%d / %d", activeCount, cfg.MaxConcurrentStreams)).FontSize(11).Mono().Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d / %d", activeCount, cfg.MaxConcurrentStreams)).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 			})
 			if activeCount == 0 {
 				ui.Row().FillWidth().Pad(12).Radius(10).Background(sp.BgPill).Border(1, sp.LineSubtle).Children(func() {
@@ -131,10 +131,10 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 									emui.StatusDot(6, sp.AccViolet)
 									ui.Text(st.CallerName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 								})
-								ui.Text(st.Provider).FontSize(11).Mono().Color(sp.Ink3)
+								ui.Text(st.Provider).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 							})
 							ui.Row().PadX(6).PadY(2).Radius(5).Background(sp.BgCanvas).Children(func() {
-								ui.Text("P2P").FontSize(10.5).Mono().Color(sp.Ink2)
+								ui.Text("P2P").FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2)
 							})
 						})
 				}

@@ -209,7 +209,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 							}
 							ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
 							ui.Text("自由对话").FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
-							ui.Text(fmt.Sprintf("%d", len(generalThreads))).FontSize(10).Mono().Color(sp.Ink3)
+							ui.Text(fmt.Sprintf("%d", len(generalThreads))).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 						})
 						if hdrHit.Clicked() {
 							c.state.CollapsedProjects[genKey] = !collapsed
@@ -269,7 +269,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 							ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
 							ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink3)
 							ui.Text(proj.Name).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2).Ellipsis()
-							ui.Text(fmt.Sprintf("%d", len(threads))).FontSize(10).Mono().Color(sp.Ink3)
+							ui.Text(fmt.Sprintf("%d", len(threads))).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 						})
 						if hdrHit.Clicked() {
 							c.state.CollapsedProjects[proj.ID] = !collapsed
@@ -425,7 +425,7 @@ func (c *StudioController) renderThreadRowRight(sp StudioPalette, th store.Threa
 			ui.Icon(emui.IconPin).Size(10, 10).Color(sp.Ink3)
 		}
 		if timeStr != "" {
-			ui.Text(timeStr).FontSize(10.5).Mono().Color(sp.Ink3)
+			ui.Text(timeStr).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		}
 	})
 }
@@ -562,7 +562,7 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 	ui.Row().FillWidth().Height(34).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
 		ui.Row().Items(ui.Center).Gap(6).Children(func() {
 			emui.StatusDot(6, sp.AccEmerald)
-			ui.Text(portText).FontSize(11).Mono().Color(sp.Ink3)
+			ui.Text(portText).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		})
 		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), totalThreads)).FontSize(11).Color(sp.Ink3)
 	})

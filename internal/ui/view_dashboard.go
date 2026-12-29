@@ -288,7 +288,7 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 					dotCol = pal.EmeraldBar
 				}
 				StatusDot(6, dotCol)
-				ui.Text(gwText).FontSize(10.5).Mono().Color(pal.TextSecondary).
+				ui.Text(gwText).FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextSecondary).
 					StateFrom(gwBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
 			})
 			if gwBtn.Clicked() {
@@ -406,7 +406,7 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 
 			ui.Row().Items(ui.Center).Gap(6).Children(func() {
 				ui.Text(fmt.Sprintf("本机 %d · 远端 %d", selfCnt, remoteCnt)).
-					FontSize(11).Mono().Color(pal.TextMuted)
+					FontSize(11).MonoFace(CodeMonoFace()).Color(pal.TextMuted)
 				ui.Text("·").FontSize(11).Color(pal.BorderActive)
 
 				logToggle := ui.Row().PadX(4).PadY(1).Items(ui.Center).Gap(3).Radius(4).
@@ -523,7 +523,7 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 							Background(pal.SurfaceSubtle).
 							Children(func() {
 								ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
-									ui.Text(formatShortTime(r.TimestampUnix)).FontSize(10).Mono().Color(pal.TextMuted).Shrink(0)
+									ui.Text(formatShortTime(r.TimestampUnix)).FontSize(10).MonoFace(CodeMonoFace()).Color(pal.TextMuted).Shrink(0)
 									ui.Row().PadX(5).PadY(1).Radius(4).Background(pal.SurfaceHover).Shrink(0).Children(func() {
 										ui.Text(nodeTag).FontSize(10).Color(pal.TextSecondary)
 									})
@@ -533,7 +533,7 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 									if r.WasFailover {
 										ui.Text("转移").FontSize(10).Color(pal.AmberText)
 									}
-									ui.Text(formatDurationMs(r.DurationMs)).FontSize(10).Mono().Color(pal.TextMuted)
+									ui.Text(formatDurationMs(r.DurationMs)).FontSize(10).MonoFace(CodeMonoFace()).Color(pal.TextMuted)
 								})
 							})
 					}
@@ -871,7 +871,7 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 				Hit(ui.ID(), "展开出借参数微调").Hover(ui.Look{}.Background(pal.SurfaceHover))
 			tunerBtn.Children(func() {
 				ui.Text(fmt.Sprintf("留底 %d%% · 并发 %d", reservePct, maxStreams)).
-					FontSize(11).Mono().Color(pal.TextMuted).
+					FontSize(11).MonoFace(CodeMonoFace()).Color(pal.TextMuted).
 					StateFrom(tunerBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
 				chev := IconChevronRight
 				if c.state.ShowPolicyTuner {
@@ -910,15 +910,15 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 				Children(func() {
 					ui.Column().Grow(1).Basis(0).Gap(3).Children(func() {
 						ui.Text("5h 保留%").FontSize(10).Color(pal.TextMuted)
-						ui.TextField(&c.state.ReservePrimaryInput, "5h 保留%", "15").Mono().FontSize(11)
+						ui.TextField(&c.state.ReservePrimaryInput, "5h 保留%", "15").MonoFace(CodeMonoFace()).FontSize(11)
 					})
 					ui.Column().Grow(1).Basis(0).Gap(3).Children(func() {
 						ui.Text("临期(分钟)").FontSize(10).Color(pal.TextMuted)
-						ui.TextField(&c.state.ExpiringMinInput, "临期分钟", "60").Mono().FontSize(11)
+						ui.TextField(&c.state.ExpiringMinInput, "临期分钟", "60").MonoFace(CodeMonoFace()).FontSize(11)
 					})
 					ui.Column().Grow(1).Basis(0).Gap(3).Children(func() {
 						ui.Text("并发上限").FontSize(10).Color(pal.TextMuted)
-						ui.TextField(&c.state.MaxStreamsInput, "并发上限", "2").Mono().FontSize(11)
+						ui.TextField(&c.state.MaxStreamsInput, "并发上限", "2").MonoFace(CodeMonoFace()).FontSize(11)
 					})
 				})
 
@@ -963,7 +963,7 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 				ui.Text("空闲").FontSize(10.5).Color(pal.TextMuted)
 				ui.Text(fmt.Sprintf("今日代跑 %d · 限流接管 %d", todayServed, totalSaved)).
-					FontSize(10.5).Mono().Color(pal.TextMuted)
+					FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextMuted)
 			})
 		}
 	})

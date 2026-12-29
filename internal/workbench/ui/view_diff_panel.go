@@ -183,11 +183,11 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 			ui.Row().Items(ui.Center).Gap(6).Children(func() {
 				ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-				ui.Text(fmt.Sprintf("%d", len(files))).FontSize(11).Mono().Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d", len(files))).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 				if totalAdd > 0 || totalDel > 0 {
 					ui.Row().Items(ui.Center).Gap(4).PadLeft(4).Children(func() {
-						ui.Text(fmt.Sprintf("+%d", totalAdd)).FontSize(11).Mono().Color(sp.AccEmerald)
-						ui.Text(fmt.Sprintf("-%d", totalDel)).FontSize(11).Mono().Color(sp.AccRose)
+						ui.Text(fmt.Sprintf("+%d", totalAdd)).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.AccEmerald)
+						ui.Text(fmt.Sprintf("-%d", totalDel)).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.AccRose)
 					})
 				}
 			})
@@ -297,16 +297,16 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 							case "D":
 								stCol = sp.AccRose
 							}
-							ui.Text(item.Status).FontSize(10.5).Mono().Weight(gfx.WeightSemibold).Color(stCol)
-							ui.Text(item.Path).FontSize(11.5).Mono().Color(sp.Ink1).Ellipsis()
+							ui.Text(item.Status).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightSemibold).Color(stCol)
+							ui.Text(item.Path).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1).Ellipsis()
 						})
 						if !item.Binary && !item.TooLarge {
 							ui.Row().Shrink(0).Gap(5).Children(func() {
 								if item.Added > 0 {
-									ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(10.5).Mono().Color(sp.AccEmerald)
+									ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccEmerald)
 								}
 								if item.Deleted > 0 {
-									ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(10.5).Mono().Color(sp.AccRose)
+									ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccRose)
 								}
 							})
 						}
@@ -360,7 +360,7 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 				AddedColor:   sp.TintEmerald,
 				RemovedColor: sp.TintRose,
 				FontSize:     11.5,
-				MonoFace:     gfx.MonoSystem,
+				MonoFace:     emui.CodeMonoFace(),
 				ReadOnly:     true,
 				ShowCaret:    false,
 				Actions:      actions,

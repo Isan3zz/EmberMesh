@@ -25,30 +25,32 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 		ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Radius(18).
 			Background(sp.BgComposer).Border(1, sp.LineDefault).
 			Children(func() {
+				c.renderComposerAttachments(sp)
+
 				// Seamless borderless multiline input area inside rounded-16 Composer Card
 				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
 					c.composerID = ui.ID()
-					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的改动，或输入 @ 引用 Worktree 文件…", ui.WithID(c.composerID)).
-						FillWidth().Height(58).
+					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的任务，或点击 + 上传文件与图片…", ui.WithID(c.composerID)).
+						FillWidth().Height(58).FontSize(13.5).
 						Background(sp.BgComposer).Border(0, gfx.Color{})
 				})
 
 				// Bottom toolbar row
 				ui.Row().FillWidth().PadX(12).PadTop(4).PadBottom(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 					ui.Row().Items(ui.Center).Gap(5).Children(func() {
+						addBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
+							Hit(ui.ID(), "添加文件或图片").
+							Tooltip("上传文件或图片（支持拖拽与 Ctrl+V 粘贴截图）").
+							Hover(ui.Look{}.Background(sp.BgHover))
+						addBtn.Children(func() {
+							ui.Icon(IconPlus).Size(14, 14).Color(sp.Ink2)
+						})
+						if addBtn.Clicked() {
+							c.browseComposerAttachments()
+						}
+
 						c.renderUnifiedComputeSelector(pal, sp)
 						c.renderPermissionModePill(sp)
-
-						atBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
-							Hit(ui.ID(), "插入文件引用").
-							Tooltip("插入 @ 引用 Worktree 文件").
-							Hover(ui.Look{}.Background(sp.BgHover))
-						atBtn.Children(func() {
-							ui.Text("@").FontSize(12).Mono().Color(sp.Ink2)
-						})
-						if atBtn.Clicked() {
-							c.state.ComposerText += "@"
-						}
 					})
 
 					ui.Row().Items(ui.Center).Gap(6).Shrink(0).Children(func() {
@@ -109,7 +111,7 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 		return
 	}
 
-	disabled := strings.TrimSpace(c.state.ComposerText) == ""
+	disabled := strings.TrimSpace(c.state.ComposerText) == "" && len(c.state.ComposerAttachments) == 0
 	bg := sp.BtnPrimaryBg
 	fg := sp.BtnPrimaryFg
 	if disabled {
@@ -289,9 +291,9 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		}
 		if pct >= 0 {
 			ui.Text("·").FontSize(11).Color(sp.Ink4)
-			ui.Text(formatCompactPct(pct)).FontSize(11).Mono().Color(sp.Ink3)
+			ui.Text(formatCompactPct(pct)).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 			if resetStr != "" {
-				ui.Text(resetStr).FontSize(10.5).Mono().Color(sp.Ink4)
+				ui.Text(resetStr).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
 			}
 		}
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
@@ -512,7 +514,7 @@ func (c *StudioController) renderComputeNodeGroup(
 							ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
 							ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
 							if !node.IsSelf && node.LatencyMs > 0 {
-								ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).Mono().Color(sp.Ink3)
+								ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 							}
 							if !node.IsSelf && !node.IsApproved {
 								ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintAmber).Children(func() {
@@ -587,7 +589,7 @@ func (c *StudioController) renderCollapsedMultiPoolBadge(sp StudioPalette, pools
 				continue
 			}
 			if shown > 0 {
-				ui.Text("·").FontSize(10).Mono().Color(sp.Ink4)
+				ui.Text("·").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
 			}
 			pctCol := sp.AccEmerald
 			if pl.Pct5h <= 0 {
@@ -595,7 +597,7 @@ func (c *StudioController) renderCollapsedMultiPoolBadge(sp StudioPalette, pools
 			} else if pl.Pct5h <= 20 || pl.Expiring {
 				pctCol = sp.AccAmber
 			}
-			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightMedium).Color(pctCol)
 			shown++
 		}
 	})
@@ -617,24 +619,24 @@ func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPo
 			} else if pl.Pct5h <= 20 || pl.Expiring {
 				pctCol = sp.AccAmber
 			}
-			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).Mono().Weight(gfx.WeightMedium).Color(pctCol)
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightMedium).Color(pctCol)
 			if pl.ResetStr != "" {
 				rCol := sp.Ink3
 				if pl.Expiring {
 					rCol = sp.AccAmber
 				}
-				ui.Text("(" + pl.ResetStr + ")").FontSize(10).Mono().Color(rCol)
+				ui.Text("(" + pl.ResetStr + ")").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(rCol)
 			}
 		}
 		if pl.PctWeek >= 0 {
 			if pl.Pct5h >= 0 {
-				ui.Text("/").FontSize(10).Mono().Color(sp.Ink4)
+				ui.Text("/").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
 			}
 			weekText := formatCompactPct(pl.PctWeek)
 			if pl.WeekResetStr != "" {
 				weekText += "(" + pl.WeekResetStr + ")"
 			}
-			ui.Text(weekText).FontSize(10).Mono().Color(sp.Ink3)
+			ui.Text(weekText).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 		}
 	})
 }
@@ -747,7 +749,7 @@ func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam Mode
 				row.Children(func() {
 					ui.Row().Items(ui.Center).Gap(6).Children(func() {
 						ui.Text(lblCN).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
-						ui.Text(lblEN).FontSize(10.5).Mono().Color(sp.Ink3)
+						ui.Text(lblEN).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
 					})
 					if selected {
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)

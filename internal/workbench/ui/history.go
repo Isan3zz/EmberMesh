@@ -10,7 +10,8 @@ import (
 
 // StoredUserMessage is the JSON payload persisted for Type="user_message" in threads/<id>.jsonl.
 type StoredUserMessage struct {
-	Text string `json:"text"`
+	Text        string               `json:"text"`
+	Attachments []harness.Attachment `json:"attachments,omitempty"`
 }
 
 // StoredAssistantMessage is the JSON payload persisted for Type="assistant_message" on turn completion.
@@ -63,8 +64,13 @@ func applyStoredEvent(msgs *[]*ChatMessage, findAssistant func(string) *ChatMess
 	switch ev.Type {
 	case "user_message":
 		var p StoredUserMessage
-		if json.Unmarshal(ev.Payload, &p) == nil && strings.TrimSpace(p.Text) != "" {
-			*msgs = append(*msgs, &ChatMessage{TurnID: ev.TurnID, Role: "user", Text: p.Text})
+		if json.Unmarshal(ev.Payload, &p) == nil && (strings.TrimSpace(p.Text) != "" || len(p.Attachments) > 0) {
+			*msgs = append(*msgs, &ChatMessage{
+				TurnID:      ev.TurnID,
+				Role:        "user",
+				Text:        p.Text,
+				Attachments: p.Attachments,
+			})
 		}
 
 	case string(harness.EventTurnStart):

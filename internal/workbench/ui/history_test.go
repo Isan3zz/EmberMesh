@@ -104,3 +104,67 @@ func TestStudioHeadlessRestartRestoresThreadHistory(t *testing.T) {
 		t.Fatal("expected second thread messages loaded from disk after restart")
 	}
 }
+
+func TestReplayStoredEventsUserMessageAttachments(t *testing.T) {
+	mustJSON := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	attImg := harness.Attachment{Kind: "image", Path: "/tmp/shot.png", Name: "shot.png", MimeType: "image/png", SizeBytes: 2048}
+	attDoc := harness.Attachment{Kind: "file", Path: "/tmp/notes.md", Name: "notes.md", MimeType: "text/markdown", SizeBytes: 512}
+
+	events := []store.StoredEvent{
+		{Type: "user_message", TurnID: "t1", Payload: mustJSON(StoredUserMessage{Text: "请分析这两份材料", Attachments: []harness.Attachment{attImg, attDoc}})},
+		{Type: "user_message", TurnID: "t2", Payload: mustJSON(StoredUserMessage{Text: "", Attachments: []harness.Attachment{attImg}})},
+		{Type: "user_message", TurnID: "t3", Payload: mustJSON(StoredUserMessage{Text: "   "})},
+	}
+
+	msgs := ReplayStoredEvents(events)
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 replayed user messages (text+attachments and image-only), got %d", len(msgs))
+	}
+	if msgs[0].Text != "请分析这两份材料" || len(msgs[0].Attachments) != 2 || msgs[0].Attachments[1].Name != "notes.md" {
+		t.Fatalf("unexpected first replayed message: %+v", msgs[0])
+	}
+	if msgs[1].Text != "" || len(msgs[1].Attachments) != 1 || msgs[1].Attachments[0].MimeType != "image/png" {
+		t.Fatalf("unexpected image-only replayed message: %+v", msgs[1])
+	}
+
+	// Verify round-trip persistence through Store and rendering of attachment badges on reload.
+	dir := t.TempDir()
+	st1, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st1.UpsertThread(store.ThreadMeta{
+		ID: "thr_att_hist", AgentKind: "claude", Title: "附件: shot.png",
+		WorkspaceMode: store.WorkspaceModeDirect,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.AppendEvent(th.ID, store.StoredEvent{
+		Type:    "user_message",
+		TurnID:  "t_img_only",
+		Payload: mustJSON(StoredUserMessage{Attachments: []harness.Attachment{attImg}}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st1.UpdatePreferences(func(p *store.StudioPreferences) {
+		p.ActiveAgentKind = "claude"
+		p.ActiveThreadID = th.ID
+	})
+
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, driver := openHeadlessStudio(t, newFakeBridge(), st2, StudioHooks{})
+	if !studioHasText(driver, "shot.png") || !studioHasText(driver, "2.0 KB") {
+		t.Fatal("expected restored image-only user bubble to render attachment badge")
+	}
+}

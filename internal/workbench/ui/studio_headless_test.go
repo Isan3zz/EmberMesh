@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +21,7 @@ import (
 	"embermesh/internal/gateway"
 	"embermesh/internal/quota"
 	"embermesh/internal/workbench/bridge"
+	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
 )
 
@@ -1112,7 +1116,7 @@ func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
 	}
 	br := newFakeBridge()
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
-		SendPrompt: func(_ store.ThreadMeta, prompt string) error {
+		SendPrompt: func(_ store.ThreadMeta, prompt string, _ []harness.Attachment) error {
 			mu.Lock()
 			sent = append(sent, prompt)
 			mu.Unlock()
@@ -1185,5 +1189,136 @@ func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
 	}
 	if got := ctrl.State().ComposerText; got != "运行中草稿" {
 		t.Fatalf("expected running draft preserved without newline, got %q", got)
+	}
+}
+
+func TestStudioHeadlessComposerAttachmentsUploadRemoveDropAndSend(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(store.ThreadMeta{
+		AgentKind: "claude", Title: "附件上传测试", WorkspaceMode: store.WorkspaceModeDirect,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	filesDir := t.TempDir()
+	pngRaw, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	imgPath := filepath.Join(filesDir, "ui_bug.png")
+	txtPath := filepath.Join(filesDir, "notes.txt")
+	_ = os.WriteFile(imgPath, pngRaw, 0o600)
+	_ = os.WriteFile(txtPath, []byte("hello"), 0o600)
+
+	var mu sync.Mutex
+	var gotText string
+	var gotAtts []harness.Attachment
+	sentDone := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(gotAtts) > 0
+	}
+
+	ctrl, driver := openHeadlessStudio(t, newFakeBridge(), st, StudioHooks{
+		PickFiles: func(string) ([]string, error) {
+			return []string{imgPath, txtPath}, nil
+		},
+		SendPrompt: func(_ store.ThreadMeta, prompt string, atts []harness.Attachment) error {
+			mu.Lock()
+			gotText = prompt
+			gotAtts = append([]harness.Attachment(nil), atts...)
+			mu.Unlock()
+			return nil
+		},
+	})
+	studioClickHit(t, driver, "会话 附件上传测试")
+
+	// 1. Verify legacy @ button is completely removed.
+	for _, h := range driver.Snapshot().Hits {
+		if strings.Contains(h.Label, "插入文件引用") {
+			t.Fatalf("expected legacy @ button removed, found hit %q", h.Label)
+		}
+	}
+
+	// 2. Click '+' button -> attaches both image and text file.
+	studioClickHit(t, driver, "添加文件或图片")
+	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 2 }, "pick 2 files")
+	if !studioHasText(driver, "ui_bug.png") || !studioHasText(driver, "notes.txt") {
+		t.Fatal("expected attachment pills rendered in composer")
+	}
+
+	// 3. Remove notes.txt via chip X button.
+	studioClickHit(t, driver, "移除附件 notes.txt")
+	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 1 }, "remove notes.txt")
+
+	// 4. Send image-only message (empty text) via Send button.
+	studioClickHit(t, driver, "发送消息")
+	waitStudio(t, driver, sentDone, "send image-only message")
+	mu.Lock()
+	if gotText != "" || len(gotAtts) != 1 || gotAtts[0].Kind != "image" || gotAtts[0].Name != "ui_bug.png" {
+		t.Fatalf("unexpected image-only send payload: text=%q atts=%+v", gotText, gotAtts)
+	}
+	mu.Unlock()
+	if len(ctrl.State().ComposerAttachments) != 0 {
+		t.Fatalf("expected composer attachments cleared after send, got %d", len(ctrl.State().ComposerAttachments))
+	}
+	if !ctrl.State().RunningThreads[th.ID] {
+		t.Fatal("expected thread marked running after image-only send")
+	}
+}
+
+func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl, driver := openHeadlessStudio(t, newFakeBridge(), st, StudioHooks{})
+
+	dropDir := t.TempDir()
+	droppedFile := filepath.Join(dropDir, "design.txt")
+	nestedDir := filepath.Join(dropDir, "subdir")
+	_ = os.WriteFile(droppedFile, []byte("spec"), 0o600)
+	_ = os.MkdirAll(nestedDir, 0o700)
+
+	// 1. FileDropOver accepted; FileDropDrop attaches file and skips directory.
+	if ok, err := driver.Drop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: 400, Y: 400}); err != nil || !ok {
+		t.Fatalf("expected FileDropOver accepted, ok=%v err=%v", ok, err)
+	}
+	if ok, err := driver.Drop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: 400, Y: 400, Paths: []string{droppedFile, nestedDir}}); err != nil || !ok {
+		t.Fatalf("expected FileDropDrop accepted, ok=%v err=%v", ok, err)
+	}
+	_ = driver.Pump()
+	if len(ctrl.State().ComposerAttachments) != 1 || ctrl.State().ComposerAttachments[0].Name != "design.txt" {
+		t.Fatalf("expected only design.txt attached (subdir skipped), got %+v", ctrl.State().ComposerAttachments)
+	}
+
+	// 2. Focus composer and paste screenshot via Ctrl+V / Cmd+V.
+	studioClickHit(t, driver, "对话输入框")
+	pngRaw, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err := driver.SetClipboardImage(pngRaw); err != nil {
+		t.Fatalf("SetClipboardImage: %v", err)
+	}
+	if handled, err := driver.Shortcut('v'); err != nil || !handled {
+		t.Fatalf("paste screenshot shortcut: handled=%v err=%v", handled, err)
+	}
+	_ = driver.Pump()
+	if len(ctrl.State().ComposerAttachments) != 2 || ctrl.State().ComposerAttachments[1].Kind != "image" {
+		t.Fatalf("expected pasted screenshot attached, got %+v", ctrl.State().ComposerAttachments)
+	}
+	if !strings.HasPrefix(ctrl.State().ComposerAttachments[1].Path, st.AttachmentsDir()) {
+		t.Fatalf("expected pasted screenshot saved under %s, got %s", st.AttachmentsDir(), ctrl.State().ComposerAttachments[1].Path)
+	}
+
+	// 3. Normal text paste continues to work when clipboard holds text.
+	driver.SetClipboard("pasted text")
+	if handled, err := driver.Shortcut('v'); err != nil || !handled {
+		t.Fatalf("paste text shortcut: handled=%v err=%v", handled, err)
+	}
+	_ = driver.Pump()
+	if ctrl.State().ComposerText != "pasted text" {
+		t.Fatalf("expected normal text paste intact, got %q", ctrl.State().ComposerText)
 	}
 }

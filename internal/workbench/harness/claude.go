@@ -262,6 +262,10 @@ func (s *claudeSession) SendPrompt(ctx context.Context, input PromptInput) error
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	prepared, err := prepareAttachments(input.Attachments, true)
+	if err != nil {
+		return err
+	}
 	s.stateMu.Lock()
 	modelToApply := strings.TrimSpace(input.Model)
 	if modelToApply == "" && s.pendingM != "" {
@@ -291,11 +295,37 @@ func (s *claudeSession) SendPrompt(ctx context.Context, input PromptInput) error
 		UserText: input.Text,
 	})
 
+	var content any = input.Text
+	if len(prepared) > 0 {
+		blocks := make([]map[string]any, 0, len(prepared)+1)
+		for _, item := range prepared {
+			if !item.IsImage {
+				continue
+			}
+			blocks = append(blocks, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": item.MimeType,
+					"data":       item.ImageBase64,
+				},
+			})
+		}
+		combinedText := formatNonImageAttachmentsText(input.Text, prepared)
+		if strings.TrimSpace(combinedText) != "" || len(blocks) == 0 {
+			blocks = append(blocks, map[string]any{
+				"type": "text",
+				"text": combinedText,
+			})
+		}
+		content = blocks
+	}
+
 	msg := map[string]any{
 		"type": "user",
 		"message": map[string]any{
 			"role":    "user",
-			"content": input.Text,
+			"content": content,
 		},
 	}
 	return s.writeJSONLine(msg)

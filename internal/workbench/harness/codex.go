@@ -328,6 +328,11 @@ func codexTurnSandboxPolicy(mode PermissionMode) map[string]any {
 }
 
 func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error {
+	prepared, err := prepareAttachments(input.Attachments, false)
+	if err != nil {
+		return err
+	}
+
 	s.stateMu.Lock()
 	if strings.TrimSpace(input.Model) != "" {
 		s.model = strings.TrimSpace(input.Model)
@@ -352,9 +357,27 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 		UserText: input.Text,
 	})
 
+	combinedText := formatNonImageAttachmentsText(input.Text, prepared)
+	turnInput := make([]map[string]any, 0, 1+len(prepared))
+	hasImages := false
+	for _, item := range prepared {
+		if item.IsImage {
+			hasImages = true
+			break
+		}
+	}
+	if strings.TrimSpace(combinedText) != "" || !hasImages {
+		turnInput = append(turnInput, map[string]any{"type": "text", "text": combinedText})
+	}
+	for _, item := range prepared {
+		if item.IsImage {
+			turnInput = append(turnInput, map[string]any{"type": "localImage", "path": item.Path})
+		}
+	}
+
 	params := map[string]any{
 		"threadId":       threadID,
-		"input":          []map[string]string{{"type": "text", "text": input.Text}},
+		"input":          turnInput,
 		"approvalPolicy": codexApprovalPolicy(permMode),
 		"sandboxPolicy":  codexTurnSandboxPolicy(permMode),
 		"summary":        "auto",

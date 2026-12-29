@@ -94,8 +94,8 @@ func (c *Controller) renderMiniHUD(pal EmberPalette) {
 						}, 2, d.Fade(attr.DotColor))
 					})
 
-				ui.Text(pctText).FontSize(10.5).Mono().Color(pal.TextSecondary).Shrink(0)
-				ui.Text(fmt.Sprintf("%d/%d", selfCnt, remoteCnt)).FontSize(10.5).Mono().Color(pal.TextMuted).Shrink(0)
+				ui.Text(pctText).FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextSecondary).Shrink(0)
+				ui.Text(fmt.Sprintf("%d/%d", selfCnt, remoteCnt)).FontSize(10.5).MonoFace(CodeMonoFace()).Color(pal.TextMuted).Shrink(0)
 			})
 		})
 }

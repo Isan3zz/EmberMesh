@@ -3,6 +3,7 @@ package harness
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,6 +36,19 @@ func TestMockHarnessHelper(t *testing.T) {
 		runMockStderrCrashCLI()
 	}
 	os.Exit(0)
+}
+
+func captureMockPayload(raw []byte) {
+	p := os.Getenv("EMBERMESH_MOCK_CAPTURE_PATH")
+	if p == "" {
+		return
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.Write(append(append([]byte(nil), raw...), '\n'))
 }
 
 func runMockStderrCrashCLI() {
@@ -118,6 +132,7 @@ func runMockClaudeCLI() {
 				}
 			}
 		case "user":
+			captureMockPayload(scanner.Bytes())
 			// Emit redacted thinking, MCP tool call with subagent path, permission request + cancel, text delta, and result.
 			writeLine(map[string]any{
 				"type": "stream_event",
@@ -277,6 +292,7 @@ func runMockCodexCLI() {
 			threadApproval = ap
 			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"threadId": "codex-thread-001", "model": activeModel}})
 		case "turn/start":
+			captureMockPayload(scanner.Bytes())
 			if _, invalidSandbox := params["sandbox"]; invalidSandbox {
 				writeLine(map[string]any{
 					"jsonrpc": "2.0",
@@ -723,6 +739,7 @@ func runMockACPCLI(expectAntigravityFlags bool) {
 			}
 			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/prompt":
+			captureMockPayload(scanner.Bytes())
 			pendingPromptID = append(json.RawMessage(nil), msg.ID...)
 			writeLine(map[string]any{
 				"jsonrpc": "2.0",
@@ -1389,5 +1406,174 @@ func TestClaudeAndACPPermAutoHotSwitch(t *testing.T) {
 	settingsPath := filepath.Join(AntigravitySessionDir(rtDir, "sess_agy_auto"), "antigravity-cli", "settings.json")
 	if raw, err := os.ReadFile(settingsPath); err != nil || !strings.Contains(string(raw), `"toolPermission": "always-proceed"`) {
 		t.Fatalf("expected settings.json toolPermission updated to always-proceed, err=%v raw=%s", err, string(raw))
+	}
+}
+
+func testMinimalPNG() []byte {
+	// Valid 1x1 transparent PNG.
+	raw, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	return raw
+}
+
+func readCapturedJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read capture file %s: %v", path, err)
+	}
+	line := strings.TrimSpace(strings.Split(strings.TrimSpace(string(raw)), "\n")[0])
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(line), &doc); err != nil {
+		t.Fatalf("unmarshal captured payload: %v (raw=%s)", err, line)
+	}
+	return doc
+}
+
+func TestHarnessSendPromptMultimodalAttachments(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "shot.png")
+	txtPath := filepath.Join(dir, "spec.txt")
+	binPath := filepath.Join(dir, "archive.bin")
+	pngBytes := testMinimalPNG()
+	wantB64 := base64.StdEncoding.EncodeToString(pngBytes)
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(txtPath, []byte("hello attachment text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte{0x00, 0x01, 0x02, 0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	atts := []Attachment{
+		{Kind: "image", Path: imgPath, Name: "shot.png"},
+		{Kind: "file", Path: txtPath, Name: "spec.txt"},
+		{Kind: "file", Path: binPath, Name: "archive.bin"},
+	}
+
+	assertCodexAttachmentPayload(t, ctx, atts, imgPath)
+	assertClaudeAttachmentPayload(t, ctx, atts, wantB64)
+	assertACPAttachmentPayload(t, ctx, atts, wantB64)
+}
+
+func assertCodexAttachmentPayload(t *testing.T, ctx context.Context, atts []Attachment, imgPath string) {
+	t.Helper()
+	capPath := filepath.Join(t.TempDir(), "codex_cap.jsonl")
+	drv := &CodexDriver{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestMockHarnessHelper$", "--"}}
+	sess, err := drv.StartSession(ctx, StartOptions{
+		ThreadID: "thr_cx_att", SessionID: "sess_cx_att", WorkDir: t.TempDir(),
+		GatewayBaseURL: "http://127.0.0.1:17890", GatewayToken: "tok-cx-att", PermissionMode: PermAuto,
+		ExtraEnv: map[string]string{"EMBERMESH_MOCK_HARNESS": "codex", "EMBERMESH_MOCK_CAPTURE_PATH": capPath},
+	})
+	if err != nil {
+		t.Fatalf("Codex StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	if err := sess.SendPrompt(ctx, PromptInput{TurnID: "t_cx", Text: "check attachments", Attachments: atts}); err != nil {
+		t.Fatalf("Codex SendPrompt: %v", err)
+	}
+	waitTurnCompleteCheckingPerm(t, ctx, sess, false)
+
+	doc := readCapturedJSON(t, capPath)
+	params, _ := doc["params"].(map[string]any)
+	items, _ := params["input"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("Codex expected 2 input items (text + localImage), got %+v", items)
+	}
+	txtItem, _ := items[0].(map[string]any)
+	imgItem, _ := items[1].(map[string]any)
+	txtVal, _ := txtItem["text"].(string)
+	if txtItem["type"] != "text" || !strings.Contains(txtVal, "check attachments") ||
+		!strings.Contains(txtVal, "hello attachment text") || !strings.Contains(txtVal, `name="archive.bin"`) {
+		t.Fatalf("unexpected Codex text item: %+v", txtItem)
+	}
+	if imgItem["type"] != "localImage" || imgItem["path"] != imgPath {
+		t.Fatalf("unexpected Codex localImage item: %+v", imgItem)
+	}
+}
+
+func assertClaudeAttachmentPayload(t *testing.T, ctx context.Context, atts []Attachment, wantB64 string) {
+	t.Helper()
+	capPath := filepath.Join(t.TempDir(), "claude_cap.jsonl")
+	drv := &ClaudeDriver{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestMockHarnessHelper$", "--"}}
+	sess, err := drv.StartSession(ctx, StartOptions{
+		ThreadID: "thr_cl_att", SessionID: "sess_cl_att", WorkDir: t.TempDir(),
+		GatewayBaseURL: "http://127.0.0.1:17890", GatewayToken: "tok-cl-att", PermissionMode: PermAuto,
+		RuntimeDir: filepath.Join(t.TempDir(), "rt"),
+		ExtraEnv:   map[string]string{"EMBERMESH_MOCK_HARNESS": "claude", "EMBERMESH_MOCK_CAPTURE_PATH": capPath},
+	})
+	if err != nil {
+		t.Fatalf("Claude StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	if err := sess.SendPrompt(ctx, PromptInput{TurnID: "t_cl", Text: "check attachments", Attachments: atts}); err != nil {
+		t.Fatalf("Claude SendPrompt: %v", err)
+	}
+	waitTurnCompleteCheckingPerm(t, ctx, sess, false)
+
+	doc := readCapturedJSON(t, capPath)
+	msg, _ := doc["message"].(map[string]any)
+	blocks, _ := msg["content"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("Claude expected 2 content blocks (image + text), got %+v", blocks)
+	}
+	imgBlk, _ := blocks[0].(map[string]any)
+	src, _ := imgBlk["source"].(map[string]any)
+	if imgBlk["type"] != "image" || src["type"] != "base64" || src["media_type"] != "image/png" || src["data"] != wantB64 {
+		t.Fatalf("unexpected Claude image block: %+v", imgBlk)
+	}
+	txtBlk, _ := blocks[1].(map[string]any)
+	txtVal, _ := txtBlk["text"].(string)
+	if txtBlk["type"] != "text" || !strings.Contains(txtVal, "hello attachment text") || !strings.Contains(txtVal, `name="archive.bin"`) {
+		t.Fatalf("unexpected Claude text block: %+v", txtBlk)
+	}
+}
+
+func assertACPAttachmentPayload(t *testing.T, ctx context.Context, atts []Attachment, wantB64 string) {
+	t.Helper()
+	capPath := filepath.Join(t.TempDir(), "acp_cap.jsonl")
+	workDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(workDir, "inside.txt"), []byte("hello-worktree"), 0o600)
+	drv := &AntigravityDriver{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestMockHarnessHelper$", "--"}}
+	sess, err := drv.StartSession(ctx, StartOptions{
+		ThreadID: "thr_acp_att", SessionID: "sess_acp_att", WorkDir: workDir,
+		GatewayBaseURL: "http://127.0.0.1:17890", GatewayToken: "tok-acp-att",
+		Model: "gemini-4-neon-high", PermissionMode: PermAuto, RuntimeDir: filepath.Join(t.TempDir(), "rt"),
+		ExtraEnv: map[string]string{"EMBERMESH_MOCK_HARNESS": "antigravity", "EMBERMESH_MOCK_CAPTURE_PATH": capPath},
+	})
+	if err != nil {
+		t.Fatalf("ACP StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	if err := sess.SendPrompt(ctx, PromptInput{TurnID: "t_acp", Text: "check attachments", Attachments: atts}); err != nil {
+		t.Fatalf("ACP SendPrompt: %v", err)
+	}
+	waitTurnCompleteCheckingPerm(t, ctx, sess, false)
+
+	doc := readCapturedJSON(t, capPath)
+	params, _ := doc["params"].(map[string]any)
+	prompt, _ := params["prompt"].([]any)
+	if len(prompt) != 4 {
+		t.Fatalf("ACP expected 4 prompt blocks (image, resource, resource_link, text), got %+v", prompt)
+	}
+	imgBlk, _ := prompt[0].(map[string]any)
+	if imgBlk["type"] != "image" || imgBlk["mimeType"] != "image/png" || imgBlk["data"] != wantB64 {
+		t.Fatalf("unexpected ACP image block: %+v", imgBlk)
+	}
+	resBlk, _ := prompt[1].(map[string]any)
+	resObj, _ := resBlk["resource"].(map[string]any)
+	if resBlk["type"] != "resource" || resObj["text"] != "hello attachment text" || !strings.HasPrefix(fmt.Sprint(resObj["uri"]), "file://") {
+		t.Fatalf("unexpected ACP resource block: %+v", resBlk)
+	}
+	linkBlk, _ := prompt[2].(map[string]any)
+	if linkBlk["type"] != "resource_link" || linkBlk["name"] != "archive.bin" || !strings.HasPrefix(fmt.Sprint(linkBlk["uri"]), "file://") {
+		t.Fatalf("unexpected ACP resource_link block: %+v", linkBlk)
+	}
+	txtBlk, _ := prompt[3].(map[string]any)
+	if txtBlk["type"] != "text" || txtBlk["text"] != "check attachments" {
+		t.Fatalf("unexpected ACP text block: %+v", txtBlk)
 	}
 }
