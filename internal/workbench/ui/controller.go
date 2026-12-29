@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/iconpng"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -73,6 +75,7 @@ type StudioController struct {
 	sidebarSplit ui.SplitterState
 	diffSplit    ui.SplitterState
 	termSplit    ui.SplitterState
+	composerID   gfx.ID
 
 	state StudioState
 
@@ -136,6 +139,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			CollapsedProjects:     make(map[string]bool),
 			CollapsedComputeNodes: make(map[string]bool),
 			RunningThreads:        make(map[string]bool),
+			InterruptingThreads:   make(map[string]bool),
 			UnreadThreads:         make(map[string]bool),
 			LoadedThreads:         make(map[string]bool),
 			MessagesByThread:      make(map[string][]*ChatMessage),
@@ -279,6 +283,48 @@ func (c *StudioController) AttachWindowSync(cfg vapp.Config) vapp.Config {
 	cfg.OnKey = c.handleGlobalKey
 	cfg.OnScroll = c.handleGlobalScroll
 	return cfg
+}
+
+// ConfigurePage binds page onto cfg via desktop.Configure and wraps TextInput so the
+// Studio composer submits on plain Enter while preserving Shift+Enter line breaks and IME composition.
+func (c *StudioController) ConfigurePage(page *ui.Page, cfg vapp.Config) vapp.Config {
+	configured := desktop.Configure(page, cfg)
+	baseTI := configured.TextInput
+	configured.TextInput = func(ctx vapp.TextInputContext) *vapp.TextInput {
+		if baseTI == nil {
+			return nil
+		}
+		ti := baseTI(ctx)
+		if ti == nil || ti.Editor == nil || c.composerID.IsZero() || ctx.ID != c.composerID {
+			return ti
+		}
+		ed := ti.Editor
+		wrapped := *ti
+		wrapped.Editor = nil
+		wrapped.State = vapp.TextStateOf(ed)
+		wrapped.OnEvent = func(ev vapp.TextEvent) (vapp.TextState, error) {
+			if ev.Kind == vapp.TextCommandEvent && ev.Command == vapp.TextInsertNewline && ev.CompositionPhase == 0 {
+				if _, composing := ed.Composition(); !composing && !ed.TentativeCompositionActive() {
+					th := c.state.activeThread()
+					if (th != nil && c.state.RunningThreads[th.ID]) || strings.TrimSpace(ed.String()) == "" {
+						return vapp.TextStateOf(ed), nil
+					}
+					c.state.ComposerText = ed.String()
+					ed.SetSelection(text.Range{Start: 0, End: ed.RuneCount()})
+					ed.Insert("")
+					c.sendComposerMessage()
+					st := vapp.TextStateOf(ed)
+					st.Redraw = true
+					return st, nil
+				}
+			}
+			ev.Apply(ed)
+			c.state.ComposerText = ed.String()
+			return vapp.TextStateOf(ed), nil
+		}
+		return &wrapped
+	}
+	return configured
 }
 
 // PostUI schedules fn on the Viva UI thread and triggers a repaint.
@@ -475,8 +521,14 @@ func (c *StudioController) AttachApplication(application *vapp.Application, show
 	})
 	winCfg.Delivery = nil
 
-	win, err := desktop.OpenWindow(application, winCfg, c.PageConfig())
+	pageCfg := c.PageConfig()
+	if pageCfg.Appearance == nil {
+		pageCfg.Appearance = vapp.SystemAppearance
+	}
+	page := ui.NewPage(pageCfg)
+	win, err := application.OpenWindow(c.ConfigurePage(page, winCfg), new(gfx.Canvas))
 	if err != nil {
+		page.Close()
 		return err
 	}
 	c.window = win
@@ -1128,6 +1180,9 @@ func (c *StudioController) submitNewCustomAgent() {
 }
 
 func (c *StudioController) sendComposerMessage() {
+	if th := c.state.activeThread(); th != nil && c.state.RunningThreads[th.ID] {
+		return
+	}
 	text := strings.TrimSpace(c.state.ComposerText)
 	if text == "" {
 		return
@@ -1143,6 +1198,7 @@ func (c *StudioController) sendComposerMessage() {
 			_ = c.st.TouchThread(th.ID, nowUnix)
 		}
 		c.state.RunningThreads[th.ID] = true
+		delete(c.state.InterruptingThreads, th.ID)
 		delete(c.state.UnreadThreads, th.ID)
 		c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 			TurnID: turnID,
@@ -1155,8 +1211,11 @@ func (c *StudioController) sendComposerMessage() {
 				if err := c.hooks.SendPrompt(thCopy, text); err != nil {
 					c.postUI(func() {
 						c.state.RunningThreads[thCopy.ID] = false
-						c.state.ToastText = err.Error()
-						c.state.ToastOK = false
+						delete(c.state.InterruptingThreads, thCopy.ID)
+						if !errors.Is(err, context.Canceled) {
+							c.state.ToastText = err.Error()
+							c.state.ToastOK = false
+						}
 					})
 				}
 			}()
@@ -1276,6 +1335,7 @@ func (c *StudioController) deleteThread(threadID string) {
 	}
 	delete(c.state.MessagesByThread, threadID)
 	delete(c.state.RunningThreads, threadID)
+	delete(c.state.InterruptingThreads, threadID)
 	delete(c.state.UnreadThreads, threadID)
 	delete(c.state.LoadedThreads, threadID)
 	if c.st != nil {

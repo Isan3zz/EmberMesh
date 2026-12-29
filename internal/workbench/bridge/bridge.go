@@ -31,6 +31,7 @@ type Bridge interface {
 	SetSessionRoute(pol gateway.SessionRoutePolicy) (gateway.SessionRoutePolicy, error)
 	DeleteSessionRoute(sessionID string) error
 	ListSessionRoutes() ([]gateway.SessionRoutePolicy, error)
+	CancelSessionStreams(sessionID string) int
 	Close() error
 }
 
@@ -96,6 +97,10 @@ func (b *InProcess) DeleteSessionRoute(sessionID string) error {
 
 func (b *InProcess) ListSessionRoutes() ([]gateway.SessionRoutePolicy, error) {
 	return b.AppService.ListSessionRoutes(), nil
+}
+
+func (b *InProcess) CancelSessionStreams(sessionID string) int {
+	return b.AppService.CancelSessionStreams(sessionID)
 }
 
 func (b *InProcess) Close() error {

@@ -1026,3 +1026,128 @@ func TestLocalGatewayPeerCooldownDemotesFailingPeer(t *testing.T) {
 		t.Fatalf("3rd req expected hits A=2 B=3, got A=%d B=%d", peerAHits, peerBHits)
 	}
 }
+
+func TestLocalGatewayCancelSessionStreams(t *testing.T) {
+	agentEntered := make(chan struct{}, 2)
+	termEntered := make(chan struct{}, 1)
+	termRelease := make(chan struct{})
+	serverStop := make(chan struct{})
+	var peerBHits int
+	var mu sync.Mutex
+
+	peerA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/chat/completions") {
+			termEntered <- struct{}{}
+			<-termRelease
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("term-ok"))
+			return
+		}
+		agentEntered <- struct{}{}
+		if r.URL.Query().Get("phase") == "stream" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("data: chunk1\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+		select {
+		case <-r.Context().Done():
+		case <-serverStop:
+		}
+	}))
+	defer peerA.Close()
+	defer close(serverStop)
+
+	peerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		peerBHits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer peerB.Close()
+
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.TargetNodeID = "peer-a"
+	cfg.ApproveExternalNodes("peer-a", "peer-b")
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     func() config.Config { return cfg },
+		GetSelfStatus: func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self", Hostname: "em-work"} },
+		GetPeers: func() []quota.PeerNode {
+			mk := func(id, ip string) quota.PeerNode {
+				return quota.PeerNode{
+					NodeID: id, Hostname: id, TailscaleIP: ip, Online: true, ConnectionMode: "p2p", LatencyMs: 5,
+					Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{{
+						Provider: "codex", AvailableForCaller: true,
+						Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80}},
+					}}},
+				}
+			}
+			return []quota.PeerNode{mk("peer-a", "100.64.0.1"), mk("peer-b", "100.64.0.2")}
+		},
+		PeerBaseURL: func(c RouteCandidate) string {
+			if c.NodeID == "peer-a" {
+				return peerA.URL
+			}
+			return peerB.URL
+		},
+	})
+	local.SessionStore().Set(SessionRoutePolicy{SessionID: "sid_1", Scope: SessionScopeInherit, SessionToken: "tok_1"})
+
+	startReq := func(rawURL string) chan int {
+		done := make(chan int, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, rawURL, strings.NewReader(`{"model":"gpt-5-codex"}`))
+			req.Header.Set("Authorization", "Bearer tok_1")
+			rec := httptest.NewRecorder()
+			local.ServeHTTP(rec, req)
+			done <- rec.Code
+		}()
+		return done
+	}
+
+	// 1. Streaming agent request + ~term request in flight concurrently.
+	agentDone := startReq("http://127.0.0.1:17890/_s/sid_1/v1/responses?phase=stream")
+	termDone := startReq("http://127.0.0.1:17890/_s/sid_1~term/v1/chat/completions")
+	<-agentEntered
+	<-termEntered
+
+	if n := local.CancelSessionStreams("sid_1"); n != 1 {
+		t.Fatalf("expected exactly 1 agent stream cancelled (excluding ~term), got %d", n)
+	}
+	select {
+	case <-agentDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("streaming agent request did not exit promptly after CancelSessionStreams")
+	}
+	close(termRelease)
+	if code := <-termDone; code != http.StatusOK {
+		t.Fatalf("expected ~term request unaffected and return 200, got %d", code)
+	}
+
+	// 2. Pre-first-byte cancel must neither failover to peer-b nor mark peer-a in cooldown.
+	preDone := startReq("http://127.0.0.1:17890/_s/sid_1/v1/responses?phase=header")
+	<-agentEntered
+	if n := local.CancelSessionStreams("sid_1"); n != 1 {
+		t.Fatalf("expected 1 pre-header stream cancelled, got %d", n)
+	}
+	select {
+	case <-preDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pre-header agent request did not exit promptly after CancelSessionStreams")
+	}
+	mu.Lock()
+	bHits := peerBHits
+	mu.Unlock()
+	if bHits != 0 {
+		t.Fatalf("cancelled request must not failover to peer-b, got %d hits", bHits)
+	}
+	local.cooldownMu.RLock()
+	_, cooled := local.peerCooldown["peer-a"]
+	local.cooldownMu.RUnlock()
+	if cooled {
+		t.Fatal("cancelled request must not mark healthy peer-a in cooldown")
+	}
+}

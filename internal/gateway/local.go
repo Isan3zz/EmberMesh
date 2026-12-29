@@ -55,6 +55,9 @@ type LocalServer struct {
 	boundAddr      string
 	cooldownMu     sync.RWMutex
 	peerCooldown   map[string]time.Time
+	streamMu       sync.Mutex
+	sessionStreams map[string]map[uint64]context.CancelFunc
+	nextStreamID   uint64
 }
 
 func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
@@ -63,9 +66,10 @@ func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
 		store = NewSessionRouteStore()
 	}
 	return &LocalServer{
-		deps:         deps,
-		sessionStore: store,
-		peerCooldown: make(map[string]time.Time),
+		deps:           deps,
+		sessionStore:   store,
+		peerCooldown:   make(map[string]time.Time),
+		sessionStreams: make(map[string]map[uint64]context.CancelFunc),
 		loopbackClient: &http.Client{
 			Transport: &http.Transport{
 				DisableCompression:    true,
@@ -80,6 +84,49 @@ func NewLocalServer(deps LocalGatewayDeps) *LocalServer {
 // SessionStore returns the mutable session route store bound to this local gateway.
 func (s *LocalServer) SessionStore() *SessionRouteStore {
 	return s.sessionStore
+}
+
+func (s *LocalServer) registerSessionStream(sessionID string, cancel context.CancelFunc) func() {
+	s.streamMu.Lock()
+	if s.sessionStreams == nil {
+		s.sessionStreams = make(map[string]map[uint64]context.CancelFunc)
+	}
+	s.nextStreamID++
+	id := s.nextStreamID
+	bucket := s.sessionStreams[sessionID]
+	if bucket == nil {
+		bucket = make(map[uint64]context.CancelFunc)
+		s.sessionStreams[sessionID] = bucket
+	}
+	bucket[id] = cancel
+	s.streamMu.Unlock()
+	return func() {
+		s.streamMu.Lock()
+		if b := s.sessionStreams[sessionID]; b != nil {
+			delete(b, id)
+			if len(b) == 0 {
+				delete(s.sessionStreams, sessionID)
+			}
+		}
+		s.streamMu.Unlock()
+	}
+}
+
+// CancelSessionStreams immediately cancels all in-flight non-terminal agent HTTP/SSE streams
+// belonging to sessionID and returns the number of cancelled streams.
+func (s *LocalServer) CancelSessionStreams(sessionID string) int {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return 0
+	}
+	s.streamMu.Lock()
+	bucket := s.sessionStreams[sessionID]
+	delete(s.sessionStreams, sessionID)
+	s.streamMu.Unlock()
+	for _, cancel := range bucket {
+		cancel()
+	}
+	return len(bucket)
 }
 
 // Start binds strictly to 127.0.0.1:<port> (zero physical LAN exposure) and serves in background.
@@ -319,6 +366,17 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attempts = attempts[:1]
 	}
 
+	reqCtx := r.Context()
+	if meta.SessionID != "" && meta.Source != "terminal" {
+		var cancelReq context.CancelFunc
+		reqCtx, cancelReq = context.WithCancel(r.Context())
+		unregisterStream := s.registerSessionStream(meta.SessionID, cancelReq)
+		defer func() {
+			unregisterStream()
+			cancelReq()
+		}()
+	}
+
 	var lastResp *http.Response
 	var lastErr error
 	var lastCandidate RouteCandidate
@@ -345,27 +403,29 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishOutbound = s.deps.OnOutboundStart(cand, meta, i > 0)
 		}
 
-		resp, err := s.dispatchCandidate(r.Context(), r, forwardPath, cand, effCfg, selfStatus.NodeID, bodyReader, contentLen)
+		resp, err := s.dispatchCandidate(reqCtx, r, forwardPath, cand, effCfg, selfStatus.NodeID, bodyReader, contentLen)
 		lastCandidate = cand
 
 		shouldRetry := false
 		failReason := ""
 		if err != nil {
 			lastErr = err
-			shouldRetry = true
-			failReason = "transport_error"
-			if !cand.IsSelf && r.Context().Err() == nil {
-				s.markPeerCooldown(cand.NodeID, time.Now())
+			if reqCtx.Err() == nil {
+				shouldRetry = true
+				failReason = "transport_error"
+				if !cand.IsSelf {
+					s.markPeerCooldown(cand.NodeID, time.Now())
+				}
 			}
 		} else {
-			if !cand.IsSelf {
+			if !cand.IsSelf && reqCtx.Err() == nil {
 				if isPeerCooldownStatus(resp.StatusCode) {
 					s.markPeerCooldown(cand.NodeID, time.Now())
 				} else if resp.StatusCode < http.StatusInternalServerError {
 					s.clearPeerCooldown(cand.NodeID)
 				}
 			}
-			if isRetryableStatus(resp.StatusCode) {
+			if reqCtx.Err() == nil && isRetryableStatus(resp.StatusCode) {
 				shouldRetry = true
 				failReason = strings.TrimSpace(resp.Header.Get(mesh.HeaderRejectReason))
 				if failReason == "" {
@@ -455,6 +515,17 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(lastResp.StatusCode)
 
 	// 10. Zero-buffer real-time SSE flush loop (equivalent to FlushInterval = -1).
+	streamDone := make(chan struct{})
+	defer close(streamDone)
+	if reqCtx.Done() != nil {
+		go func(body io.ReadCloser) {
+			select {
+			case <-reqCtx.Done():
+				_ = body.Close()
+			case <-streamDone:
+			}
+		}(lastResp.Body)
+	}
 	streamResponseBody(w, lastResp.Body)
 }
 

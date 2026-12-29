@@ -21,13 +21,14 @@ import (
 // ACPDriver implements the standard Agent Client Protocol (ACP v1, JSON-RPC 2.0 over stdio),
 // serving both Google Antigravity CLI (`agy acp`) and any custom ACP-compatible Agent CLI.
 type ACPDriver struct {
-	DriverKind   HarnessKind
-	Command      string
-	Args         []string
-	ExtraEnv     map[string]string
-	ThoughtLevel string
-	CleanupPaths []string
-	OnSetModel   func(model string) error
+	DriverKind          HarnessKind
+	Command             string
+	Args                []string
+	ExtraEnv            map[string]string
+	ThoughtLevel        string
+	CleanupPaths        []string
+	OnSetModel          func(model string) error
+	OnSetPermissionMode func(mode PermissionMode) error
 }
 
 func NewCustomACPDriver(command string, args []string, extraEnv map[string]string) *ACPDriver {
@@ -151,23 +152,24 @@ func (d *ACPDriver) startWithCommand(
 	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &acpSession{
-		kind:         d.Kind(),
-		pg:           pg,
-		stdin:        stdin,
-		workDir:      opts.WorkDir,
-		stderrBuf:    stderrBuf,
-		gatewayToken: opts.GatewayToken,
-		waitDone:     make(chan struct{}),
-		sessCtx:      sessCtx,
-		sessCancel:   sessCancel,
-		stream:       newEventStream(128),
-		pendingRPC:   make(map[string]chan rpcMessage),
-		permRequests: make(map[string]acpPermRequest),
-		permMode:     opts.PermissionMode,
-		model:        strings.TrimSpace(opts.Model),
-		thoughtLevel: thoughtLevel,
-		cleanupDirs:  cleanupDirs,
-		onSetModel:   d.OnSetModel,
+		kind:          d.Kind(),
+		pg:            pg,
+		stdin:         stdin,
+		workDir:       opts.WorkDir,
+		stderrBuf:     stderrBuf,
+		gatewayToken:  opts.GatewayToken,
+		waitDone:      make(chan struct{}),
+		sessCtx:       sessCtx,
+		sessCancel:    sessCancel,
+		stream:        newEventStream(128),
+		pendingRPC:    make(map[string]chan rpcMessage),
+		permRequests:  make(map[string]acpPermRequest),
+		permMode:      opts.PermissionMode,
+		model:         strings.TrimSpace(opts.Model),
+		thoughtLevel:  thoughtLevel,
+		cleanupDirs:   cleanupDirs,
+		onSetModel:    d.OnSetModel,
+		onSetPermMode: d.OnSetPermissionMode,
 	}
 
 	go s.readLoop(stdout)
@@ -299,19 +301,20 @@ type acpPermRequest struct {
 }
 
 type acpSession struct {
-	kind         HarnessKind
-	pg           *procutil.ProcessGroup
-	stdin        io.WriteCloser
-	workDir      string
-	stderrBuf    *stderrTailBuffer
-	gatewayToken string
-	waitDone     chan struct{}
-	sessCtx      context.Context
-	sessCancel   context.CancelFunc
-	stream       *eventStream
-	cleanupDirs  []string
-	thoughtLevel string
-	onSetModel   func(model string) error
+	kind          HarnessKind
+	pg            *procutil.ProcessGroup
+	stdin         io.WriteCloser
+	workDir       string
+	stderrBuf     *stderrTailBuffer
+	gatewayToken  string
+	waitDone      chan struct{}
+	sessCtx       context.Context
+	sessCancel    context.CancelFunc
+	stream        *eventStream
+	cleanupDirs   []string
+	thoughtLevel  string
+	onSetModel    func(model string) error
+	onSetPermMode func(mode PermissionMode) error
 
 	writeMu sync.Mutex
 	rpcMu   sync.Mutex
@@ -434,6 +437,29 @@ func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 			})
 		}
 	}
+	if input.PermissionMode != "" {
+		s.stateMu.Lock()
+		prevPerm := s.permMode
+		changed := input.PermissionMode != prevPerm
+		if changed {
+			s.permMode = input.PermissionMode
+		}
+		sid := s.nativeID
+		s.stateMu.Unlock()
+		if changed {
+			if s.onSetPermMode != nil {
+				_ = s.onSetPermMode(input.PermissionMode)
+			}
+			if sid != "" {
+				if modeStr := acpModeForPermission(input.PermissionMode); modeStr != "" {
+					_, _ = s.callRPC(ctx, "session/set_mode", map[string]any{
+						"sessionId": sid,
+						"modeId":    modeStr,
+					})
+				}
+			}
+		}
+	}
 
 	s.stateMu.Lock()
 	s.turnID = input.TurnID
@@ -552,9 +578,42 @@ func (s *acpSession) RespondPermission(ctx context.Context, dec PermissionDecisi
 }
 
 func (s *acpSession) Interrupt(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.rpcMu.Lock()
+	pendingPerms := make(map[string]acpPermRequest, len(s.permRequests))
+	for reqID, req := range s.permRequests {
+		pendingPerms[reqID] = req
+		delete(s.permRequests, reqID)
+	}
+	s.rpcMu.Unlock()
+
 	s.stateMu.Lock()
 	sid := s.nativeID
+	curTurn := s.turnID
 	s.stateMu.Unlock()
+
+	for reqID, req := range pendingPerms {
+		rawID := req.RawID
+		if len(rawID) == 0 {
+			rawID = json.RawMessage(fmt.Sprintf("%q", reqID))
+		}
+		_ = s.writeJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rawID,
+			"result": map[string]any{
+				"outcome": map[string]any{"outcome": "cancelled"},
+			},
+		})
+		s.emit(AgentEvent{
+			Type:      EventPermissionCancelled,
+			TurnID:    curTurn,
+			RequestID: reqID,
+			Reason:    "interrupted",
+		})
+	}
+
 	return s.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "session/cancel",
@@ -758,6 +817,19 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 	case "session/request_permission":
 		reqID := strings.Trim(string(msg.ID), `" `)
 		opts := parseACPPermissionOptions(params["options"])
+		s.stateMu.Lock()
+		autoApprove := s.permMode == PermAuto
+		s.stateMu.Unlock()
+		if autoApprove {
+			_ = s.writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"outcome": buildACPPermissionOutcome(opts, true, true),
+				},
+			})
+			return
+		}
 		s.rpcMu.Lock()
 		s.permRequests[reqID] = acpPermRequest{
 			RawID:   append(json.RawMessage(nil), msg.ID...),

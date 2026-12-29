@@ -9,7 +9,6 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/desktop"
 
 	"embermesh/internal/config"
 	emui "embermesh/internal/ui"
@@ -114,7 +113,7 @@ func buildDemoAuditMessages() []*ChatMessage {
 func runVisualScenes(t *testing.T, ctrl *StudioController, threadID, outDir string) {
 	t.Helper()
 	page := ui.NewPage(ctrl.PageConfig())
-	cfg := desktop.Configure(page, ctrl.AttachWindowSync(vapp.Config{
+	cfg := ctrl.ConfigurePage(page, ctrl.AttachWindowSync(vapp.Config{
 		Title: StudioWindowTitle, Width: StudioDefaultW, Height: StudioDefaultH,
 	}))
 	sess, err := headless.Open(cfg, nil, headless.Options{})

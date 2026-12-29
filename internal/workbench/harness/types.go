@@ -51,11 +51,12 @@ type StartOptions struct {
 }
 
 type PromptInput struct {
-	TurnID      string
-	Text        string
-	Model       string // Optional turn-level model override
-	Effort      string // Optional turn-level thinking/reasoning effort override
-	Attachments []Attachment
+	TurnID         string
+	Text           string
+	Model          string         // Optional turn-level model override
+	Effort         string         // Optional turn-level thinking/reasoning effort override
+	PermissionMode PermissionMode // Optional turn-level permission mode override
+	Attachments    []Attachment
 }
 
 type PermissionDecision struct {

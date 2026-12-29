@@ -94,6 +94,11 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 			defer settingsMu.Unlock()
 			return ensureAntigravityCustomModel(isolatedDir, opts.GatewayBaseURL, opts.SessionID, model)
 		},
+		OnSetPermissionMode: func(mode PermissionMode) error {
+			settingsMu.Lock()
+			defer settingsMu.Unlock()
+			return updateAntigravityToolPermission(isolatedDir, mode)
+		},
 	}
 	// Do NOT delete isolatedDir on session Close() so agy acp can session/resume across restarts;
 	// StudioService cleans it up when the thread itself is deleted.
@@ -108,15 +113,7 @@ func (d *AntigravityDriver) writeIsolatedSettings(isolatedDir string, opts Start
 	_ = emapp.RestrictDirToCurrentUser(isolatedDir)
 	_ = emapp.RestrictDirToCurrentUser(cfgDir)
 
-	var toolPerm string
-	switch opts.PermissionMode {
-	case PermAuto:
-		toolPerm = "always-proceed"
-	case PermAcceptEdits:
-		toolPerm = "accept-edits"
-	default:
-		toolPerm = "ask"
-	}
+	toolPerm := antigravityToolPermission(opts.PermissionMode)
 
 	sessionBase := strings.TrimRight(opts.GatewayBaseURL, "/") + "/_s/" + opts.SessionID
 	models := append([]string(nil), d.AvailableModels...)
@@ -191,6 +188,38 @@ func ensureAntigravityCustomModel(isolatedDir, gatewayBaseURL, sessionID, model 
 		"model":       fmt.Sprintf("gemini-api://%s/models/%s", sessionBase, m),
 	})
 	cfgObj["customModels"] = existing
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivateFileAtomic(settingsPath, out)
+}
+
+func antigravityToolPermission(mode PermissionMode) string {
+	switch mode {
+	case PermAuto:
+		return "always-proceed"
+	case PermAcceptEdits:
+		return "accept-edits"
+	default:
+		return "ask"
+	}
+}
+
+func updateAntigravityToolPermission(isolatedDir string, mode PermissionMode) error {
+	if strings.TrimSpace(isolatedDir) == "" {
+		return nil
+	}
+	settingsPath := filepath.Join(isolatedDir, "antigravity-cli", "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return fmt.Errorf("antigravity: read settings for PermissionMode: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("antigravity: parse settings for PermissionMode: %w", err)
+	}
+	doc["toolPermission"] = antigravityToolPermission(mode)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

@@ -10,7 +10,6 @@ import (
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/desktop"
 
 	"embermesh/internal/agentcfg"
 	emapp "embermesh/internal/app"
@@ -168,6 +167,7 @@ func (f *fakeBridge) DeleteSessionRoute(id string) error {
 	return nil
 }
 func (f *fakeBridge) ListSessionRoutes() ([]gateway.SessionRoutePolicy, error) { return nil, nil }
+func (f *fakeBridge) CancelSessionStreams(string) int                          { return 0 }
 
 func (f *fakeBridge) SetSessionRoute(pol gateway.SessionRoutePolicy) (gateway.SessionRoutePolicy, error) {
 	f.mu.Lock()
@@ -228,7 +228,7 @@ func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks Stu
 	t.Cleanup(ctrl.Close)
 
 	page := ui.NewPage(ctrl.PageConfig())
-	driver, err := vapp.NewDriver(desktop.Configure(page, ctrl.AttachWindowSync(vapp.Config{
+	driver, err := vapp.NewDriver(ctrl.ConfigurePage(page, ctrl.AttachWindowSync(vapp.Config{
 		Title:  StudioWindowTitle,
 		Width:  1280,
 		Height: 800,
@@ -1081,5 +1081,109 @@ func TestStudioHeadlessSplitterPersistenceAndTerminalEnvPill(t *testing.T) {
 	}
 	if lbl, tip, dot := terminalEnvPillState(&termTabEntry{injected: false}, true); lbl != "新标签共享算力" || !dot || !strings.Contains(tip, "保持创建时") {
 		t.Fatalf("unexpected mismatch-true pill: %q tip=%q dot=%v", lbl, tip, dot)
+	}
+}
+
+func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.UpsertProject(store.Project{
+		Name: "composer-repo", Path: t.TempDir(), IsGitRepo: true, DefaultBranch: "main", HasCommits: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(store.ThreadMeta{
+		ProjectID: proj.ID, AgentKind: "claude", Title: "回车发送测试", WorkspaceMode: store.WorkspaceModeDirect,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var sent []string
+	sentCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sent)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
+		SendPrompt: func(_ store.ThreadMeta, prompt string) error {
+			mu.Lock()
+			sent = append(sent, prompt)
+			mu.Unlock()
+			return nil
+		},
+	})
+	studioClickHit(t, driver, "会话 回车发送测试")
+	studioClickHit(t, driver, "对话输入框")
+
+	// 1. Shift+Enter inserts a newline without sending.
+	if err := driver.Type("第一行"); err != nil {
+		t.Fatalf("Type first line: %v", err)
+	}
+	if err := driver.Key(gfx.KeyEnter, gfx.ModifierShift); err != nil {
+		t.Fatalf("Shift+Enter: %v", err)
+	}
+	if err := driver.Type("第二行"); err != nil {
+		t.Fatalf("Type second line: %v", err)
+	}
+	_ = driver.Pump()
+	if got := sentCount(); got != 0 {
+		t.Fatalf("expected 0 sends after Shift+Enter, got %d", got)
+	}
+	if got := ctrl.State().ComposerText; got != "第一行\n第二行" {
+		t.Fatalf("expected multiline draft %q, got %q", "第一行\n第二行", got)
+	}
+
+	// 2. IME composition Enter only commits preedit and does not trigger send.
+	if err := driver.Compose("nihao"); err != nil {
+		t.Fatalf("Compose: %v", err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatalf("IME Enter: %v", err)
+	}
+	_ = driver.Pump()
+	if got := sentCount(); got != 0 {
+		t.Fatalf("expected 0 sends while committing IME composition, got %d", got)
+	}
+
+	// 3. Plain Enter sends immediately and clears the composer.
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatalf("Plain Enter: %v", err)
+	}
+	waitStudio(t, driver, func() bool { return sentCount() == 1 }, "plain Enter send")
+	mu.Lock()
+	firstSent := sent[0]
+	mu.Unlock()
+	if !strings.Contains(firstSent, "第一行\n第二行") {
+		t.Fatalf("expected sent prompt to contain multiline text, got %q", firstSent)
+	}
+	if got := ctrl.State().ComposerText; got != "" {
+		t.Fatalf("expected empty composer after send, got %q", got)
+	}
+	if !ctrl.State().RunningThreads[th.ID] {
+		t.Fatal("expected thread marked running after send")
+	}
+
+	// 4. Plain Enter while running does not send concurrently, clear draft, or insert newline.
+	if err := driver.Type("运行中草稿"); err != nil {
+		t.Fatalf("Type while running: %v", err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatalf("Enter while running: %v", err)
+	}
+	_ = driver.Pump()
+	time.Sleep(30 * time.Millisecond)
+	_ = driver.Pump()
+	if got := sentCount(); got != 1 {
+		t.Fatalf("expected no concurrent send while running, got %d", got)
+	}
+	if got := ctrl.State().ComposerText; got != "运行中草稿" {
+		t.Fatalf("expected running draft preserved without newline, got %q", got)
 	}
 }

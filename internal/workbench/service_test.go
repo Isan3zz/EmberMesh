@@ -168,3 +168,72 @@ func TestStudioServiceHydratesRoutesSingleflightAndRollback(t *testing.T) {
 		t.Fatalf("expected forked thread session route %q registered immediately, got %+v", forked.SessionID, routesAfterFork)
 	}
 }
+
+func TestStudioServiceInterruptHandshakeAndWatchdogFallback(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appSvc := emapp.NewAppService(config.Default(), dataDir, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = appSvc.Shutdown() })
+	br := bridge.NewInProcess(appSvc)
+	t.Cleanup(func() { _ = br.Close() })
+	svc := NewStudioService(br, st)
+	t.Cleanup(svc.Close)
+
+	// 1. Interrupt during StartSession handshake cancels promptly without waiting for 20s timeout.
+	th1, err := st.UpsertThread(store.ThreadMeta{ID: "thr_handshake", AgentKind: "claude", Title: "handshake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startEntered := make(chan struct{}, 1)
+	svc.RegisterDriver(&stubDriver{
+		kind: harness.KindClaudeCode,
+		start: func(ctx context.Context, opts harness.StartOptions) (harness.SessionHandle, error) {
+			startEntered <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	sendErrCh := make(chan error, 1)
+	go func() { sendErrCh <- svc.sendPrompt(th1, "hello") }()
+	<-startEntered
+	if err := svc.interruptThread(th1.ID); err != nil {
+		t.Fatalf("interruptThread during handshake: %v", err)
+	}
+	select {
+	case err := <-sendErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from sendPrompt, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sendPrompt did not cancel promptly when interrupted during StartSession")
+	}
+
+	// 2. Stubborn subprocess ignoring Interrupt is forcefully closed within the 1.5s watchdog.
+	th2, err := st.UpsertThread(store.ThreadMeta{ID: "thr_stuck", AgentKind: "codex", Title: "stuck"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuckHandle := newStubSessionHandle()
+	svc.RegisterDriver(&stubDriver{
+		kind: harness.KindCodex,
+		start: func(ctx context.Context, opts harness.StartOptions) (harness.SessionHandle, error) {
+			return stuckHandle, nil
+		},
+	})
+	if err := svc.sendPrompt(th2, "hang forever"); err != nil {
+		t.Fatalf("sendPrompt stuck thread: %v", err)
+	}
+	if err := svc.interruptThread(th2.ID); err != nil {
+		t.Fatalf("interruptThread stuck thread: %v", err)
+	}
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for !stuckHandle.closed.Load() && time.Now().Before(deadline) {
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !stuckHandle.closed.Load() {
+		t.Fatal("expected stuck handle Close() to be invoked by 1.5s watchdog fallback")
+	}
+}
