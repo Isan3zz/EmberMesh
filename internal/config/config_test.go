@@ -1,7 +1,9 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -212,5 +214,76 @@ func TestNodeAliasesAndApprovalMigration(t *testing.T) {
 	}
 	if got.IsExternalNodeApproved("em-legacy-host") || !got.IsExternalNodeApproved("node-legacy-id") {
 		t.Fatalf("unexpected approved list after migration: %+v", got.ApprovedExternalNodeIDs)
+	}
+}
+
+func TestSaveAtomicLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	first := Default()
+	first.PairingSecret = "secret-v1"
+	if err := Save(path, first); err != nil {
+		t.Fatalf("first Save failed: %v", err)
+	}
+
+	second := first
+	second.PairingSecret = "secret-v2"
+	if err := Save(path, second); err != nil {
+		t.Fatalf("second Save failed: %v", err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after overwrite failed: %v", err)
+	}
+	if got.PairingSecret != "secret-v2" {
+		t.Fatalf("expected updated PairingSecret secret-v2, got %q", got.PairingSecret)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "config-") && strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file found after atomic Save: %s", entry.Name())
+		}
+	}
+}
+
+func TestLoadCorruptJSONCreatesBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	corruptRaw := `{"pairing_secret":"keep-me","broken":`
+	if err := os.WriteFile(path, []byte(corruptRaw), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err == nil {
+		t.Fatal("expected error loading corrupt config JSON")
+	}
+	if cfg.LocalGatewayPort != DefaultLocalGatewayPort {
+		t.Fatalf("expected default config fallback, got port %d", cfg.LocalGatewayPort)
+	}
+	bakBytes, err := os.ReadFile(path + ".corrupt.bak")
+	if err != nil {
+		t.Fatalf("expected .corrupt.bak backup to be created: %v", err)
+	}
+	if string(bakBytes) != corruptRaw {
+		t.Fatalf("backup content mismatch: got %q want %q", string(bakBytes), corruptRaw)
+	}
+
+	// Empty file should not create a .corrupt.bak backup.
+	emptyPath := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile empty failed: %v", err)
+	}
+	if _, err := Load(emptyPath); err == nil {
+		t.Fatal("expected error loading empty JSON")
+	}
+	if _, err := os.Stat(emptyPath + ".corrupt.bak"); !os.IsNotExist(err) {
+		t.Fatalf("expected no backup for empty file, stat err=%v", err)
 	}
 }

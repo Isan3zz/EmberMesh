@@ -528,7 +528,7 @@ func (s *LocalServer) dispatchCandidate(
 		if s.deps.PeerBaseURL != nil {
 			base = strings.TrimRight(s.deps.PeerBaseURL(cand), "/")
 		} else {
-			base = fmt.Sprintf("http://%s:80", cand.TailscaleIP)
+			base = "http://" + net.JoinHostPort(strings.TrimSpace(cand.TailscaleIP), "80")
 		}
 		targetURL = base + "/internal/v1/proxy" + forwardPath
 		if orig.URL.RawQuery != "" {

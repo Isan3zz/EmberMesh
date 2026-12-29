@@ -25,6 +25,28 @@ type ApplyResult struct {
 	Message    string `json:"message"`
 }
 
+var (
+	bashDoubleQuoteReplacer = strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		`$`, `\$`,
+		"`", "\\`",
+	)
+	psDoubleQuoteReplacer = strings.NewReplacer(
+		"`", "``",
+		`"`, "`\"",
+		`$`, "`$",
+	)
+)
+
+func escapeBashDoubleQuoted(s string) string {
+	return bashDoubleQuoteReplacer.Replace(s)
+}
+
+func escapePowerShellDoubleQuoted(s string) string {
+	return psDoubleQuoteReplacer.Replace(s)
+}
+
 func defaultToken(localAPIKey string) string {
 	if trimmed := strings.TrimSpace(localAPIKey); trimmed != "" {
 		return trimmed
@@ -44,23 +66,34 @@ func GetSnippets(gatewayPort int, localAPIKey string) []AgentSnippet {
 
 [model_providers.embermesh]
 name = "EmberMesh"
-base_url = "%s"
+base_url = %q
 wire_api = "responses"
 supports_websockets = false
-experimental_bearer_token = "%s"`, baseV1, tok)
+experimental_bearer_token = %q`, baseV1, tok)
 
-	claudeJSON := fmt.Sprintf(`{
-  "env": {
-    "ANTHROPIC_BASE_URL": "%s",
-    "ANTHROPIC_AUTH_TOKEN": "%s"
-  }
-}`, baseRoot, tok)
+	type claudeEnvSnippet struct {
+		BaseURL   string `json:"ANTHROPIC_BASE_URL"`
+		AuthToken string `json:"ANTHROPIC_AUTH_TOKEN"`
+	}
+	claudeBytes, _ := json.MarshalIndent(struct {
+		Env claudeEnvSnippet `json:"env"`
+	}{
+		Env: claudeEnvSnippet{BaseURL: baseRoot, AuthToken: tok},
+	}, "", "  ")
+	claudeJSON := string(claudeBytes)
+
+	bashTok := escapeBashDoubleQuoted(tok)
+	psTok := escapePowerShellDoubleQuoted(tok)
+	bashRoot := escapeBashDoubleQuoted(baseRoot)
+	psRoot := escapePowerShellDoubleQuoted(baseRoot)
+	bashV1 := escapeBashDoubleQuoted(baseV1)
+	psV1 := escapePowerShellDoubleQuoted(baseV1)
 
 	geminiEnv := fmt.Sprintf("# Bash / Zsh\nexport GOOGLE_GEMINI_BASE_URL=\"%s\"\nexport GEMINI_API_KEY=\"%s\"\n\n# PowerShell\n$env:GOOGLE_GEMINI_BASE_URL=\"%s\"\n$env:GEMINI_API_KEY=\"%s\"",
-		baseRoot, tok, baseRoot, tok)
+		bashRoot, bashTok, psRoot, psTok)
 
 	openaiEnv := fmt.Sprintf("# Bash / Zsh\nexport OPENAI_BASE_URL=\"%s\"\nexport OPENAI_API_KEY=\"%s\"\n\n# PowerShell\n$env:OPENAI_BASE_URL=\"%s\"\n$env:OPENAI_API_KEY=\"%s\"",
-		baseV1, tok, baseV1, tok)
+		bashV1, bashTok, psV1, psTok)
 
 	return []AgentSnippet{
 		{
@@ -172,13 +205,14 @@ func mergeCodexTOML(existing, baseURL, token string) string {
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		code := stripTOMLComment(trimmed)
+		if strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]") {
 			if inFirstSection && !sawTopModelProvider {
 				out = append(out, `model_provider = "embermesh"`, "")
 				sawTopModelProvider = true
 			}
 			inFirstSection = false
-			if strings.EqualFold(trimmed, "[model_providers.embermesh]") || strings.EqualFold(trimmed, "[mcp_servers.embermesh]") {
+			if strings.EqualFold(code, "[model_providers.embermesh]") || strings.EqualFold(code, "[mcp_servers.embermesh]") {
 				skipSection = true
 				continue
 			}
@@ -189,8 +223,8 @@ func mergeCodexTOML(existing, baseURL, token string) string {
 			continue
 		}
 
-		if inFirstSection && strings.HasPrefix(trimmed, "model_provider") && strings.Contains(trimmed, "=") {
-			key := strings.TrimSpace(strings.SplitN(trimmed, "=", 2)[0])
+		if inFirstSection && strings.HasPrefix(code, "model_provider") && strings.Contains(code, "=") {
+			key := strings.TrimSpace(strings.SplitN(code, "=", 2)[0])
 			if key == "model_provider" {
 				out = append(out, `model_provider = "embermesh"`)
 				sawTopModelProvider = true
@@ -213,14 +247,45 @@ func mergeCodexTOML(existing, baseURL, token string) string {
 		"",
 		"[model_providers.embermesh]",
 		`name = "EmberMesh"`,
-		fmt.Sprintf(`base_url = "%s"`, baseURL),
+		fmt.Sprintf(`base_url = %q`, baseURL),
 		`wire_api = "responses"`,
 		`supports_websockets = false`,
-		fmt.Sprintf(`experimental_bearer_token = "%s"`, token),
+		fmt.Sprintf(`experimental_bearer_token = %q`, token),
 		"",
 	}
 	out = append(out, section...)
 	return strings.Join(out, "\n")
+}
+
+// stripTOMLComment removes a trailing # comment outside quoted TOML strings.
+func stripTOMLComment(s string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote == '"' && c == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 func applyClaudeConfig(homeDir string, gatewayPort int, localAPIKey string) (*ApplyResult, error) {

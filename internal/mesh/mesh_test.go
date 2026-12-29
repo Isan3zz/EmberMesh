@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -196,5 +197,74 @@ func TestNodePeersCloneAndPiggybackConcurrency(t *testing.T) {
 	after := node.Peers()
 	if after[0].Status.Providers[0].Windows[0].RemainingPct < 0 {
 		t.Fatalf("caller mutation leaked into node state: %.1f", after[0].Status.Providers[0].Windows[0].RemainingPct)
+	}
+}
+
+func TestSelectPreferredIPAndIPv6BaseURL(t *testing.T) {
+	v6 := netip.MustParseAddr("fd7a:115c:a1e0::1")
+	v4 := netip.MustParseAddr("100.64.0.9")
+
+	got, ok := selectPreferredIP([]netip.Addr{v6, v4})
+	if !ok || got != v4 {
+		t.Fatalf("expected IPv4 preferred over IPv6, got %v (ok=%v)", got, ok)
+	}
+	gotOnlyV6, ok := selectPreferredIP([]netip.Addr{v6})
+	if !ok || gotOnlyV6 != v6 {
+		t.Fatalf("expected IPv6 fallback when no IPv4 present, got %v (ok=%v)", gotOnlyV6, ok)
+	}
+	if u := peerHTTPBaseURL(v6.String()); u != "http://[fd7a:115c:a1e0::1]:80" {
+		t.Fatalf("expected bracketed IPv6 URL, got %q", u)
+	}
+	if u := peerHTTPBaseURL(v4.String()); u != "http://100.64.0.9:80" {
+		t.Fatalf("expected IPv4 URL, got %q", u)
+	}
+}
+
+func TestMergeFreshPiggybackPreservesNewerTelemetry(t *testing.T) {
+	existing := quota.PeerNode{
+		NodeID:       "peer-1",
+		LastSyncUnix: 2000,
+		Status: &quota.NodeStatus{
+			NodeID: "peer-1",
+			Providers: []quota.ProviderStatus{{
+				Provider:        "codex",
+				TelemetrySource: "piggyback_header",
+				UpdatedAtUnix:   2000,
+				Windows: []quota.QuotaWindow{{
+					ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 35, ResetAtUnix: 5000,
+				}},
+			}},
+		},
+	}
+	staleFetched := quota.PeerNode{
+		NodeID:       "peer-1",
+		LastSyncUnix: 1990,
+		Status: &quota.NodeStatus{
+			NodeID: "peer-1",
+			Providers: []quota.ProviderStatus{{
+				Provider:        "codex",
+				TelemetrySource: "active_poll",
+				UpdatedAtUnix:   1950,
+				Windows: []quota.QuotaWindow{{
+					ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80, ResetAtUnix: 4900,
+				}},
+			}},
+		},
+	}
+
+	merged, changed := mergeFreshPiggyback(existing, staleFetched)
+	if !changed {
+		t.Fatal("expected fresher piggyback telemetry to be preserved")
+	}
+	w5, _ := quota.FindShortWindow(&merged.Status.Providers[0])
+	if w5.RemainingPct != 35 || merged.Status.Providers[0].TelemetrySource != "piggyback_header" || merged.LastSyncUnix != 2000 {
+		t.Fatalf("unexpected merged piggyback state: %+v", merged.Status.Providers[0])
+	}
+
+	// Newer status poll must NOT be overwritten by older piggyback data.
+	newerFetched := staleFetched.Clone()
+	newerFetched.Status.Providers[0].UpdatedAtUnix = 2100
+	if _, changed2 := mergeFreshPiggyback(existing, newerFetched); changed2 {
+		t.Fatal("expected newer status poll not to be reverted by older piggyback")
 	}
 }

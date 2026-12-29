@@ -27,6 +27,7 @@ type ACPDriver struct {
 	ExtraEnv     map[string]string
 	ThoughtLevel string
 	CleanupPaths []string
+	OnSetModel   func(model string) error
 }
 
 func NewCustomACPDriver(command string, args []string, extraEnv map[string]string) *ACPDriver {
@@ -159,9 +160,10 @@ func (d *ACPDriver) startWithCommand(
 		pendingRPC:   make(map[string]chan rpcMessage),
 		permRequests: make(map[string]acpPermRequest),
 		permMode:     opts.PermissionMode,
-		model:        opts.Model,
+		model:        strings.TrimSpace(opts.Model),
 		thoughtLevel: thoughtLevel,
 		cleanupDirs:  cleanupDirs,
+		onSetModel:   d.OnSetModel,
 	}
 
 	go s.readLoop(stdout)
@@ -296,6 +298,7 @@ type acpSession struct {
 	stream       *eventStream
 	cleanupDirs  []string
 	thoughtLevel string
+	onSetModel   func(model string) error
 
 	writeMu sync.Mutex
 	rpcMu   sync.Mutex
@@ -396,8 +399,13 @@ func (s *acpSession) callRPCInternal(ctx context.Context, method string, params 
 }
 
 func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
-	if strings.TrimSpace(input.Model) != "" {
-		_ = s.SetModel(ctx, input.Model)
+	if m := strings.TrimSpace(input.Model); m != "" {
+		s.stateMu.Lock()
+		curModel := s.model
+		s.stateMu.Unlock()
+		if m != curModel {
+			_ = s.SetModel(ctx, m)
+		}
 	}
 	if eff := strings.TrimSpace(input.Effort); eff != "" {
 		s.stateMu.Lock()
@@ -489,6 +497,11 @@ func (s *acpSession) SetModel(ctx context.Context, model string) error {
 	m := strings.TrimSpace(model)
 	if m == "" {
 		return nil
+	}
+	if s.onSetModel != nil {
+		if err := s.onSetModel(m); err != nil {
+			return err
+		}
 	}
 	s.stateMu.Lock()
 	s.model = m
@@ -771,11 +784,26 @@ func hasRPCRequestID(raw json.RawMessage) bool {
 	return trimmed != "" && trimmed != "null"
 }
 
+const maxACPReadFileBytes = 4 << 20 // 4 MiB cap to prevent OOM on large workspace files
+
 func (s *acpSession) handleFSReadTextFile(id json.RawMessage, params map[string]any) {
 	targetPath, _ := params["path"].(string)
 	resolved, err := s.resolveWorktreeSafePath(targetPath)
 	if err != nil {
 		_ = s.writeRPCError(id, -32001, err.Error())
+		return
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		_ = s.writeRPCError(id, -32002, err.Error())
+		return
+	}
+	if info.IsDir() {
+		_ = s.writeRPCError(id, -32002, "cannot read directory as text file")
+		return
+	}
+	if info.Size() > maxACPReadFileBytes {
+		_ = s.writeRPCError(id, -32002, fmt.Sprintf("file size %d exceeds %d byte limit", info.Size(), maxACPReadFileBytes))
 		return
 	}
 	raw, err := os.ReadFile(resolved)
@@ -802,7 +830,11 @@ func (s *acpSession) handleFSWriteTextFile(id json.RawMessage, params map[string
 		_ = s.writeRPCError(id, -32002, err.Error())
 		return
 	}
-	if err := os.WriteFile(resolved, []byte(content), 0o600); err != nil {
+	perm := os.FileMode(0o644)
+	if info, statErr := os.Stat(resolved); statErr == nil && !info.IsDir() {
+		perm = info.Mode().Perm()
+	}
+	if err := os.WriteFile(resolved, []byte(content), perm); err != nil {
 		_ = s.writeRPCError(id, -32002, err.Error())
 		return
 	}
@@ -813,7 +845,7 @@ func (s *acpSession) handleFSWriteTextFile(id json.RawMessage, params map[string
 	})
 }
 
-// resolveWorktreeSafePath blocks `..` directory traversal escapes outside the thread Worktree root.
+// resolveWorktreeSafePath blocks `..` traversal and symlink escapes outside the thread Worktree root.
 func (s *acpSession) resolveWorktreeSafePath(rawPath string) (string, error) {
 	if strings.TrimSpace(rawPath) == "" {
 		return "", errors.New("path is required")
@@ -825,6 +857,10 @@ func (s *acpSession) resolveWorktreeSafePath(rawPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", err
+	}
 	target := rawPath
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(absRoot, target)
@@ -833,11 +869,36 @@ func (s *acpSession) resolveWorktreeSafePath(rawPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(absRoot, absTarget)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("worktree escape denied: %s is outside %s", rawPath, absRoot)
+
+	// Walk up to the longest existing ancestor, resolve its symlinks, then re-append missing segments.
+	cur := absTarget
+	var tail []string
+	for {
+		if _, statErr := os.Lstat(cur); statErr == nil {
+			break
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", statErr
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	return absTarget, nil
+	realTarget, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", fmt.Errorf("worktree escape denied: %w", err)
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		realTarget = filepath.Join(realTarget, tail[i])
+	}
+
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("worktree escape denied: %s is outside %s", rawPath, realRoot)
+	}
+	return realTarget, nil
 }
 
 func (s *acpSession) writeRPCError(id json.RawMessage, code int, message string) error {

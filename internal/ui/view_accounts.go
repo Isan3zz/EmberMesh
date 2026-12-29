@@ -113,9 +113,21 @@ func (c *Controller) startAccountsOAuthPoll(stateToken, provider string) {
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		timeout := time.NewTimer(10 * time.Minute)
+		defer timeout.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-timeout.C:
+				c.postUI(func() {
+					c.stopAccountsOAuthPoll()
+					c.state.AccountsOAuth = nil
+					c.state.AccountsOAuthStatus = ""
+					c.state.AccountsMsg = fmt.Sprintf("%s 授权超时（10 分钟未完成），请重新发起授权", provider)
+					c.state.AccountsMsgOK = false
+					c.wake.Invalidate()
+				})
 				return
 			case <-ticker.C:
 				res, err := c.svc.PollProviderOAuth(stateToken)

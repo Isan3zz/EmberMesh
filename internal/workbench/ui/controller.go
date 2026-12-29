@@ -352,17 +352,41 @@ func (c *StudioController) ApplySnapshotOnUI(snap *emapp.MeshSnapshot) {
 		return
 	}
 	c.state.Snapshot = snap
+	prevTheme := c.state.Config.ThemeMode
+	if c.br != nil {
+		c.state.Config = c.br.GetConfig()
+	}
 	if snap.ThemeMode != "" {
-		nextTheme := config.ThemeMode(snap.ThemeMode)
-		if nextTheme != c.state.Config.ThemeMode {
-			c.state.Config.ThemeMode = nextTheme
-			c.recomputeTheme()
-		}
+		c.state.Config.ThemeMode = config.ThemeMode(snap.ThemeMode)
+	}
+	if c.state.Config.ThemeMode != prevTheme {
+		c.recomputeTheme()
 	}
 	if c.settingsHost != nil {
 		c.settingsHost.ApplySnapshot(snap)
 	}
 	c.wake.Invalidate()
+}
+
+// ApplyErrorToast posts a non-OK error toast onto the Studio UI thread.
+func (c *StudioController) ApplyErrorToast(msg string) {
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	c.postUI(func() {
+		c.state.ToastText = msg
+		c.state.ToastOK = false
+	})
+}
+
+// ActiveThreadMeta returns a copy of the currently active thread metadata, if any.
+func (c *StudioController) ActiveThreadMeta() *store.ThreadMeta {
+	th := c.state.activeThread()
+	if th == nil {
+		return nil
+	}
+	cp := *th
+	return &cp
 }
 
 // State returns a pointer to the current UI state (for StudioService / headless tests on the UI thread).
@@ -565,6 +589,11 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
+		if c.state.ShowSettingsModal {
+			c.closeSettingsModal()
+			c.wake.Invalidate()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		if c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu || c.state.ThreadMenuID != "" || c.state.ThreadMenuOpen || c.state.RenamingThreadID != "" {
 			c.closeComputePopover()
 			c.state.ShowPermissionPopover = false
@@ -1393,6 +1422,13 @@ func (c *StudioController) finishForkThread(srcID string, forked *store.ThreadMe
 	c.selectThread(forked.ID)
 	c.state.ToastText = "已分叉新会话：" + forked.Title
 	c.state.ToastOK = true
+}
+
+func (c *StudioController) closeSettingsModal() {
+	c.state.ShowSettingsModal = false
+	if c.settingsHost != nil {
+		c.settingsHost.Stop()
+	}
 }
 
 func (c *StudioController) openSettingsModal(tab SettingsTab) {

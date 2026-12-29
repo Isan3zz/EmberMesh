@@ -23,6 +23,7 @@ type turnAttrState struct {
 	nodesUsed       []string
 	latestRemPct    float64
 	failoverCount   int
+	failoverEvents  int
 	inFlight        int
 	lastEventAt     time.Time
 }
@@ -137,10 +138,10 @@ func (a *TurnAttributionAggregator) OnOutboundDone(rec quota.OutboundRecord) {
 		if nodeLabel != "" && (len(st.nodesUsed) == 0 || st.nodesUsed[len(st.nodesUsed)-1] != nodeLabel) {
 			st.nodesUsed = append(st.nodesUsed, nodeLabel)
 		}
-		if rec.RemainingPct > 0 {
+		if rec.HasRemainingPct || rec.RemainingPct > 0 {
 			st.latestRemPct = rec.RemainingPct
 		}
-		if rec.WasFailover {
+		if rec.WasFailover && st.failoverEvents == 0 {
 			st.failoverCount++
 		}
 		st.lastEventAt = time.Now()
@@ -162,6 +163,7 @@ func (a *TurnAttributionAggregator) OnFailover(ev quota.FailoverEvent) {
 	}
 	a.mu.Lock()
 	if st, ok := a.sessions[sid]; ok {
+		st.failoverEvents++
 		st.failoverCount++
 		st.lastEventAt = time.Now()
 	}

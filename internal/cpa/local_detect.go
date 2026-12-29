@@ -444,6 +444,7 @@ func readLegacyAntigravityStateDB(ctx context.Context, homeDir string) ([]byte, 
 
 	queryValue := func(key string) string {
 		cmd := exec.CommandContext(tctx, sqliteBin, "-readonly", dbPath, fmt.Sprintf("SELECT value FROM ItemTable WHERE key='%s' LIMIT 1;", key))
+		hideCmdWindow(cmd)
 		out, errRun := cmd.Output()
 		if errRun != nil {
 			return ""

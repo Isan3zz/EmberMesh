@@ -198,6 +198,7 @@ func run() error {
 			if err := appSvc.Start(ctx); err != nil {
 				log.Printf("embermesh: service start error: %v", err)
 				dashCtrl.ApplyErrorToast(err.Error())
+				studioCtrl.ApplyErrorToast(err.Error())
 				return
 			}
 			if snap, err := appSvc.GetMeshSnapshot(); err == nil && snap != nil {

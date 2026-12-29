@@ -130,6 +130,47 @@ func TestClaudeDualTrackNormalization(t *testing.T) {
 	}
 }
 
+func TestClaudeActiveSnapshotSupersedesStalePassiveSignals(t *testing.T) {
+	now := time.Unix(1766564500, 0)
+	staleObserved := now.Add(-10 * time.Minute)
+	freshFetched := now.Add(-1 * time.Minute)
+
+	freshActive, err := ParseClaudeActiveUsage([]byte(`{
+		"five_hour": {"utilization": 0.0, "resets_at": "2026-12-24T12:00:00Z"},
+		"seven_day": {"utilization": 10.0, "resets_at": "2026-12-30T00:00:00Z"}
+	}`), freshFetched)
+	if err != nil {
+		t.Fatalf("ParseClaudeActiveUsage failed: %v", err)
+	}
+
+	// Stale passive rejected signal (older than active poll) must not clobber fresh 100% active poll.
+	staleAuth := &coreauth.Auth{
+		ID:       "claude-stale",
+		Provider: "claude",
+		Quota: coreauth.QuotaState{
+			ObservedAt: staleObserved,
+			Signals: map[string]string{
+				"Anthropic-Ratelimit-Unified-Status":         "rejected",
+				"Anthropic-Ratelimit-Unified-5h-Status":      "rejected",
+				"Anthropic-Ratelimit-Unified-5h-Utilization": "0.95",
+			},
+		},
+	}
+	stRecovered := NormalizeAuth(staleAuth, freshActive, now)
+	w5, ok := FindShortWindow(&stRecovered)
+	if !ok || w5.RemainingPct != 100.0 || w5.State == WindowStateExhausted || stRecovered.TelemetrySource != "active_poll" {
+		t.Fatalf("expected fresh active_poll 100%% to supersede stale passive rejected, got st=%+v w5=%+v", stRecovered, w5)
+	}
+
+	// When passive observedAt is newer than active poll, passive rejected must still fuse immediately.
+	staleAuth.Quota.ObservedAt = now
+	stFused := NormalizeAuth(staleAuth, freshActive, now)
+	w5Fused, _ := FindShortWindow(&stFused)
+	if w5Fused.State != WindowStateExhausted || w5Fused.RemainingPct != 0 || stFused.TelemetrySource != "passive_cpa_signal" {
+		t.Fatalf("expected newer passive rejected to fuse immediately, got st=%+v w5=%+v", stFused, w5Fused)
+	}
+}
+
 func TestEvaluateLendingGuardAllBranches(t *testing.T) {
 	now := time.Unix(1766564500, 0)
 	baseProv := &ProviderStatus{

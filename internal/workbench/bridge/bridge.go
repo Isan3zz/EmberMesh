@@ -13,6 +13,7 @@ import (
 // EventCallbacks delivers live kernel updates to Studio UI and attribution aggregators.
 type EventCallbacks struct {
 	OnSnapshot      func(*emapp.MeshSnapshot)
+	OnOutboundStart func(quota.OutboundStartEvent)
 	OnOutboundDone  func(quota.OutboundRecord)
 	OnFailover      func(quota.FailoverEvent)
 	OnActiveStreams func([]quota.ActiveStreamInfo)
@@ -136,6 +137,14 @@ func dispatchControlEvent(eventName string, data []byte, cb EventCallbacks) {
 		var snap emapp.MeshSnapshot
 		if json.Unmarshal(data, &snap) == nil {
 			cb.OnSnapshot(&snap)
+		}
+	case "outbound_start":
+		if cb.OnOutboundStart == nil {
+			return
+		}
+		var ev quota.OutboundStartEvent
+		if json.Unmarshal(data, &ev) == nil {
+			cb.OnOutboundStart(ev)
 		}
 	case "outbound_done":
 		if cb.OnOutboundDone == nil {

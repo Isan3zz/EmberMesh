@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,7 +241,7 @@ func runDriverContractSuite(t *testing.T, name string, drv Driver, extraEnv map[
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	runtimeDir := t.TempDir()
+	runtimeDir := filepath.Join(t.TempDir(), "runtime")
 	opts := StartOptions{
 		ThreadID:       "thr_contract",
 		SessionID:      "sess_contract",
@@ -625,7 +626,7 @@ func TestAntigravityAndCustomACPDriverContracts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workDir, "inside.txt"), []byte("hello-worktree"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runtimeDir := t.TempDir()
+	runtimeDir := filepath.Join(t.TempDir(), "runtime")
 
 	sess, err := agyDrv.StartSession(ctx, StartOptions{
 		ThreadID:       "thr_agy_deep",
@@ -644,9 +645,19 @@ func TestAntigravityAndCustomACPDriverContracts(t *testing.T) {
 	}
 	defer func() { _ = sess.Close() }()
 
-	isolatedDir := filepath.Join(runtimeDir, "sess_agy_deep-agy-dir")
-	if _, err := os.Stat(filepath.Join(isolatedDir, "antigravity-cli", "settings.json")); err != nil {
+	isolatedDir := AntigravitySessionDir(runtimeDir, "sess_agy_deep")
+	settingsPath := filepath.Join(isolatedDir, "antigravity-cli", "settings.json")
+	if _, err := os.Stat(settingsPath); err != nil {
 		t.Fatalf("expected isolated settings.json to exist while session active: %v", err)
+	}
+
+	// Dynamic SetModel mid-session must append the new model into settings.json atomically.
+	if err := sess.SetModel(ctx, "gemini-4-custom-live"); err != nil {
+		t.Fatalf("dynamic SetModel failed: %v", err)
+	}
+	rawSettings, err := os.ReadFile(settingsPath)
+	if err != nil || !strings.Contains(string(rawSettings), "gemini-4-custom-live") || !strings.Contains(string(rawSettings), "/_s/sess_agy_deep/models/gemini-4-custom-live") {
+		t.Fatalf("expected dynamic SetModel to persist custom model into settings.json, err=%v raw=%s", err, string(rawSettings))
 	}
 
 	// Drain session_ready
@@ -692,8 +703,9 @@ func TestAntigravityAndCustomACPDriverContracts(t *testing.T) {
 	if err := sess.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := os.Stat(isolatedDir); !os.IsNotExist(err) {
-		t.Fatalf("expected isolated --gemini-dir to be cleaned up on Close, stat err=%v", err)
+	// Persistent agy-sessions dir must survive Close() so session/resume works across restarts.
+	if _, err := os.Stat(settingsPath); err != nil {
+		t.Fatalf("expected persistent agy-sessions dir to survive Close, stat err=%v", err)
 	}
 }
 
@@ -756,6 +768,47 @@ func TestTurnAttributionAggregatorSettleBarrierAndTerminalExclusion(t *testing.T
 	}
 }
 
+func TestTurnAttributionInFlightBarrierFailoverDedupAndZeroPct(t *testing.T) {
+	agg := NewTurnAttributionAggregator(nil)
+	agg.SetSettleWindows(40*time.Millisecond, 300*time.Millisecond)
+
+	// 1. Single request longer than quietWindow: OnOutboundStart prevents 0ms short-circuit in FinalizeTurn.
+	agg.BeginTurn("sess_long", "turn_long")
+	agg.OnOutboundStart("sess_long", "agent")
+	time.Sleep(55 * time.Millisecond) // > quietWindow before FinalizeTurn starts
+
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		// 2. OnFailover + OnOutboundDone(WasFailover:true) must count once, not twice.
+		agg.OnFailover(quota.FailoverEvent{SessionID: "sess_long", FromNode: "n1", ToNode: "n2"})
+		// 3. Explicit HasRemainingPct:true with 0% must record 0 (not keep -1 or prior value).
+		agg.OnOutboundDone(quota.OutboundRecord{
+			SessionID:       "sess_long",
+			Source:          "agent",
+			NodeName:        "n2",
+			Model:           "claude-sonnet-4-6",
+			DurationMs:      200,
+			RemainingPct:    0,
+			HasRemainingPct: true,
+			WasFailover:     true,
+		})
+	}()
+
+	attr := agg.FinalizeTurn(context.Background(), "sess_long", "turn_long")
+	if attr == nil {
+		t.Fatal("expected FinalizeTurn to wait for in-flight request instead of short-circuiting")
+	}
+	if attr.RequestCount != 1 {
+		t.Fatalf("expected RequestCount=1, got %+v", attr)
+	}
+	if attr.FailoverCount != 1 {
+		t.Fatalf("expected deduplicated FailoverCount=1, got %d", attr.FailoverCount)
+	}
+	if attr.LatestRemainingPct != 0 {
+		t.Fatalf("expected exact 0%% LatestRemainingPct, got %v", attr.LatestRemainingPct)
+	}
+}
+
 type nopWriteCloser struct{ *strings.Builder }
 
 func (nopWriteCloser) Close() error { return nil }
@@ -800,5 +853,147 @@ func TestACPUnknownInboundRPCRepliesMethodNotFound(t *testing.T) {
 	}
 	if resp.Error == nil || resp.Error.Code != -32601 || !strings.Contains(resp.Error.Message, "terminal/create") {
 		t.Fatalf("expected -32601 method not found error, got %+v", resp.Error)
+	}
+}
+
+func TestACPFSSandboxSizeLimitSymlinkAndPerm(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	sess := &acpSession{
+		workDir: root,
+		stdin:   nopWriteCloser{&out},
+		stream:  newEventStream(16),
+	}
+
+	// 1. Oversized file (>4 MiB) must fail with -32002.
+	bigFile := filepath.Join(root, "big.bin")
+	if err := os.WriteFile(bigFile, make([]byte, maxACPReadFileBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess.handleFSReadTextFile(json.RawMessage(`"big"`), map[string]any{"path": "big.bin"})
+	if !strings.Contains(out.String(), "-32002") {
+		t.Fatalf("expected -32002 for >4MiB file, got %q", out.String())
+	}
+
+	// 2. Directory read must fail with -32002.
+	out.Reset()
+	if err := os.MkdirAll(filepath.Join(root, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sess.handleFSReadTextFile(json.RawMessage(`"dir"`), map[string]any{"path": "subdir"})
+	if !strings.Contains(out.String(), "-32002") {
+		t.Fatalf("expected -32002 for directory read, got %q", out.String())
+	}
+
+	// 3. Symlink pointing outside worktree must be rejected by resolveWorktreeSafePath.
+	linkPath := filepath.Join(root, "escape-link.txt")
+	if err := os.Symlink(outsideFile, linkPath); err == nil {
+		if _, err := sess.resolveWorktreeSafePath("escape-link.txt"); err == nil {
+			t.Fatal("expected symlink escaping worktree to be denied")
+		}
+	}
+
+	// 4. Write new file uses readable workspace mode (not restricted failure) and succeeds.
+	out.Reset()
+	sess.handleFSWriteTextFile(json.RawMessage(`"w1"`), map[string]any{"path": "nested/hello.txt", "content": "hi"})
+	if strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("unexpected write error: %q", out.String())
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "nested", "hello.txt")); err != nil || string(raw) != "hi" {
+		t.Fatalf("written file mismatch: err=%v raw=%q", err, string(raw))
+	}
+}
+
+func TestACPSetModelDedupAndConcurrentAntigravitySettings(t *testing.T) {
+	// 1. SendPrompt with unchanged model must NOT invoke onSetModel or send redundant session/set_model RPC.
+	var out strings.Builder
+	var onSetCalls int
+	sessCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sess := &acpSession{
+		stdin:        nopWriteCloser{&out},
+		sessCtx:      sessCtx,
+		sessCancel:   cancel,
+		stream:       newEventStream(16),
+		pendingRPC:   make(map[string]chan rpcMessage),
+		permRequests: make(map[string]acpPermRequest),
+		nativeID:     "acp-dedup-1",
+		model:        "gemini-4-neon-high",
+		onSetModel: func(m string) error {
+			onSetCalls++
+			return nil
+		},
+	}
+	if err := sess.SendPrompt(context.Background(), PromptInput{TurnID: "t1", Text: "hi", Model: "gemini-4-neon-high"}); err != nil {
+		t.Fatalf("SendPrompt same model: %v", err)
+	}
+	if onSetCalls != 0 || strings.Contains(out.String(), "session/set_model") {
+		t.Fatalf("expected no set_model for unchanged model, onSetCalls=%d wire=%s", onSetCalls, out.String())
+	}
+
+	// Changing to a new model MUST invoke onSetModel and send session/set_model RPC.
+	out.Reset()
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	_ = sess.SendPrompt(shortCtx, PromptInput{TurnID: "t2", Text: "hi", Model: "gemini-4-carbon"})
+	if onSetCalls != 1 || !strings.Contains(out.String(), `"method":"session/set_model"`) || !strings.Contains(out.String(), `"gemini-4-carbon"`) {
+		t.Fatalf("expected set_model RPC for changed model, onSetCalls=%d wire=%s", onSetCalls, out.String())
+	}
+
+	// 2. Concurrent SetModel calls on AntigravityDriver serialize settings.json RMW without losing entries.
+	ctx, tCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer tCancel()
+	runtimeDir := filepath.Join(t.TempDir(), "runtime")
+	agyDrv := &AntigravityDriver{
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"-test.run=^TestMockHarnessHelper$", "--"},
+	}
+	live, err := agyDrv.StartSession(ctx, StartOptions{
+		ThreadID:       "thr_conc",
+		SessionID:      "sess_conc",
+		WorkDir:        t.TempDir(),
+		GatewayBaseURL: "http://127.0.0.1:17890",
+		GatewayToken:   "tok-conc",
+		Model:          "gemini-4-neon-high",
+		RuntimeDir:     runtimeDir,
+		ExtraEnv:       map[string]string{"EMBERMESH_MOCK_HARNESS": "antigravity"},
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = live.Close() }()
+
+	models := []string{"gemini-conc-a", "gemini-conc-b", "gemini-conc-c", "gemini-conc-d"}
+	var wg sync.WaitGroup
+	for _, m := range models {
+		wg.Add(1)
+		go func(model string) {
+			defer wg.Done()
+			if err := live.SetModel(ctx, model); err != nil {
+				t.Errorf("concurrent SetModel(%s): %v", model, err)
+			}
+		}(m)
+	}
+	wg.Wait()
+
+	settingsPath := filepath.Join(AntigravitySessionDir(runtimeDir, "sess_conc"), "antigravity-cli", "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("settings.json corrupted after concurrent SetModel: %v", err)
+	}
+	for _, m := range models {
+		if !strings.Contains(string(raw), m) {
+			t.Fatalf("lost concurrent model %q in settings.json: %s", m, string(raw))
+		}
 	}
 }
