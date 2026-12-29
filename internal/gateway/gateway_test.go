@@ -736,9 +736,11 @@ func TestInboundOnRequestServedOnlyOnSuccessfulUnkilled2xx(t *testing.T) {
 	inbound := NewInboundHandler(InboundDeps{
 		GetConfig:       func() config.Config { return cfg },
 		GetSelfIdentity: func() (string, string) { return "host-1", "em-host" },
-		GetSelfStatus:   func(int) quota.NodeStatus { return quota.NodeStatus{NodeID: "host-1", Providers: []quota.ProviderStatus{prov}} },
-		CPABaseURL:      func() string { return cpaMock.URL },
-		CPAInternalKey:  func() string { return "cpa-secret" },
+		GetSelfStatus: func(int) quota.NodeStatus {
+			return quota.NodeStatus{NodeID: "host-1", Providers: []quota.ProviderStatus{prov}}
+		},
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
 		OnRequestServed: func(int64) {
 			servedMu.Lock()
 			servedCount++
