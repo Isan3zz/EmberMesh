@@ -170,10 +170,40 @@ func (m *ChatMessage) CompleteToolResult(key string, isError bool, output string
 	}
 }
 
+// MarkInterruptedTools marks any still-running tool steps in Segments/Tools as interrupted
+// so closed, exited, or replayed historical turns never spin indefinitely.
+func (m *ChatMessage) MarkInterruptedTools(reason string) bool {
+	interrupted := false
+	mark := func(t *ToolCardItem) {
+		if t.Done {
+			return
+		}
+		t.Done = true
+		t.IsError = true
+		if t.OutputPreview == "" && reason != "" {
+			t.OutputPreview = reason
+		}
+		interrupted = true
+	}
+	for si := range m.Segments {
+		if m.Segments[si].Kind != SegmentTools {
+			continue
+		}
+		for ti := range m.Segments[si].Tools {
+			mark(&m.Segments[si].Tools[ti])
+		}
+	}
+	for ti := range m.Tools {
+		mark(&m.Tools[ti])
+	}
+	return interrupted
+}
+
 // FinalizeSegments marks the turn complete and collapses non-user-toggled thinking blocks.
 func (m *ChatMessage) FinalizeSegments(now time.Time) {
 	m.Streaming = false
 	m.CollapseOpenThinking(now)
+	m.MarkInterruptedTools("执行已结束（工具未返回结果）")
 }
 
 // HasRunningTool reports whether any tool step in Segments or legacy Tools is still running.

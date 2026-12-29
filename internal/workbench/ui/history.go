@@ -45,8 +45,14 @@ func ReplayStoredEvents(events []store.StoredEvent) []*ChatMessage {
 	}
 	out := msgs[:0]
 	for _, m := range msgs {
-		if m.Role == "assistant" && len(m.Segments) == 0 && m.Text == "" && m.Thinking == "" && m.ThinkingKind == "" && len(m.Tools) == 0 && m.ExitBanner == "" && m.Attribution == nil {
-			continue
+		if m.Role == "assistant" {
+			m.Streaming = false
+			if m.MarkInterruptedTools("上次会话在工具返回结果前中断（应用关闭或进程重启）") && m.ExitBanner == "" {
+				m.ExitBanner = "上次执行在返回结果前中断，可继续发送消息重试"
+			}
+			if len(m.Segments) == 0 && m.Text == "" && m.Thinking == "" && m.ThinkingKind == "" && len(m.Tools) == 0 && m.ExitBanner == "" && m.Attribution == nil {
+				continue
+			}
 		}
 		out = append(out, m)
 	}

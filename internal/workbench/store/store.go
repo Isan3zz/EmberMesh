@@ -43,6 +43,7 @@ type ThreadMeta struct {
 	ProjectID       string        `json:"project_id"`
 	AgentKind       string        `json:"agent_kind"` // "claude" | "codex" | "antigravity" | "acp:<id>"
 	Title           string        `json:"title"`
+	TitleSource     string        `json:"title_source,omitempty"` // "" | "placeholder" | "auto" | "manual"
 	BaseBranch      string        `json:"base_branch,omitempty"`
 	WorkBranch      string        `json:"work_branch,omitempty"`
 	WorkDir         string        `json:"work_dir,omitempty"`
@@ -455,6 +456,7 @@ func (s *Store) ForkThread(srcID, newTitle, workDir, workBranch string, mode Wor
 	cloned.SessionToken = NewSessionToken()
 	cloned.NativeSessionID = ""
 	cloned.Title = title
+	cloned.TitleSource = "manual"
 	cloned.Pinned = false
 	cloned.Archived = false
 	cloned.CreatedAtUnix = 0

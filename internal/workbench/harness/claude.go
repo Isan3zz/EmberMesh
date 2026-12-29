@@ -458,6 +458,15 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			}
 			s.handleClaudeStreamEvent(evObj, &activeMsgID, &textBuf, &thinkBuf)
 
+		case "summary", "custom-title":
+			if title := strings.TrimSpace(firstStringVal(doc, "customTitle", "summary", "title")); title != "" {
+				s.emit(AgentEvent{
+					Type:   EventTitleUpdated,
+					TurnID: s.currentTurnID(),
+					Title:  title,
+				})
+			}
+
 		case "assistant":
 			s.handleClaudeAssistantDoc(doc, &activeMsgID, &textBuf, &thinkBuf)
 

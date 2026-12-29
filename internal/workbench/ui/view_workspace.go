@@ -557,7 +557,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 				})
 		}
 
-		if m.Attribution != nil {
+		if !m.Streaming && m.Attribution != nil {
 			c.renderAttributionFooter(sp, m.Attribution)
 		}
 	})

@@ -509,11 +509,22 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 				})
 			}
 
+			activityLbl, activityCol, pendingPerm := c.resolveThreadActivityMeta(sp, th, isRunning, isUnread)
 			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Text(nodeName).Grow(1).FontSize(10.5).Color(sp.Ink3).Ellipsis()
-				if isRunning || isUnread {
+				ui.Row().Grow(1).Items(ui.Center).Gap(4).Children(func() {
+					ui.Text(nodeName).Shrink(0).FontSize(10.5).Color(sp.Ink3)
+					if activityLbl != "" {
+						ui.Text("·").Shrink(0).FontSize(10.5).Color(sp.Ink4)
+						ui.Text(activityLbl).Grow(1).FontSize(10.5).Color(activityCol).Ellipsis()
+					}
+				})
+				if isRunning || isUnread || pendingPerm {
 					ui.Row().Shrink(0).Size(14, 14).Center().Children(func() {
-						if isRunning {
+						if pendingPerm {
+							ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintAmber).Children(func() {
+								emui.StatusDot(6, sp.AccAmber)
+							})
+						} else if isRunning {
 							ui.Spinner().Size(11, 11)
 						} else {
 							ui.Row().Size(12, 12).Center().Radius(6).Background(sp.TintEmerald).Children(func() {
@@ -555,6 +566,85 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 		})
 		ui.Text(fmt.Sprintf("%d 项目 · %d 会话", len(c.state.Projects), totalThreads)).FontSize(11).Color(sp.Ink3)
 	})
+}
+
+func runningToolActivityLabel(kind string) string {
+	switch kind {
+	case "shell":
+		return "运行命令中"
+	case "write", "edit":
+		return "编辑文件中"
+	case "read":
+		return "读取文件中"
+	case "search":
+		return "搜索代码中"
+	case "web":
+		return "联网查询中"
+	default:
+		return "执行工具中"
+	}
+}
+
+func (c *StudioController) resolveThreadActivityMeta(sp StudioPalette, th store.ThreadMeta, isRunning, isUnread bool) (string, gfx.Color, bool) {
+	var last *ChatMessage
+	msgs := c.state.MessagesByThread[th.ID]
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && msgs[i].Role == "assistant" {
+			last = msgs[i]
+			break
+		}
+	}
+	if isRunning {
+		if last == nil {
+			return "思考中", sp.Ink2, false
+		}
+		for i := range last.Permissions {
+			if !last.Permissions[i].Resolved && !last.Permissions[i].Cancelled {
+				return "待审批", sp.AccAmber, true
+			}
+		}
+		for si := len(last.Segments) - 1; si >= 0; si-- {
+			if last.Segments[si].Kind == SegmentTools {
+				for ti := len(last.Segments[si].Tools) - 1; ti >= 0; ti-- {
+					if !last.Segments[si].Tools[ti].Done {
+						return runningToolActivityLabel(last.Segments[si].Tools[ti].ToolKind), sp.Ink2, false
+					}
+				}
+			}
+		}
+		for ti := len(last.Tools) - 1; ti >= 0; ti-- {
+			if !last.Tools[ti].Done {
+				return runningToolActivityLabel(last.Tools[ti].ToolKind), sp.Ink2, false
+			}
+		}
+		if len(last.Segments) > 0 {
+			switch last.Segments[len(last.Segments)-1].Kind {
+			case SegmentText:
+				return "生成回复中", sp.Ink2, false
+			case SegmentTools:
+				return "整理回复中", sp.Ink2, false
+			default:
+				return "思考中", sp.Ink2, false
+			}
+		}
+		if last.Text != "" {
+			return "生成回复中", sp.Ink2, false
+		}
+		if len(last.Tools) > 0 {
+			return "整理回复中", sp.Ink2, false
+		}
+		return "思考中", sp.Ink2, false
+	}
+	if last != nil && last.ExitBanner != "" {
+		return "执行中断", sp.AccRose, false
+	}
+	if isUnread {
+		return "已完成", sp.AccEmerald, false
+	}
+	if base, _ := SplitModelEffortSuffix(th.Model); base != "" {
+		return FormatModelDisplayName(base), sp.Ink3, false
+	}
+	return "", sp.Ink3, false
 }
 
 func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {

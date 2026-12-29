@@ -1364,9 +1364,11 @@ func (c *StudioController) commitRenameThread(threadID string) {
 				return
 			}
 			c.state.Threads[i].Title = title
+			c.state.Threads[i].TitleSource = "manual"
 			if c.st != nil {
 				_ = c.st.MutateThread(threadID, func(th *store.ThreadMeta) {
 					th.Title = title
+					th.TitleSource = "manual"
 				})
 				c.state.Threads = c.st.ListThreads("")
 			}

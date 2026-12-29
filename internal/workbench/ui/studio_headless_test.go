@@ -667,16 +667,48 @@ func TestStudioHeadlessSidebarThreadRowNoQuotaAndStatus(t *testing.T) {
 		t.Fatal("sidebar thread row must not display quota percentage")
 	}
 
-	// Verify running -> unread completion -> read clears unread highlight dot.
+	// Verify live sidebar activity labels: thinking -> running tool -> pending approval -> streaming -> unread done -> idle model.
+	if !studioHasText(driver, "Claude Sonnet 4.6") {
+		t.Fatal("expected idle sidebar row to display formatted model label beside node name")
+	}
+	t0 := time.Now()
+	liveMsg := &ChatMessage{TurnID: "turn_act", Role: "assistant", Streaming: true, StartedAt: t0}
 	ctrl.PostUI(func() {
 		ctrl.State().RunningThreads[th.ID] = true
+		ctrl.State().MessagesByThread[th.ID] = []*ChatMessage{liveMsg}
 	})
-	_ = driver.Pump()
+	if !studioHasText(driver, "思考中") {
+		t.Fatal("expected 思考中 activity label while running")
+	}
 	ctrl.PostUI(func() {
+		liveMsg.UpsertToolStart(ToolCardItem{Key: "sh1", ToolKind: "shell", ToolName: "run_command", InputSummary: "ls"}, t0)
+	})
+	if !studioHasText(driver, "运行命令中") {
+		t.Fatal("expected 运行命令中 activity label while shell tool runs")
+	}
+	ctrl.PostUI(func() {
+		liveMsg.Permissions = []PermissionCardItem{{RequestID: "perm1", ToolName: "run_command"}}
+	})
+	if !studioHasText(driver, "待审批") {
+		t.Fatal("expected 待审批 activity label while permission is pending")
+	}
+	ctrl.PostUI(func() {
+		liveMsg.Permissions[0].Resolved = true
+		liveMsg.Permissions[0].Allowed = true
+		liveMsg.CompleteToolResult("sh1", false, "ok", 50, t0.Add(time.Second))
+		liveMsg.AppendTextDelta("重构完成", t0.Add(2*time.Second))
+	})
+	if !studioHasText(driver, "生成回复中") {
+		t.Fatal("expected 生成回复中 activity label while streaming text")
+	}
+	ctrl.PostUI(func() {
+		liveMsg.FinalizeSegments(t0.Add(3 * time.Second))
 		ctrl.State().RunningThreads[th.ID] = false
 		ctrl.State().UnreadThreads[th.ID] = true
 	})
-	_ = driver.Pump()
+	if !studioHasText(driver, "已完成") {
+		t.Fatal("expected 已完成 activity label for unread completed thread")
+	}
 	if !ctrl.State().agentHasUnreadThread("claude") {
 		t.Fatal("expected claude agent to report unread completed thread")
 	}
@@ -887,13 +919,24 @@ func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
 		t.Fatal("must not duplicate running status line when tool timeline already shows running tool")
 	}
 
-	// Once tool finishes while still streaming, show reply-synthesis progress.
+	// Once tool finishes while still streaming, show reply-synthesis progress and hide attribution footer until done.
 	ctrl.PostUI(func() {
 		msg.Tools[0].Done = true
 		msg.Tools[0].DurationMs = 6000
+		msg.Attribution = &QuotaAttributionBadge{PrimaryModel: "gemini-3.1-flash-lite", RequestCount: 1, TotalDurationMs: 1700, LatestRemainingPct: -1}
 	})
 	if !studioHasText(driver, "正在思考并整理回复…") {
 		t.Fatal("expected post-tool thinking/synthesis progress indicator before reply text arrives")
+	}
+	if studioHasText(driver, "1次请求") {
+		t.Fatal("attribution footer must stay hidden while turn is still streaming")
+	}
+	ctrl.PostUI(func() {
+		msg.Streaming = false
+		msg.Attribution.PrimaryModel = "gemini-4-neon"
+	})
+	if !studioHasText(driver, "Gemini 4 Neon") || !studioHasText(driver, "1次请求") {
+		t.Fatal("expected attribution footer visible once turn completes")
 	}
 }
 
@@ -976,5 +1019,21 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	cloned := live.CloneForFork()
 	if cloned.Streaming || len(cloned.Permissions) != 0 || !cloned.Segments[1].Tools[0].Done {
 		t.Fatalf("CloneForFork leaked active runtime state: streaming=%v perms=%d toolDone=%v", cloned.Streaming, len(cloned.Permissions), cloned.Segments[1].Tools[0].Done)
+	}
+
+	// Regression: replaying an interrupted tool call after app restart must NOT spin forever.
+	startPayload, _ := json.Marshal(map[string]any{
+		"turn_id":       "turn_interrupted",
+		"call_id":       "call_stuck",
+		"tool_kind":     "shell",
+		"tool_name":     "run_command",
+		"input_summary": "Get-CimInstance Win32_LogicalDisk",
+	})
+	interrupted := ReplayStoredEvents([]store.StoredEvent{
+		{Type: "turn_start", TurnID: "turn_interrupted"},
+		{Type: "tool_use_start", TurnID: "turn_interrupted", Payload: startPayload},
+	})
+	if len(interrupted) != 1 || len(interrupted[0].Tools) != 1 || !interrupted[0].Tools[0].Done || !interrupted[0].Tools[0].IsError || interrupted[0].ExitBanner == "" {
+		t.Fatalf("expected interrupted historical tool marked done/error on replay, got %+v", interrupted)
 	}
 }

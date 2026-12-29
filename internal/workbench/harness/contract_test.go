@@ -766,6 +766,15 @@ func TestTurnAttributionAggregatorSettleBarrierAndTerminalExclusion(t *testing.T
 	if attr.LatestRemainingPct != 74 || attr.FailoverCount != 1 {
 		t.Fatalf("unexpected remaining/failover: %+v", attr)
 	}
+
+	// Auxiliary CLI side-calls (e.g. gemini-3.1-flash-lite) must not override a faster primary model.
+	agg.BeginTurn("sess_aux", "turn_aux")
+	agg.OnOutboundDone(quota.OutboundRecord{SessionID: "sess_aux", Source: "agent", IsSelf: true, Model: "gemini-3.1-flash-lite", DurationMs: 2200})
+	agg.OnOutboundDone(quota.OutboundRecord{SessionID: "sess_aux", Source: "agent", IsSelf: true, Model: "gemini-4-neon", DurationMs: 1100})
+	auxAttr := agg.FinalizeTurn(context.Background(), "sess_aux", "turn_aux")
+	if auxAttr == nil || auxAttr.PrimaryModel != "gemini-4-neon" {
+		t.Fatalf("expected primary model gemini-4-neon over flash-lite side-call, got %+v", auxAttr)
+	}
 }
 
 func TestTurnAttributionInFlightBarrierFailoverDedupAndZeroPct(t *testing.T) {
