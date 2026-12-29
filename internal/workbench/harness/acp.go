@@ -155,8 +155,7 @@ func (d *ACPDriver) startWithCommand(
 		workDir:      opts.WorkDir,
 		sessCtx:      sessCtx,
 		sessCancel:   sessCancel,
-		events:       make(chan AgentEvent, 128),
-		doneCh:       make(chan struct{}),
+		stream:       newEventStream(128),
 		pendingRPC:   make(map[string]chan rpcMessage),
 		permRequests: make(map[string]acpPermRequest),
 		permMode:     opts.PermissionMode,
@@ -178,7 +177,6 @@ func (d *ACPDriver) startWithCommand(
 				"readTextFile":  true,
 				"writeTextFile": true,
 			},
-			"terminal": true,
 		},
 		"clientInfo": map[string]string{
 			"name":    "embermesh-studio",
@@ -295,18 +293,14 @@ type acpSession struct {
 	workDir      string
 	sessCtx      context.Context
 	sessCancel   context.CancelFunc
-	events       chan AgentEvent
-	doneCh       chan struct{}
+	stream       *eventStream
 	cleanupDirs  []string
 	thoughtLevel string
 
-	writeMu      sync.Mutex
-	rpcMu        sync.Mutex
-	stateMu      sync.Mutex
-	emitMu       sync.Mutex
-	eventsClosed bool
+	writeMu sync.Mutex
+	rpcMu   sync.Mutex
+	stateMu sync.Mutex
 
-	seq          atomic.Uint64
 	rpcSeq       atomic.Uint64
 	pendingRPC   map[string]chan rpcMessage
 	permRequests map[string]acpPermRequest
@@ -321,7 +315,7 @@ type acpSession struct {
 	closed       bool
 }
 
-func (s *acpSession) Events() <-chan AgentEvent { return s.events }
+func (s *acpSession) Events() <-chan AgentEvent { return s.stream.Events() }
 
 func (s *acpSession) NativeSessionID() string {
 	s.stateMu.Lock()
@@ -330,29 +324,7 @@ func (s *acpSession) NativeSessionID() string {
 }
 
 func (s *acpSession) emit(ev AgentEvent) {
-	ev.Seq = s.seq.Add(1)
-	if ev.Timestamp <= 0 {
-		ev.Timestamp = time.Now().Unix()
-	}
-	s.emitMu.Lock()
-	defer s.emitMu.Unlock()
-	if s.eventsClosed {
-		return
-	}
-	select {
-	case s.events <- ev:
-	case <-s.doneCh:
-	}
-}
-
-func (s *acpSession) closeEvents() {
-	s.emitMu.Lock()
-	if !s.eventsClosed {
-		s.eventsClosed = true
-		close(s.doneCh)
-		close(s.events)
-	}
-	s.emitMu.Unlock()
+	s.stream.Emit(ev)
 }
 
 func (s *acpSession) writeJSON(payload any) error {
@@ -418,7 +390,7 @@ func (s *acpSession) callRPCInternal(ctx context.Context, method string, params 
 		return msg.Result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-s.doneCh:
+	case <-s.stream.Done():
 		return nil, errors.New("acp session closed")
 	}
 }
@@ -601,7 +573,7 @@ func (s *acpSession) readLoop(stdout io.Reader) {
 			ExitCode: &code,
 			Reason:   reason,
 		})
-		s.closeEvents()
+		s.stream.Close()
 		cleanupAllPaths(s.cleanupDirs)
 	}()
 
@@ -786,7 +758,17 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 
 	case "fs/write_text_file":
 		s.handleFSWriteTextFile(msg.ID, params)
+
+	default:
+		if hasRPCRequestID(msg.ID) && msg.Method != "" {
+			_ = s.writeRPCError(msg.ID, -32601, fmt.Sprintf("method not found: %s", msg.Method))
+		}
 	}
+}
+
+func hasRPCRequestID(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
 }
 
 func (s *acpSession) handleFSReadTextFile(id json.RawMessage, params map[string]any) {

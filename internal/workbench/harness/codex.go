@@ -115,8 +115,7 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		pg:           pg,
 		stdin:        stdin,
 		workDir:      opts.WorkDir,
-		events:       make(chan AgentEvent, 128),
-		doneCh:       make(chan struct{}),
+		stream:       newEventStream(128),
 		pendingRPC:   make(map[string]chan rpcMessage),
 		permRequests: make(map[string]json.RawMessage),
 		permMode:     opts.PermissionMode,
@@ -208,14 +207,12 @@ type codexSession struct {
 	pg      *procutil.ProcessGroup
 	stdin   io.WriteCloser
 	workDir string
-	events  chan AgentEvent
-	doneCh  chan struct{}
+	stream  *eventStream
 
 	writeMu sync.Mutex
 	rpcMu   sync.Mutex
 	stateMu sync.Mutex
 
-	seq          atomic.Uint64
 	rpcSeq       atomic.Uint64
 	pendingRPC   map[string]chan rpcMessage
 	permRequests map[string]json.RawMessage // requestID -> raw JSON-RPC id
@@ -227,7 +224,7 @@ type codexSession struct {
 	closed       bool
 }
 
-func (s *codexSession) Events() <-chan AgentEvent { return s.events }
+func (s *codexSession) Events() <-chan AgentEvent { return s.stream.Events() }
 
 func (s *codexSession) NativeSessionID() string {
 	s.stateMu.Lock()
@@ -236,14 +233,7 @@ func (s *codexSession) NativeSessionID() string {
 }
 
 func (s *codexSession) emit(ev AgentEvent) {
-	ev.Seq = s.seq.Add(1)
-	if ev.Timestamp <= 0 {
-		ev.Timestamp = time.Now().Unix()
-	}
-	select {
-	case s.events <- ev:
-	case <-s.doneCh:
-	}
+	s.stream.Emit(ev)
 }
 
 func (s *codexSession) writeJSON(payload any) error {
@@ -291,7 +281,7 @@ func (s *codexSession) callRPC(ctx context.Context, method string, params any) (
 		return msg.Result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-s.doneCh:
+	case <-s.stream.Done():
 		return nil, errors.New("codex session closed")
 	}
 }
@@ -434,8 +424,7 @@ func (s *codexSession) readLoop(stdout io.Reader) {
 			ExitCode: &code,
 			Reason:   reason,
 		})
-		close(s.doneCh)
-		close(s.events)
+		s.stream.Close()
 	}()
 
 	scanner := bufio.NewScanner(stdout)

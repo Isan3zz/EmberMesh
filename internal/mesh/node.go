@@ -197,7 +197,7 @@ func (n *Node) Peers() []quota.PeerNode {
 	defer n.mu.RUnlock()
 	out := make([]quota.PeerNode, 0, len(n.peers))
 	for _, p := range n.peers {
-		out = append(out, p)
+		out = append(out, p.Clone())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Online != out[j].Online {
@@ -411,7 +411,7 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 		}
 		if !ps.Online || len(ps.TailscaleIPs) == 0 {
 			if hasPrev {
-				peerNode.Status = prev.Status
+				peerNode.Status = prev.Status.Clone()
 				peerNode.LastSyncUnix = prev.LastSyncUnix
 			}
 			discMu.Lock()
@@ -452,7 +452,7 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 				pn.Error = ""
 			} else {
 				if hasPrev && prev.Status != nil {
-					pn.Status = prev.Status
+					pn.Status = prev.Status.Clone()
 					pn.LastSyncUnix = prev.LastSyncUnix
 				}
 				if fetchErr != nil {
@@ -533,12 +533,22 @@ func (n *Node) ApplyPiggybackTelemetry(nodeID, provider string, remainingPct flo
 		n.mu.Unlock()
 		return
 	}
-	updated := false
+	targetIdx := -1
 	for i := range p.Status.Providers {
 		if quota.CanonicalProvider(p.Status.Providers[i].Provider) != canonProv {
 			continue
 		}
-		if w, found := quota.FindShortWindow(&p.Status.Providers[i]); found {
+		if _, found := quota.FindShortWindow(&p.Status.Providers[i]); found {
+			targetIdx = i
+		}
+		break
+	}
+	updated := false
+	if targetIdx >= 0 {
+		nextStatus := p.Status.Clone()
+		prov := &nextStatus.Providers[targetIdx]
+		if w, found := quota.FindShortWindow(prov); found {
+			nowUnix := time.Now().Unix()
 			w.RemainingPct = remainingPct
 			if resetUnix > 0 {
 				w.ResetAtUnix = resetUnix
@@ -548,15 +558,13 @@ func (n *Node) ApplyPiggybackTelemetry(nodeID, provider string, remainingPct flo
 			} else if w.State == quota.WindowStateIdleUnstarted && remainingPct < 100 {
 				w.State = quota.WindowStateActive
 			}
-			p.Status.Providers[i].UpdatedAtUnix = time.Now().Unix()
-			p.Status.Providers[i].TelemetrySource = "piggyback_header"
+			prov.UpdatedAtUnix = nowUnix
+			prov.TelemetrySource = "piggyback_header"
+			p.Status = nextStatus
+			p.LastSyncUnix = nowUnix
+			n.peers[nodeID] = p
 			updated = true
 		}
-		break
-	}
-	if updated {
-		p.LastSyncUnix = time.Now().Unix()
-		n.peers[nodeID] = p
 	}
 	n.mu.Unlock()
 

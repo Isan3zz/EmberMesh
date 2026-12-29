@@ -519,6 +519,11 @@ func runMockACPCLI(expectAntigravityFlags bool) {
 
 		switch msg.Method {
 		case "initialize":
+			if caps, _ := params["clientCapabilities"].(map[string]any); caps != nil {
+				if _, hasTerminal := caps["terminal"]; hasTerminal {
+					os.Exit(25)
+				}
+			}
 			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
 		case "session/resume":
 			// Simulate -32002 not found to test automatic fallback to session/new!
@@ -748,5 +753,52 @@ func TestTurnAttributionAggregatorSettleBarrierAndTerminalExclusion(t *testing.T
 	}
 	if attr.LatestRemainingPct != 74 || attr.FailoverCount != 1 {
 		t.Fatalf("unexpected remaining/failover: %+v", attr)
+	}
+}
+
+type nopWriteCloser struct{ *strings.Builder }
+
+func (nopWriteCloser) Close() error { return nil }
+
+func TestACPUnknownInboundRPCRepliesMethodNotFound(t *testing.T) {
+	var out strings.Builder
+	sess := &acpSession{
+		stdin:  nopWriteCloser{&out},
+		stream: newEventStream(16),
+	}
+
+	// Notification without ID or with explicit JSON null ID must NOT elicit a response.
+	sess.handleACPInbound(rpcMessage{
+		JSONRPC: "2.0",
+		Method:  "custom/unhandled_notification",
+		Params:  json.RawMessage(`{}`),
+	})
+	sess.handleACPInbound(rpcMessage{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`null`),
+		Method:  "custom/null_id_notification",
+		Params:  json.RawMessage(`{}`),
+	})
+	if out.Len() != 0 {
+		t.Fatalf("expected no reply for notification, got %q", out.String())
+	}
+
+	// Request with ID MUST receive JSON-RPC -32601 Method not found immediately.
+	sess.handleACPInbound(rpcMessage{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`"term_1"`),
+		Method:  "terminal/create",
+		Params:  json.RawMessage(`{"command":"ls"}`),
+	})
+
+	var resp rpcMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &resp); err != nil {
+		t.Fatalf("failed to decode JSON-RPC error response %q: %v", out.String(), err)
+	}
+	if string(resp.ID) != `"term_1"` {
+		t.Fatalf("expected response id \"term_1\", got %s", string(resp.ID))
+	}
+	if resp.Error == nil || resp.Error.Code != -32601 || !strings.Contains(resp.Error.Message, "terminal/create") {
+		t.Fatalf("expected -32601 method not found error, got %+v", resp.Error)
 	}
 }
