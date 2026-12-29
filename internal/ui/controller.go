@@ -644,14 +644,24 @@ func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 			beforeShutdown()
 		}
 		_ = c.svc.Shutdown()
-		if appRef != nil {
-			appRef.Quit()
+		finishUI := func() {
+			if winRef != nil {
+				winRef.Close()
+			}
+			if closeStudio != nil {
+				closeStudio()
+			}
+			if appRef != nil {
+				appRef.Quit()
+			}
 		}
-		if winRef != nil {
-			winRef.Close()
-		}
-		if closeStudio != nil {
-			closeStudio()
+		c.deliveryMu.Lock()
+		hasDelivery := c.activeDelivery != nil || c.customPostUI != nil
+		c.deliveryMu.Unlock()
+		if hasDelivery {
+			c.postUI(finishUI)
+		} else {
+			finishUI()
 		}
 	}()
 }

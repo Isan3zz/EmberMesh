@@ -63,9 +63,9 @@ func ComputeDiffSummary(ctx context.Context, workDir, baseBranch string, mode Di
 		return item
 	}
 
-	// 1. Always collect uncommitted & untracked files via porcelain -z.
-	if stOut, err := runGit(ctx, workDir, "status", "--porcelain=v1", "-uall", "-z"); err == nil && stOut != "" {
-		entries := strings.Split(stOut, "\x00")
+	// 1. Always collect uncommitted & untracked files via porcelain -z (stdout only to ignore stderr CRLF warnings).
+	if stRaw, err := runGitRaw(ctx, workDir, "status", "--porcelain=v1", "-uall", "-z"); err == nil && len(stRaw) > 0 {
+		entries := strings.Split(string(stRaw), "\x00")
 		for i := 0; i < len(entries); i++ {
 			e := entries[i]
 			if len(e) < 4 {
@@ -105,16 +105,16 @@ func ComputeDiffSummary(ctx context.Context, workDir, baseBranch string, mode Di
 		}
 	}
 
-	numOut, err := runGit(ctx, workDir, "diff", "--numstat", baseRef)
+	numRaw, err := runGitRaw(ctx, workDir, "diff", "--numstat", "-z", "--no-renames", baseRef)
 	if err != nil {
 		// Unborn HEAD fallback: compare working tree against index.
-		numOut, _ = runGit(ctx, workDir, "diff", "--numstat")
+		numRaw, _ = runGitRaw(ctx, workDir, "diff", "--numstat", "-z", "--no-renames")
 	}
-	for _, line := range strings.Split(numOut, "\n") {
-		if strings.TrimSpace(line) == "" {
+	for _, entry := range strings.Split(string(numRaw), "\x00") {
+		if entry == "" {
 			continue
 		}
-		parts := strings.Split(line, "\t")
+		parts := strings.SplitN(entry, "\t", 3)
 		if len(parts) < 3 {
 			continue
 		}
@@ -123,14 +123,16 @@ func ComputeDiffSummary(ctx context.Context, workDir, baseBranch string, mode Di
 		if item == nil {
 			continue
 		}
-		if parts[0] == "-" || parts[1] == "-" {
+		addStr := strings.TrimSpace(parts[0])
+		delStr := strings.TrimSpace(parts[1])
+		if addStr == "-" || delStr == "-" {
 			item.Binary = true
 			continue
 		}
-		if a, err := strconv.Atoi(parts[0]); err == nil {
+		if a, err := strconv.Atoi(addStr); err == nil {
 			item.Added = a
 		}
-		if d, err := strconv.Atoi(parts[1]); err == nil {
+		if d, err := strconv.Atoi(delStr); err == nil {
 			item.Deleted = d
 		}
 	}

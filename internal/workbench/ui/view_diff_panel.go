@@ -36,8 +36,9 @@ type DiffPanelState struct {
 	errText      string
 
 	// Optional Phase 4 callbacks for single-hunk revert and quick git actions.
-	OnRevertHunk func(workDir, relPath string, hunkIndex int) error
-	OnQuickGit   func(action, workDir, baseBranch, commitMsg string) error
+	OnRevertHunk        func(workDir, relPath string, hunkIndex int) error
+	OnRevertHunkByLines func(workDir, relPath string, rightStart, rightEnd int) error
+	OnQuickGit          func(action, workDir, baseBranch, commitMsg string) error
 
 	commitMsg string
 	diffCtrl  codeeditor.Diff
@@ -333,7 +334,8 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 		} else {
 			// Build optional working-mode single-hunk revert gutter actions (Phase 4).
 			var actions []components.CodeDiffGutterAction
-			if mode == worktree.DiffModeWorking && d.OnRevertHunk != nil && len(hunks) > 0 {
+			canRevert := mode == worktree.DiffModeWorking && (d.OnRevertHunkByLines != nil || d.OnRevertHunk != nil)
+			if canRevert && len(hunks) > 0 {
 				parts := d.diffCtrl.Parts()
 				for i, h := range hunks {
 					actID := parts.At(i + 1)
@@ -368,8 +370,15 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 					if ev.Kind == gfx.PointerUp && ev.Button == gfx.PointerButtonPrimary {
 						if idx, ok := ev.Target.In(d.diffCtrl.Parts()); ok && idx >= 1 && idx <= len(hunks) {
 							hIdx := idx - 1
+							rightStart, rightEnd := hunkRightLineRange(res, hunks[hIdx])
 							go func() {
-								if err := d.OnRevertHunk(workDir, selectedPath, hIdx); err != nil {
+								var err error
+								if d.OnRevertHunkByLines != nil {
+									err = d.OnRevertHunkByLines(workDir, selectedPath, rightStart, rightEnd)
+								} else if d.OnRevertHunk != nil {
+									err = d.OnRevertHunk(workDir, selectedPath, hIdx)
+								}
+								if err != nil {
 									d.mu.Lock()
 									d.errText = err.Error()
 									d.mu.Unlock()
@@ -435,4 +444,40 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 			})
 		}
 	})
+}
+
+// hunkRightLineRange computes the 1-based inclusive right-side line range [start, end]
+// covered by a Viva CodeDiffHunk. For pure-deletion hunks (no right-side lines), it
+// returns the 1-based insertion anchor line (0 if deleted before line 1).
+func hunkRightLineRange(res components.CodeDiffResult, h components.CodeDiffHunk) (int, int) {
+	if h.Start < 0 {
+		h.Start = 0
+	}
+	if h.End > len(res.Rows) {
+		h.End = len(res.Rows)
+	}
+	minLine, maxLine := -1, -1
+	for i := h.Start; i < h.End; i++ {
+		rl := res.Rows[i].RightLine
+		if rl >= 0 {
+			line := rl + 1
+			if minLine < 0 || line < minLine {
+				minLine = line
+			}
+			if line > maxLine {
+				maxLine = line
+			}
+		}
+	}
+	if minLine >= 0 {
+		return minLine, maxLine
+	}
+	// Pure deletion: find the nearest preceding right-side line as 1-based anchor.
+	for i := h.Start - 1; i >= 0; i-- {
+		if res.Rows[i].RightLine >= 0 {
+			anchor := res.Rows[i].RightLine + 1
+			return anchor, anchor
+		}
+	}
+	return 0, 0
 }

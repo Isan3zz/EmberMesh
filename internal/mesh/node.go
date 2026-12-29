@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,11 +26,12 @@ import (
 )
 
 const (
-	meshDialTimeout        = 5 * time.Second
-	meshTTFBTimeout        = 180 * time.Second
-	peerDiscoveryInterval  = 12 * time.Second
-	peerPingTimeout        = 3 * time.Second
-	peerStatusFetchTimeout = 4 * time.Second
+	meshDialTimeout           = 5 * time.Second
+	meshTTFBTimeout           = 180 * time.Second
+	peerDiscoveryInterval     = 12 * time.Second
+	peerPingTimeout           = 3 * time.Second
+	peerStatusFetchTimeout    = 4 * time.Second
+	maxPeerRefreshConcurrency = 8
 )
 
 // Node owns the embedded user-space Tailscale tsnet server, non-blocking state machine,
@@ -38,6 +40,7 @@ type Node struct {
 	Server   *tsnet.Server
 	Hostname string
 
+	refreshMu       sync.Mutex
 	mu              sync.RWMutex
 	lc              *local.Client
 	guard           *Guard
@@ -294,8 +297,8 @@ func (n *Node) syncSelfIdentity(ctx context.Context) {
 	if st.Self.UserID != 0 {
 		n.selfUserID = st.Self.UserID
 	}
-	if len(st.Self.TailscaleIPs) > 0 {
-		n.selfIP = st.Self.TailscaleIPs[0].String()
+	if ip, ok := selectPreferredIP(st.Self.TailscaleIPs); ok {
+		n.selfIP = ip.String()
 	}
 	n.mu.Unlock()
 
@@ -352,6 +355,15 @@ func (n *Node) discoveryLoop(ctx context.Context) {
 // RefreshPeers scans reachable em-* peers, runs Disco Pings for P2P/DERP RTT,
 // and pulls /internal/v1/status directly over peer virtual IPs.
 func (n *Node) RefreshPeers(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+
 	n.mu.RLock()
 	lc := n.lc
 	state := n.state
@@ -373,6 +385,7 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 	}
 
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxPeerRefreshConcurrency)
 	discovered := make(map[string]quota.PeerNode)
 	var discMu sync.Mutex
 
@@ -406,10 +419,11 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 			Online:         ps.Online,
 			ConnectionMode: "offline",
 		}
-		if len(ps.TailscaleIPs) > 0 {
-			peerNode.TailscaleIP = ps.TailscaleIPs[0].String()
+		peerIP, hasIP := selectPreferredIP(ps.TailscaleIPs)
+		if hasIP {
+			peerNode.TailscaleIP = peerIP.String()
 		}
-		if !ps.Online || len(ps.TailscaleIPs) == 0 {
+		if !ps.Online || !hasIP {
 			if hasPrev {
 				peerNode.Status = prev.Status.Clone()
 				peerNode.LastSyncUnix = prev.LastSyncUnix
@@ -420,10 +434,16 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 			continue
 		}
 
-		peerIP := ps.TailscaleIPs[0]
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
 		wg.Add(1)
-		go func(pn quota.PeerNode) {
+		go func(pn quota.PeerNode, curAddr, relay string, prevPeer quota.PeerNode, hadPrev bool) {
 			defer wg.Done()
+			defer func() { <-sem }()
 
 			// 1. Trigger UDP hole-punching and RTT measurement via PingDisco.
 			pingCtx, pingCancel := context.WithTimeout(ctx, peerPingTimeout)
@@ -437,11 +457,11 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 					pn.ConnectionMode = "derp"
 					pn.DERPRegion = strings.TrimSpace(pingRes.DERPRegionCode)
 				}
-			} else if strings.TrimSpace(ps.CurAddr) != "" {
+			} else if strings.TrimSpace(curAddr) != "" {
 				pn.ConnectionMode = "p2p"
 			} else {
 				pn.ConnectionMode = "derp"
-				pn.DERPRegion = strings.TrimSpace(ps.Relay)
+				pn.DERPRegion = strings.TrimSpace(relay)
 			}
 
 			// 2. Query /internal/v1/status directly via Tailscale virtual IP.
@@ -451,9 +471,9 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 				pn.LastSyncUnix = time.Now().Unix()
 				pn.Error = ""
 			} else {
-				if hasPrev && prev.Status != nil {
-					pn.Status = prev.Status.Clone()
-					pn.LastSyncUnix = prev.LastSyncUnix
+				if hadPrev && prevPeer.Status != nil {
+					pn.Status = prevPeer.Status.Clone()
+					pn.LastSyncUnix = prevPeer.LastSyncUnix
 				}
 				if fetchErr != nil {
 					pn.Error = fetchErr.Error()
@@ -463,12 +483,22 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 			discMu.Lock()
 			discovered[pn.NodeID] = pn
 			discMu.Unlock()
-		}(peerNode)
+		}(peerNode, ps.CurAddr, ps.Relay, prev, hasPrev)
 	}
 
 	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
 
 	n.mu.Lock()
+	for id, pn := range discovered {
+		if existing, ok := n.peers[id]; ok {
+			if merged, changed := mergeFreshPiggyback(existing, pn); changed {
+				discovered[id] = merged
+			}
+		}
+	}
 	n.peers = discovered
 	n.mu.Unlock()
 	n.notifyPeersUpdated()
@@ -489,7 +519,7 @@ func (n *Node) fetchPeerStatus(ctx context.Context, peerIP string) (*quota.NodeS
 
 	reqCtx, cancel := context.WithTimeout(ctx, peerStatusFetchTimeout)
 	defer cancel()
-	urlStr := fmt.Sprintf("http://%s:80/internal/v1/status", peerIP)
+	urlStr := peerHTTPBaseURL(peerIP) + "/internal/v1/status"
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return nil, err
@@ -634,6 +664,76 @@ func isEmberMeshPeer(hostName, dnsName string) bool {
 	h := strings.ToLower(strings.TrimSpace(hostName))
 	d := strings.ToLower(strings.TrimSpace(dnsName))
 	return strings.HasPrefix(h, "em-") || strings.HasPrefix(d, "em-")
+}
+
+func selectPreferredIP(ips []netip.Addr) (netip.Addr, bool) {
+	var fallback netip.Addr
+	for _, ip := range ips {
+		if !ip.IsValid() {
+			continue
+		}
+		if ip.Is4() {
+			return ip, true
+		}
+		if !fallback.IsValid() {
+			fallback = ip
+		}
+	}
+	return fallback, fallback.IsValid()
+}
+
+func peerHTTPBaseURL(ip string) string {
+	return "http://" + net.JoinHostPort(strings.TrimSpace(ip), "80")
+}
+
+// mergeFreshPiggyback preserves fresher piggyback_header window telemetry written
+// concurrently while RefreshPeers was probing a peer over the mesh.
+func mergeFreshPiggyback(existing, fetched quota.PeerNode) (quota.PeerNode, bool) {
+	if existing.Status == nil || fetched.Status == nil {
+		return fetched, false
+	}
+	var cloned *quota.NodeStatus
+	changed := false
+	for i := range existing.Status.Providers {
+		ep := existing.Status.Providers[i]
+		if ep.TelemetrySource != "piggyback_header" || ep.UpdatedAtUnix <= 0 {
+			continue
+		}
+		ew, hasEW := quota.FindShortWindow(&ep)
+		if !hasEW {
+			continue
+		}
+		canon := quota.CanonicalProvider(ep.Provider)
+		for j := range fetched.Status.Providers {
+			if quota.CanonicalProvider(fetched.Status.Providers[j].Provider) != canon {
+				continue
+			}
+			if ep.UpdatedAtUnix <= fetched.Status.Providers[j].UpdatedAtUnix {
+				break
+			}
+			if cloned == nil {
+				cloned = fetched.Status.Clone()
+			}
+			fp := &cloned.Providers[j]
+			if fw, hasFW := quota.FindShortWindow(fp); hasFW {
+				fw.RemainingPct = ew.RemainingPct
+				fw.ResetAtUnix = ew.ResetAtUnix
+				fw.State = ew.State
+				fp.UpdatedAtUnix = ep.UpdatedAtUnix
+				fp.TelemetrySource = "piggyback_header"
+				changed = true
+			}
+			break
+		}
+	}
+	if !changed {
+		return fetched, false
+	}
+	fetched.Status = cloned
+	if existing.LastSyncUnix > fetched.LastSyncUnix {
+		fetched.LastSyncUnix = existing.LastSyncUnix
+	}
+	return fetched, true
 }
 
 func sanitizeHostname(raw string) string {

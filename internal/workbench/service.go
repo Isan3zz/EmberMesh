@@ -41,6 +41,7 @@ type StudioService struct {
 	mu          sync.Mutex
 	ctrl        *wbui.StudioController
 	sessions    map[string]harness.SessionHandle // threadID -> live handle
+	starting    map[string]chan struct{}         // threadID -> in-flight StartSession barrier
 	watcher     *worktree.DirWatcher
 	watchDir    string
 	unsubBridge func()
@@ -70,11 +71,15 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 		},
 		diff:     wbui.NewDiffPanelState(),
 		sessions: make(map[string]harness.SessionHandle),
+		starting: make(map[string]chan struct{}),
 	}
 
 	// Wire Phase 4 single-hunk revert (--reverse --check) and quick git actions onto the Diff panel.
 	svc.diff.OnRevertHunk = func(workDir, relPath string, hunkIndex int) error {
 		return worktree.RevertWorkingHunk(svc.ctx, workDir, relPath, hunkIndex)
+	}
+	svc.diff.OnRevertHunkByLines = func(workDir, relPath string, rightStart, rightEnd int) error {
+		return worktree.RevertWorkingHunkByLines(svc.ctx, workDir, relPath, rightStart, rightEnd)
 	}
 	svc.diff.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
 		switch action {
@@ -117,6 +122,9 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 
 	if br != nil {
 		svc.unsubBridge = br.Subscribe(bridge.EventCallbacks{
+			OnOutboundStart: func(ev quota.OutboundStartEvent) {
+				svc.attr.OnOutboundStart(ev.SessionID, ev.Source)
+			},
 			OnOutboundDone: func(rec quota.OutboundRecord) {
 				svc.attr.OnOutboundDone(rec)
 			},
@@ -124,6 +132,14 @@ func NewStudioService(br bridge.Bridge, st *store.Store) *StudioService {
 				svc.attr.OnFailover(ev)
 			},
 		})
+	}
+
+	// Hydrate persisted session routes into the gateway so restored threads (including built-in terminal)
+	// authenticate cleanly on startup before the first chat prompt is sent.
+	if br != nil && st != nil {
+		for _, th := range st.ListThreads("") {
+			_ = svc.registerThreadSessionRoute(th)
+		}
 	}
 
 	// Drain any previously locked worktree directories queued in pending_cleanup.
@@ -148,6 +164,11 @@ func (s *StudioService) AttachController(ctrl *wbui.StudioController) {
 	s.mu.Lock()
 	s.ctrl = ctrl
 	s.mu.Unlock()
+	if ctrl != nil {
+		if th := ctrl.ActiveThreadMeta(); th != nil {
+			s.onThreadSelected(th)
+		}
+	}
 }
 
 // Hooks returns the StudioHooks table wired into wbui.NewStudioController.
@@ -273,6 +294,9 @@ func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
 	if s.term != nil {
 		s.term.CloseThread(th.ID)
 	}
+	if s.st != nil && strings.TrimSpace(th.SessionID) != "" {
+		_ = os.RemoveAll(harness.AntigravitySessionDir(s.st.RuntimeDir(), th.SessionID))
+	}
 	if th.WorkspaceMode != store.WorkspaceModeWorktree || th.WorkDir == "" || s.st == nil {
 		return nil
 	}
@@ -292,6 +316,20 @@ func (s *StudioService) deleteThreadWorkspace(th store.ThreadMeta) error {
 	return nil
 }
 
+func (s *StudioService) registerThreadSessionRoute(th store.ThreadMeta) error {
+	if s.br == nil || th.SessionID == "" {
+		return nil
+	}
+	_, err := s.br.SetSessionRoute(gateway.SessionRoutePolicy{
+		SessionID:    th.SessionID,
+		Scope:        gateway.SessionRouteScope(th.RouteScope),
+		TargetNodeID: th.TargetNodeID,
+		Label:        th.Title,
+		SessionToken: th.SessionToken,
+	})
+	return err
+}
+
 func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, error) {
 	if s.st == nil {
 		return nil, errors.New("studio store unavailable")
@@ -305,6 +343,7 @@ func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, err
 	workDir := src.WorkDir
 	workBranch := src.WorkBranch
 	mode := src.WorkspaceMode
+	var createdRepoRoot, createdWorkDir string
 	if mode == store.WorkspaceModeWorktree && strings.TrimSpace(src.ProjectID) != "" {
 		if proj, ok := s.st.GetProject(src.ProjectID); ok {
 			base := src.WorkBranch
@@ -320,13 +359,19 @@ func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, err
 			}
 			workDir = newDir
 			workBranch = newBr
+			createdRepoRoot = proj.Path
+			createdWorkDir = newDir
 		}
 	}
 
 	forked, err := s.st.ForkThread(src.ID, title, workDir, workBranch, mode)
 	if err != nil {
+		if createdWorkDir != "" {
+			_ = worktree.RemoveWorktree(s.ctx, createdRepoRoot, createdWorkDir, true)
+		}
 		return nil, err
 	}
+	_ = s.registerThreadSessionRoute(forked)
 	return &forked, nil
 }
 
@@ -390,6 +435,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	if err != nil {
 		return nil, err
 	}
+	_ = s.registerThreadSessionRoute(th)
 
 	s.onThreadSelected(&th)
 	// Publish the user's message bubble and switch to the materialized thread BEFORE
@@ -414,6 +460,10 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	if err := s.sendPrompt(th, text); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			_ = s.st.DeleteThread(th.ID)
+			_ = s.deleteThreadWorkspace(th)
+			if s.br != nil && th.SessionID != "" {
+				_ = s.br.DeleteSessionRoute(th.SessionID)
+			}
 			s.withCtrl(func(c *wbui.StudioController) {
 				c.PostUI(func() {
 					delete(c.State().RunningThreads, thCopy.ID)
@@ -437,13 +487,42 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 }
 
 func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) (harness.SessionHandle, error) {
-	s.mu.Lock()
-	if existing, ok := s.sessions[th.ID]; ok {
+	var drv harness.Driver
+	for {
+		s.mu.Lock()
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
+			return nil, s.ctx.Err()
+		}
+		if existing, ok := s.sessions[th.ID]; ok {
+			s.mu.Unlock()
+			return existing, nil
+		}
+		if waitCh, busy := s.starting[th.ID]; busy {
+			s.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-s.ctx.Done():
+				return nil, s.ctx.Err()
+			}
+		}
+		drv = s.drivers[harness.HarnessKind(th.AgentKind)]
+		doneCh := make(chan struct{})
+		s.starting[th.ID] = doneCh
 		s.mu.Unlock()
-		return existing, nil
+		defer func() {
+			s.mu.Lock()
+			if s.starting[th.ID] == doneCh {
+				delete(s.starting, th.ID)
+			}
+			s.mu.Unlock()
+			close(doneCh)
+		}()
+		break
 	}
-	drv := s.drivers[harness.HarnessKind(th.AgentKind)]
-	s.mu.Unlock()
 
 	// Dynamically resolve user-registered custom ACP agents ("acp:<id>").
 	if drv == nil && strings.HasPrefix(th.AgentKind, "acp:") && s.st != nil {
@@ -461,16 +540,8 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 	}
 
 	// Register mutable /_s/<sid> session route policy with the local gateway BEFORE spawning subprocess.
-	if s.br != nil {
-		if _, err := s.br.SetSessionRoute(gateway.SessionRoutePolicy{
-			SessionID:    th.SessionID,
-			Scope:        gateway.SessionRouteScope(th.RouteScope),
-			TargetNodeID: th.TargetNodeID,
-			Label:        th.Title,
-			SessionToken: th.SessionToken,
-		}); err != nil {
-			return nil, fmt.Errorf("register session route: %w", err)
-		}
+	if err := s.registerThreadSessionRoute(th); err != nil {
+		return nil, fmt.Errorf("register session route: %w", err)
 	}
 
 	baseURL := "http://127.0.0.1:17890"
@@ -499,6 +570,21 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 	}
 
 	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = handle.Close()
+		return nil, s.ctx.Err()
+	}
+	if s.st != nil {
+		if _, ok := s.st.GetThread(th.ID); !ok {
+			s.mu.Unlock()
+			_ = handle.Close()
+			if s.br != nil && th.SessionID != "" {
+				_ = s.br.DeleteSessionRoute(th.SessionID)
+			}
+			return nil, fmt.Errorf("thread %s was deleted while starting session", th.ID)
+		}
+	}
 	s.sessions[th.ID] = handle
 	s.mu.Unlock()
 

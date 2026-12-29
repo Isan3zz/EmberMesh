@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	emapp "embermesh/internal/app"
 )
@@ -51,6 +52,16 @@ func (d *AntigravityDriver) Detect(ctx context.Context) BinaryStatus {
 	return acp.Detect(ctx)
 }
 
+// AntigravitySessionDir returns the persistent per-session --gemini-dir path used by AntigravityDriver
+// so `agy acp` can successfully execute session/resume across Studio restarts.
+func AntigravitySessionDir(runtimeDir, sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if strings.TrimSpace(runtimeDir) != "" {
+		return filepath.Join(filepath.Dir(filepath.Clean(runtimeDir)), "agy-sessions", sid)
+	}
+	return filepath.Join(os.TempDir(), "embermesh-agy-sessions", sid)
+}
+
 func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
 	if strings.TrimSpace(opts.SessionID) == "" {
 		return nil, errors.New("antigravity: session_id is required")
@@ -59,12 +70,8 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 	if err != nil {
 		return nil, err
 	}
-	runtimeDir := opts.RuntimeDir
-	if runtimeDir == "" {
-		runtimeDir = os.TempDir()
-	}
 
-	isolatedDir := filepath.Join(runtimeDir, opts.SessionID+"-agy-dir")
+	isolatedDir := AntigravitySessionDir(opts.RuntimeDir, opts.SessionID)
 	if err := d.writeIsolatedSettings(isolatedDir, opts); err != nil {
 		return nil, err
 	}
@@ -77,12 +84,20 @@ func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions)
 		"--disable-telemetry",
 	)
 
+	var settingsMu sync.Mutex
 	acp := &ACPDriver{
 		DriverKind:   KindAntigravity,
 		Command:      resolvedBin,
 		ThoughtLevel: d.ThoughtLevel,
+		OnSetModel: func(model string) error {
+			settingsMu.Lock()
+			defer settingsMu.Unlock()
+			return ensureAntigravityCustomModel(isolatedDir, opts.GatewayBaseURL, opts.SessionID, model)
+		},
 	}
-	return acp.startWithCommand(ctx, opts, resolvedBin, args, nil, []string{isolatedDir})
+	// Do NOT delete isolatedDir on session Close() so agy acp can session/resume across restarts;
+	// StudioService cleans it up when the thread itself is deleted.
+	return acp.startWithCommand(ctx, opts, resolvedBin, args, nil, nil)
 }
 
 func (d *AntigravityDriver) writeIsolatedSettings(isolatedDir string, opts StartOptions) error {
@@ -139,10 +154,75 @@ func (d *AntigravityDriver) writeIsolatedSettings(isolatedDir string, opts Start
 	if err != nil {
 		return err
 	}
-	settingsPath := filepath.Join(cfgDir, "settings.json")
-	if err := os.WriteFile(settingsPath, raw, 0o600); err != nil {
+	return writePrivateFileAtomic(filepath.Join(cfgDir, "settings.json"), raw)
+}
+
+func ensureAntigravityCustomModel(isolatedDir, gatewayBaseURL, sessionID, model string) error {
+	m := strings.TrimSpace(model)
+	if m == "" || strings.TrimSpace(isolatedDir) == "" {
+		return nil
+	}
+	settingsPath := filepath.Join(isolatedDir, "antigravity-cli", "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return fmt.Errorf("antigravity: read settings for SetModel: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("antigravity: parse settings for SetModel: %w", err)
+	}
+	cfgObj, _ := doc["customModelsConfig"].(map[string]any)
+	if cfgObj == nil {
+		cfgObj = map[string]any{}
+		doc["customModelsConfig"] = cfgObj
+	}
+	existing, _ := cfgObj["customModels"].([]any)
+	for _, entry := range existing {
+		if em, ok := entry.(map[string]any); ok {
+			if id, _ := em["id"].(string); id == m {
+				return nil
+			}
+		}
+	}
+	sessionBase := strings.TrimRight(gatewayBaseURL, "/") + "/_s/" + sessionID
+	existing = append(existing, map[string]any{
+		"id":          m,
+		"displayName": m,
+		"model":       fmt.Sprintf("gemini-api://%s/models/%s", sessionBase, m),
+	})
+	cfgObj["customModels"] = existing
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
 		return err
 	}
-	_ = emapp.RestrictFileToCurrentUser(settingsPath)
+	return writePrivateFileAtomic(settingsPath, out)
+}
+
+func writePrivateFileAtomic(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	_ = emapp.RestrictFileToCurrentUser(targetPath)
 	return nil
 }

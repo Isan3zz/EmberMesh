@@ -26,17 +26,22 @@ type TerminalPanelState struct {
 	mu               sync.Mutex
 	tabsByThread     map[string][]*termTabEntry
 	activeByThread   map[string]int
+	opening          map[string]uint64
+	openSeq          uint64
+	closed           bool
 	strip            *editabletabs.EditableTabs
 	injectSessionEnv bool
 	gatewayBaseURL   func() string
 	onDirty          func()
-	errText          string
+	errByThread      map[string]string
 }
 
 func NewTerminalPanelState(gatewayBaseURL func() string, onDirty func()) *TerminalPanelState {
 	return &TerminalPanelState{
 		tabsByThread:     make(map[string][]*termTabEntry),
 		activeByThread:   make(map[string]int),
+		opening:          make(map[string]uint64),
+		errByThread:      make(map[string]string),
 		strip:            editabletabs.New(),
 		injectSessionEnv: true,
 		gatewayBaseURL:   gatewayBaseURL,
@@ -50,6 +55,8 @@ func (t *TerminalPanelState) CloseThread(threadID string) {
 	tabs := t.tabsByThread[threadID]
 	delete(t.tabsByThread, threadID)
 	delete(t.activeByThread, threadID)
+	delete(t.opening, threadID)
+	delete(t.errByThread, threadID)
 	t.mu.Unlock()
 	for _, tab := range tabs {
 		if tab.view != nil {
@@ -61,9 +68,12 @@ func (t *TerminalPanelState) CloseThread(threadID string) {
 // CloseAll terminates every open PTY terminal across all threads.
 func (t *TerminalPanelState) CloseAll() {
 	t.mu.Lock()
+	t.closed = true
 	all := t.tabsByThread
 	t.tabsByThread = make(map[string][]*termTabEntry)
 	t.activeByThread = make(map[string]int)
+	t.opening = make(map[string]uint64)
+	t.errByThread = make(map[string]string)
 	t.mu.Unlock()
 	for _, list := range all {
 		for _, tab := range list {
@@ -92,35 +102,59 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 	}
 
 	t.mu.Lock()
-	inject := t.injectSessionEnv
-	idx := len(t.tabsByThread[key]) + 1
-	t.mu.Unlock()
-
-	view, err := termview.Start(context.Background(), pty.Options{
-		WorkDir:          workDir,
-		Cols:             100,
-		Rows:             20,
-		InjectSessionEnv: inject && sid != "",
-		GatewayBaseURL:   gwURL,
-		SessionID:        sid,
-		GatewayToken:     tok,
-	}, t.onDirty)
-	if err != nil {
-		t.mu.Lock()
-		t.errText = err.Error()
+	if t.closed || t.opening[key] != 0 {
 		t.mu.Unlock()
 		return
 	}
-
-	t.mu.Lock()
-	t.errText = ""
-	t.tabsByThread[key] = append(t.tabsByThread[key], &termTabEntry{
-		id:    store.NewID("term"),
-		title: fmt.Sprintf("终端 %d", idx),
-		view:  view,
-	})
-	t.activeByThread[key] = len(t.tabsByThread[key]) - 1
+	t.openSeq++
+	openToken := t.openSeq
+	t.opening[key] = openToken
+	delete(t.errByThread, key)
+	inject := t.injectSessionEnv
+	onDirty := t.onDirty
 	t.mu.Unlock()
+
+	go func() {
+		view, err := termview.Start(context.Background(), pty.Options{
+			WorkDir:          workDir,
+			Cols:             100,
+			Rows:             20,
+			InjectSessionEnv: inject && sid != "",
+			GatewayBaseURL:   gwURL,
+			SessionID:        sid,
+			GatewayToken:     tok,
+		}, onDirty)
+
+		t.mu.Lock()
+		if t.closed || t.opening[key] != openToken {
+			t.mu.Unlock()
+			if view != nil {
+				_ = view.Close()
+			}
+			return
+		}
+		delete(t.opening, key)
+		if err != nil {
+			t.errByThread[key] = err.Error()
+			t.mu.Unlock()
+			if onDirty != nil {
+				onDirty()
+			}
+			return
+		}
+		idx := len(t.tabsByThread[key]) + 1
+		delete(t.errByThread, key)
+		t.tabsByThread[key] = append(t.tabsByThread[key], &termTabEntry{
+			id:    store.NewID("term"),
+			title: fmt.Sprintf("终端 %d", idx),
+			view:  view,
+		})
+		t.activeByThread[key] = len(t.tabsByThread[key]) - 1
+		t.mu.Unlock()
+		if onDirty != nil {
+			onDirty()
+		}
+	}()
 }
 
 // Render paints the bottom multi-tab GPU terminal panel.
@@ -134,17 +168,14 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 	tabs := t.tabsByThread[key]
 	active := t.activeByThread[key]
 	inject := t.injectSessionEnv
-	errText := t.errText
+	errText := t.errByThread[key]
+	opening := t.opening[key] != 0
 	t.mu.Unlock()
 
-	// Lazy-open the first terminal tab automatically when user opens the terminal panel.
-	if len(tabs) == 0 && errText == "" {
+	// Lazy-open the first terminal tab asynchronously so PTY startup never blocks the UI frame.
+	if len(tabs) == 0 && errText == "" && !opening {
 		t.openTab(th)
-		t.mu.Lock()
-		tabs = t.tabsByThread[key]
-		active = t.activeByThread[key]
-		errText = t.errText
-		t.mu.Unlock()
+		opening = true
 	}
 
 	if active >= len(tabs) {
@@ -226,7 +257,7 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 				ui.Text("终端启动失败: " + errText).FontSize(11.5).Color(pal.RoseText)
 				if emui.SmallActionBtn(pal, "重试", true, false, false).Clicked() {
 					t.mu.Lock()
-					t.errText = ""
+					delete(t.errByThread, key)
 					t.mu.Unlock()
 					t.openTab(th)
 				}
@@ -238,6 +269,10 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 			activeTab := tabs[active]
 			ui.Column().Grow(1).FillWidth().Children(func() {
 				activeTab.view.View("GPU终端 "+activeTab.id, pal)
+			})
+		} else if opening {
+			ui.Column().Grow(1).FillWidth().Center().Children(func() {
+				ui.Text("正在启动终端…").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextMuted)
 			})
 		} else {
 			ui.Column().Grow(1).FillWidth().Center().Children(func() {

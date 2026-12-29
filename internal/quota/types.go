@@ -174,21 +174,29 @@ type NextRoutePreview struct {
 // OutboundRecord records zero-payload metadata of a locally initiated request so the user
 // can see immediately whether local quota or a remote peer's quota was consumed.
 type OutboundRecord struct {
-	ID            string  `json:"id"`
-	SessionID     string  `json:"session_id,omitempty"`
-	Source        string  `json:"source,omitempty"` // "agent" | "terminal"
-	TimestampUnix int64   `json:"timestamp_unix"`
-	NodeID        string  `json:"node_id"`
-	NodeName      string  `json:"node_name"`
-	IsSelf        bool    `json:"is_self"`
-	IsPartner     bool    `json:"is_partner"`
-	Provider      string  `json:"provider"`
-	Model         string  `json:"model,omitempty"`
-	Protocol      string  `json:"protocol"`
-	StatusCode    int     `json:"status_code"`
-	DurationMs    int64   `json:"duration_ms"`
-	RemainingPct  float64 `json:"remaining_pct,omitempty"`
-	WasFailover   bool    `json:"was_failover,omitempty"`
+	ID              string  `json:"id"`
+	SessionID       string  `json:"session_id,omitempty"`
+	Source          string  `json:"source,omitempty"` // "agent" | "terminal"
+	TimestampUnix   int64   `json:"timestamp_unix"`
+	NodeID          string  `json:"node_id"`
+	NodeName        string  `json:"node_name"`
+	IsSelf          bool    `json:"is_self"`
+	IsPartner       bool    `json:"is_partner"`
+	Provider        string  `json:"provider"`
+	Model           string  `json:"model,omitempty"`
+	Protocol        string  `json:"protocol"`
+	StatusCode      int     `json:"status_code"`
+	DurationMs      int64   `json:"duration_ms"`
+	RemainingPct    float64 `json:"remaining_pct,omitempty"`
+	HasRemainingPct bool    `json:"has_remaining_pct,omitempty"`
+	WasFailover     bool    `json:"was_failover,omitempty"`
+}
+
+// OutboundStartEvent notifies turn attribution aggregators that a session-scoped
+// gateway request has started so the settle barrier tracks in-flight requests accurately.
+type OutboundStartEvent struct {
+	SessionID string `json:"session_id,omitempty"`
+	Source    string `json:"source,omitempty"`
 }
 
 // OutboundActivity summarizes live in-flight and recent outbound quota attribution.

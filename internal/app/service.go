@@ -538,6 +538,9 @@ func (s *AppService) Shutdown() error {
 		_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
 	}
 	s.releaseKernelLock()
+	// Wait for any in-flight asynchronous saveCurrentConfig() to finish flushing and closing temp files.
+	s.saveMu.Lock()
+	s.saveMu.Unlock() //nolint:staticcheck // SA2001: intentional barrier waiting for in-flight saveCurrentConfig
 	return nil
 }
 
@@ -1420,6 +1423,13 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 	}
 	s.mu.Unlock()
 
+	if !wasFailover && strings.TrimSpace(meta.SessionID) != "" {
+		s.eventBus.Publish("outbound_start", quota.OutboundStartEvent{
+			SessionID: meta.SessionID,
+			Source:    meta.Source,
+		})
+	}
+
 	snap := s.buildSnapshot()
 	s.emit("mesh:outbound_updated", snap.Outbound)
 	s.emit("mesh:peers_updated", snap)
@@ -1459,6 +1469,7 @@ func (s *AppService) trackOutboundRequest(cand gateway.RouteCandidate, meta gate
 				}
 				if remainingPct >= 0 {
 					rec.RemainingPct = remainingPct
+					rec.HasRemainingPct = true
 				}
 				completedRec = &rec
 				// Prepend newest record and cap ring buffer at maxRecentOutboundRecords.

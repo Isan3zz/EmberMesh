@@ -33,6 +33,10 @@ type Session struct {
 	ptmx gopty.Pty
 	cmd  *gopty.Cmd
 
+	waitOnce sync.Once
+	waitDone chan struct{}
+	waitErr  error
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -99,7 +103,14 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		"TERM":      "xterm-256color",
 		"COLORTERM": "truecolor",
 	}
+	var dropKeys []string
 	if opts.InjectSessionEnv && opts.GatewayBaseURL != "" && opts.SessionID != "" {
+		// Drop host provider keys so embedded terminal agents cannot leak to host credentials.
+		dropKeys = []string{
+			"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+			"OPENAI_API_KEY", "OPENAI_BASE_URL",
+			"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
+		}
 		// Use ~term suffix so gateway shares thread routing policy while isolating terminal attribution!
 		termBase := strings.TrimRight(opts.GatewayBaseURL, "/") + "/_s/" + opts.SessionID + "~term"
 		overrides["ANTHROPIC_BASE_URL"] = termBase
@@ -113,17 +124,29 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	for k, v := range opts.ExtraEnv {
 		overrides[k] = v
 	}
-	cmd.Env = harness.ScrubEnv(os.Environ(), nil, overrides)
+	cmd.Env = harness.ScrubEnv(os.Environ(), dropKeys, overrides)
 
 	if err := cmd.Start(); err != nil {
 		_ = ptmx.Close()
 		return nil, fmt.Errorf("pty cmd.Start(%s): %w", shell, err)
 	}
 
-	return &Session{
-		ptmx: ptmx,
-		cmd:  cmd,
-	}, nil
+	s := &Session{
+		ptmx:     ptmx,
+		cmd:      cmd,
+		waitDone: make(chan struct{}),
+	}
+	go s.reap()
+	return s, nil
+}
+
+func (s *Session) reap() {
+	s.waitOnce.Do(func() {
+		if s.cmd != nil {
+			s.waitErr = s.cmd.Wait()
+		}
+		close(s.waitDone)
+	})
 }
 
 func (s *Session) Read(p []byte) (int, error) {
@@ -142,10 +165,11 @@ func (s *Session) Resize(cols, rows int) error {
 }
 
 func (s *Session) Wait() error {
-	if s == nil || s.cmd == nil {
+	if s == nil || s.waitDone == nil {
 		return nil
 	}
-	return s.cmd.Wait()
+	<-s.waitDone
+	return s.waitErr
 }
 
 func (s *Session) Close() error {

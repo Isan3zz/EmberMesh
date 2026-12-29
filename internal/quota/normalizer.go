@@ -443,9 +443,12 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 	signals := auth.Quota.Signals
 	observedAt := auth.Quota.ObservedAt
 
+	hasActive := activeSnap != nil && len(activeSnap.Windows) > 0
+	activeNewer := hasActive && !activeSnap.FetchedAt.IsZero() && (observedAt.IsZero() || activeSnap.FetchedAt.After(observedAt))
+
 	// Start with active poll windows if available as baseline percentages.
 	winMap := make(map[string]QuotaWindow, 2)
-	if activeSnap != nil && len(activeSnap.Windows) > 0 {
+	if hasActive {
 		for _, w := range applyTimeRecovery(cloneWindows(activeSnap.Windows), now) {
 			winMap[w.ID] = w
 		}
@@ -455,8 +458,8 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 		}
 	}
 
-	// Overlay passive Anthropic-Ratelimit-Unified-* signals (authoritative for instant fuse).
-	if len(signals) > 0 {
+	// Overlay passive Anthropic-Ratelimit-Unified-* signals only when not superseded by a newer active poll snapshot.
+	if len(signals) > 0 && !activeNewer {
 		unifiedStatus := strings.ToLower(lookupSignal(signals, "Anthropic-Ratelimit-Unified-Status"))
 		unifiedReset, _ := strconv.ParseInt(lookupSignal(signals, "Anthropic-Ratelimit-Unified-Reset"), 10, 64)
 

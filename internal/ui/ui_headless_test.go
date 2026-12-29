@@ -46,6 +46,10 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 
 	ctrl := NewController(svc, iconBytes, false)
 	ctrl.BindHooks(hooks)
+	t.Cleanup(func() {
+		ctrl.stopPolicyTunerTimer()
+		ctrl.stopAccountsOAuthPoll()
+	})
 
 	page := ui.NewPage(ctrl.PageConfig())
 	driver, err := vapp.NewDriver(desktop.Configure(page, ctrl.AttachWindowSync(vapp.Config{

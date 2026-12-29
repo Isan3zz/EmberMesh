@@ -49,10 +49,6 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 	sp := c.studioPalette()
 	cfg := c.state.Config
-	if c.br != nil {
-		cfg = c.br.GetConfig()
-		c.state.Config = cfg
-	}
 	snap := c.state.Snapshot
 
 	patchPolicy := func(patch emapp.HostPolicyPatch) {
@@ -181,7 +177,7 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 						}
 					})
 					if emui.ToolbarIconBtn(pal, emui.IconClose, 13, "关闭设置", false, false).Clicked() {
-						c.state.ShowSettingsModal = false
+						c.closeSettingsModal()
 					}
 				})
 				ui.Row().FillWidth().Height(1).Background(pal.BorderSubtle)
@@ -189,7 +185,7 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 					if c.settingsHost == nil {
 						return
 					}
-					onClose := func() { c.state.ShowSettingsModal = false }
+					onClose := func() { c.closeSettingsModal() }
 					if c.state.SettingsTab == SettingsTabAccounts {
 						c.settingsHost.RenderAccounts(pal, onClose)
 					} else {
