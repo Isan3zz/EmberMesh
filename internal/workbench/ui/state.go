@@ -12,6 +12,7 @@ import (
 	"embermesh/internal/config"
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
+	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
 )
 
@@ -169,6 +170,7 @@ type ChatMessage struct {
 	ThinkingDurationMs  int64
 	StartedAt           time.Time
 	Text                string
+	Attachments         []harness.Attachment
 	ModelApplied        string
 	Effort              string
 	Tools               []ToolCardItem
@@ -206,8 +208,8 @@ type ComplianceRequest struct {
 type StudioHooks struct {
 	ListBranches          func(projectPath string) []string
 	CreateOrImportProject func(isCreate bool, name, dirPath string, initGit bool, initBranch string) (store.Project, error)
-	MaterializeAndSend    func(agentKind string, draft DraftChatState, text string) (*store.ThreadMeta, error)
-	SendPrompt            func(thread store.ThreadMeta, text string) error
+	MaterializeAndSend    func(agentKind string, draft DraftChatState, text string, attachments []harness.Attachment) (*store.ThreadMeta, error)
+	SendPrompt            func(thread store.ThreadMeta, text string, attachments []harness.Attachment) error
 	SwitchModel           func(thread store.ThreadMeta, model string) error
 	RespondPermission     func(threadID, requestID string, allow, remember bool) error
 	InterruptThread       func(threadID string) error
@@ -215,6 +217,7 @@ type StudioHooks struct {
 	ForkThread            func(thread store.ThreadMeta) (*store.ThreadMeta, error)
 	OpenInIDE             func(workDir string) error
 	PickDirectory         func(title, initialDir string) (string, error)
+	PickFiles             func(title string) ([]string, error)
 	HighlightCode         func(language, line string, dst []markdown.CodeRun) []markdown.CodeRun
 	RenderDiffPane        func(pal emui.EmberPalette, thread *store.ThreadMeta)
 	RenderTerminalPane    func(pal emui.EmberPalette, thread *store.ThreadMeta)
@@ -242,8 +245,10 @@ type StudioState struct {
 	LoadedThreads         map[string]bool
 	MessagesByThread      map[string][]*ChatMessage
 
-	ComposerText string
-	BranchSearch string
+	ComposerText         string
+	ComposerAttachments  []harness.Attachment
+	ComposerPickingFiles bool
+	BranchSearch         string
 
 	SidebarOpen  bool
 	DiffOpen     bool

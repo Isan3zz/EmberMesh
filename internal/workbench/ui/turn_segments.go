@@ -1,6 +1,10 @@
 package ui
 
-import "time"
+import (
+	"time"
+
+	"embermesh/internal/workbench/harness"
+)
 
 // CollapseOpenThinking freezes duration and collapses non-user-toggled thinking segments.
 func (m *ChatMessage) CollapseOpenThinking(now time.Time) {
@@ -265,6 +269,9 @@ func (m *ChatMessage) CloneForFork() *ChatMessage {
 		for ti := range cp.Tools {
 			cp.Tools[ti].Done = true
 		}
+	}
+	if len(m.Attachments) > 0 {
+		cp.Attachments = append([]harness.Attachment(nil), m.Attachments...)
 	}
 	cp.Permissions = nil
 	return &cp

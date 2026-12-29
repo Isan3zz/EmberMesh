@@ -169,8 +169,9 @@ func Open(appDataDir string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) RootDir() string    { return s.rootDir }
-func (s *Store) RuntimeDir() string { return s.runtimeDir }
+func (s *Store) RootDir() string        { return s.rootDir }
+func (s *Store) RuntimeDir() string     { return s.runtimeDir }
+func (s *Store) AttachmentsDir() string { return filepath.Join(s.rootDir, "attachments") }
 
 // CleanupRuntimeDir removes all files/subdirectories inside <AppDataDir>/studio/runtime/.
 func (s *Store) CleanupRuntimeDir() error {

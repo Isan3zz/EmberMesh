@@ -31,9 +31,11 @@ type BinaryStatus struct {
 }
 
 type Attachment struct {
-	Kind string `json:"kind"` // "file" | "image"
-	Path string `json:"path"`
-	Name string `json:"name,omitempty"`
+	Kind      string `json:"kind"` // "file" | "image"
+	Path      string `json:"path"`
+	Name      string `json:"name,omitempty"`
+	MimeType  string `json:"mime_type,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
 }
 
 type StartOptions struct {

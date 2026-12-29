@@ -137,7 +137,7 @@ func TestStudioServiceHydratesRoutesSingleflightAndRollback(t *testing.T) {
 			return nil, exec.ErrNotFound
 		},
 	})
-	if _, err := svc.materializeAndSend("antigravity", wbui.DraftChatState{RouteScope: "failover"}, "hello"); !errors.Is(err, exec.ErrNotFound) {
+	if _, err := svc.materializeAndSend("antigravity", wbui.DraftChatState{RouteScope: "failover"}, "hello", nil); !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("expected exec.ErrNotFound, got %v", err)
 	}
 	if len(st.ListThreads("")) != 1 {
@@ -197,7 +197,7 @@ func TestStudioServiceInterruptHandshakeAndWatchdogFallback(t *testing.T) {
 		},
 	})
 	sendErrCh := make(chan error, 1)
-	go func() { sendErrCh <- svc.sendPrompt(th1, "hello") }()
+	go func() { sendErrCh <- svc.sendPrompt(th1, "hello", nil) }()
 	<-startEntered
 	if err := svc.interruptThread(th1.ID); err != nil {
 		t.Fatalf("interruptThread during handshake: %v", err)
@@ -223,7 +223,7 @@ func TestStudioServiceInterruptHandshakeAndWatchdogFallback(t *testing.T) {
 			return stuckHandle, nil
 		},
 	})
-	if err := svc.sendPrompt(th2, "hang forever"); err != nil {
+	if err := svc.sendPrompt(th2, "hang forever", nil); err != nil {
 		t.Fatalf("sendPrompt stuck thread: %v", err)
 	}
 	if err := svc.interruptThread(th2.ID); err != nil {

@@ -25,10 +25,12 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 		ui.Column().MaxWidth(studioReadingMaxW).FillWidth().Radius(18).
 			Background(sp.BgComposer).Border(1, sp.LineDefault).
 			Children(func() {
+				c.renderComposerAttachments(sp)
+
 				// Seamless borderless multiline input area inside rounded-16 Composer Card
 				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
 					c.composerID = ui.ID()
-					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的改动，或输入 @ 引用 Worktree 文件…", ui.WithID(c.composerID)).
+					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的任务，或点击 + 上传文件与图片…", ui.WithID(c.composerID)).
 						FillWidth().Height(58).FontSize(13.5).
 						Background(sp.BgComposer).Border(0, gfx.Color{})
 				})
@@ -36,19 +38,19 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 				// Bottom toolbar row
 				ui.Row().FillWidth().PadX(12).PadTop(4).PadBottom(10).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 					ui.Row().Items(ui.Center).Gap(5).Children(func() {
+						addBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
+							Hit(ui.ID(), "添加文件或图片").
+							Tooltip("上传文件或图片（支持拖拽与 Ctrl+V 粘贴截图）").
+							Hover(ui.Look{}.Background(sp.BgHover))
+						addBtn.Children(func() {
+							ui.Icon(IconPlus).Size(14, 14).Color(sp.Ink2)
+						})
+						if addBtn.Clicked() {
+							c.browseComposerAttachments()
+						}
+
 						c.renderUnifiedComputeSelector(pal, sp)
 						c.renderPermissionModePill(sp)
-
-						atBtn := ui.Row().Size(26, 26).Center().Radius(7).Shrink(0).
-							Hit(ui.ID(), "插入文件引用").
-							Tooltip("插入 @ 引用 Worktree 文件").
-							Hover(ui.Look{}.Background(sp.BgHover))
-						atBtn.Children(func() {
-							ui.Text("@").FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2)
-						})
-						if atBtn.Clicked() {
-							c.state.ComposerText += "@"
-						}
 					})
 
 					ui.Row().Items(ui.Center).Gap(6).Shrink(0).Children(func() {
@@ -109,7 +111,7 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 		return
 	}
 
-	disabled := strings.TrimSpace(c.state.ComposerText) == ""
+	disabled := strings.TrimSpace(c.state.ComposerText) == "" && len(c.state.ComposerAttachments) == 0
 	bg := sp.BtnPrimaryBg
 	fg := sp.BtnPrimaryFg
 	if disabled {

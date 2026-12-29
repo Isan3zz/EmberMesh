@@ -481,10 +481,13 @@ func (c *StudioController) renderThreadMessages(pal emui.EmberPalette, sp Studio
 func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPalette, th *store.ThreadMeta, m *ChatMessage) {
 	if m.Role == "user" {
 		ui.Row().FillWidth().Justify(ui.End).Children(func() {
-			ui.Column().MaxWidth(580).PadX(16).PadY(10).Radius(16).
+			ui.Column().MaxWidth(580).PadX(16).PadY(10).Radius(16).Gap(6).
 				Background(sp.BgUserBubble).Border(1, sp.LineSubtle).
 				Children(func() {
-					ui.Wrap(m.Text).FontSize(14).LineHeight(22).Color(sp.Ink1)
+					c.renderMessageAttachments(sp, m.Attachments)
+					if strings.TrimSpace(m.Text) != "" {
+						ui.Wrap(m.Text).FontSize(14).LineHeight(22).Color(sp.Ink1)
+					}
 				})
 		})
 		return

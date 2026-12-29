@@ -415,6 +415,10 @@ func (s *acpSession) callRPCInternal(ctx context.Context, method string, params 
 }
 
 func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
+	prepared, err := prepareAttachments(input.Attachments, true)
+	if err != nil {
+		return err
+	}
 	if m := strings.TrimSpace(input.Model); m != "" {
 		s.stateMu.Lock()
 		curModel := s.model
@@ -476,13 +480,45 @@ func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 		UserText: input.Text,
 	})
 
+	promptBlocks := make([]map[string]any, 0, len(prepared)+1)
+	for _, item := range prepared {
+		switch {
+		case item.IsImage:
+			promptBlocks = append(promptBlocks, map[string]any{
+				"type":     "image",
+				"mimeType": item.MimeType,
+				"data":     item.ImageBase64,
+			})
+		case item.HasInlineText:
+			promptBlocks = append(promptBlocks, map[string]any{
+				"type": "resource",
+				"resource": map[string]any{
+					"uri":      filePathToURI(item.Path),
+					"mimeType": item.MimeType,
+					"text":     item.InlineText,
+				},
+			})
+		default:
+			promptBlocks = append(promptBlocks, map[string]any{
+				"type":     "resource_link",
+				"uri":      filePathToURI(item.Path),
+				"name":     item.Name,
+				"mimeType": item.MimeType,
+			})
+		}
+	}
+	if strings.TrimSpace(input.Text) != "" || len(promptBlocks) == 0 {
+		promptBlocks = append(promptBlocks, map[string]any{
+			"type": "text",
+			"text": input.Text,
+		})
+	}
+
 	// Run session/prompt asynchronously so callers are not blocked while permission callbacks arrive.
 	go func() {
 		res, err := s.callRPCInternal(s.sessCtx, "session/prompt", map[string]any{
 			"sessionId": sid,
-			"prompt": []map[string]any{
-				{"type": "text", "text": input.Text},
-			},
+			"prompt":    promptBlocks,
 		}, true)
 
 		s.stateMu.Lock()

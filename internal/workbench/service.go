@@ -389,12 +389,21 @@ func (s *StudioService) forkThread(src store.ThreadMeta) (*store.ThreadMeta, err
 	return &forked, nil
 }
 
-func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string) (*store.ThreadMeta, error) {
+func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftChatState, text string, attachments []harness.Attachment) (*store.ThreadMeta, error) {
 	if s.st == nil {
 		return nil, errors.New("studio store unavailable")
 	}
 
 	title := cleanInitialThreadTitle(text)
+	if strings.TrimSpace(text) == "" && len(attachments) > 0 {
+		name := strings.TrimSpace(attachments[0].Name)
+		if name == "" {
+			name = filepath.Base(attachments[0].Path)
+		}
+		if name != "" && name != "." {
+			title = cleanInitialThreadTitle("附件: " + name)
+		}
+	}
 	threadID := store.NewID("thr")
 
 	var workDir, workBranch string
@@ -454,6 +463,7 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 	// starting/streaming the agent turn so the user message is guaranteed to render above
 	// the assistant's reply (and gives instant visual feedback while the model thinks).
 	thCopy := th
+	attCopy := append([]harness.Attachment(nil), attachments...)
 	userTurnID := store.NewID("turn")
 	s.withCtrl(func(c *wbui.StudioController) {
 		c.PostUI(func() {
@@ -462,15 +472,18 @@ func (s *StudioService) materializeAndSend(agentKind string, draft wbui.DraftCha
 			c.State().LoadedThreads[thCopy.ID] = true
 			c.State().RunningThreads[thCopy.ID] = true
 			c.State().MessagesByThread[thCopy.ID] = append(c.State().MessagesByThread[thCopy.ID], &wbui.ChatMessage{
-				TurnID: userTurnID,
-				Role:   "user",
-				Text:   text,
+				TurnID:      userTurnID,
+				Role:        "user",
+				Text:        text,
+				Attachments: attCopy,
 			})
 		})
 	})
 
-	s.maybeAutoSummarizeTitle(thCopy, text, "", 2500*time.Millisecond)
-	if err := s.sendPrompt(th, text); err != nil {
+	if strings.TrimSpace(text) != "" {
+		s.maybeAutoSummarizeTitle(thCopy, text, "", 2500*time.Millisecond)
+	}
+	if err := s.sendPrompt(th, text, attachments); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			_ = s.st.DeleteThread(th.ID)
 			_ = s.deleteThreadWorkspace(th)
@@ -615,7 +628,7 @@ func (s *StudioService) ensureSession(ctx context.Context, th store.ThreadMeta) 
 	return handle, nil
 }
 
-func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
+func (s *StudioService) sendPrompt(th store.ThreadMeta, text string, attachments []harness.Attachment) error {
 	if s.st != nil {
 		if latest, ok := s.st.GetThread(th.ID); ok {
 			th = latest
@@ -657,7 +670,10 @@ func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
 	}
 	turnID := store.NewID("turn")
 	s.attr.BeginTurn(th.SessionID, turnID)
-	s.appendStoredPayload(th.ID, "user_message", turnID, 0, time.Now().Unix(), wbui.StoredUserMessage{Text: text})
+	s.appendStoredPayload(th.ID, "user_message", turnID, 0, time.Now().Unix(), wbui.StoredUserMessage{
+		Text:        text,
+		Attachments: attachments,
+	})
 
 	if err := handle.SendPrompt(promptCtx, harness.PromptInput{
 		TurnID:         turnID,
@@ -665,6 +681,7 @@ func (s *StudioService) sendPrompt(th store.ThreadMeta, text string) error {
 		Model:          th.Model,
 		Effort:         th.Effort,
 		PermissionMode: harness.PermissionMode(th.PermissionMode),
+		Attachments:    attachments,
 	}); err != nil {
 		clearRunningOnErr()
 		return err
