@@ -412,10 +412,7 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 		{"梳理核心模块结构", fmt.Sprintf("快速梳理 %s 的目录与核心调用链，整理一份简洁阅读路径。", projName)},
 	}
 
-	accent := sp.Ink1
-	if ag.StudioAccent != nil {
-		accent = ag.StudioAccent(sp)
-	}
+	accent := c.agentAccentColor(sp, ag.Kind)
 
 	ui.Column().Grow(1).FillWidth().Center().PadX(24).Children(func() {
 		ui.Column().MaxWidth(540).FillWidth().Items(ui.Center).Gap(16).Children(func() {

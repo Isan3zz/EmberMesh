@@ -212,6 +212,7 @@ func (c *StudioController) hasBlockingModal() bool {
 	return c.state.ShowSettingsModal ||
 		c.state.ShowNewProjectDlg ||
 		c.state.ShowAddAgentDlg ||
+		c.state.AgentMgr.ColorDlgOpen ||
 		c.state.ShowCloseConfirm ||
 		c.state.PendingCompliance != nil
 }

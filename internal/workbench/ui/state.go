@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/markdown"
 
 	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
+	"embermesh/internal/cpa"
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
 	"embermesh/internal/workbench/harness"
@@ -203,11 +205,48 @@ type ComplianceRequest struct {
 	Scope       string
 }
 
+// AgentManagerState holds ephemeral UI state for the '+' local Agent scan, login/sync,
+// enablement modal, and its standalone per-agent session accent color popup dialog.
+type AgentManagerState struct {
+	Scanning         bool
+	ScanSeq          uint64
+	BinaryStatuses   map[string]harness.BinaryStatus // agentKind -> latest probe status
+	LocalCreds       []cpa.CredentialSummary
+	DetectedAuths    []cpa.DetectedLocalAuth
+	Selected         map[string]*bool // stable *bool per agentKind for ui.Checkbox
+	SelectionInited  bool
+	BusyAction       bool
+	SyncingAgentKind string
+	ErrorText        string
+	NoticeText       string
+	NoticeOK         bool
+
+	// Active inline OAuth flow inside Agent Manager modal
+	OAuthAgentKind   string
+	OAuth            *cpa.OAuthStartResult
+	OAuthStatus      string
+	OAuthCallbackURL string
+	OAuthCopiedURL   bool
+	OAuthCopiedCode  bool
+
+	// Collapsible custom ACP registration section inside the Agent Manager modal
+	ShowCustomACPForm bool
+
+	// Standalone per-agent session accent color popup dialog
+	ColorDlgOpen      bool
+	ColorDlgAgentKind string
+	ColorDlgDraft     gfx.Color
+	ColorDlgHexInput  string
+	ColorDlgLastHex   string
+	ColorDlgPicker    ui.ColorPickerState
+}
+
 // StudioHooks connects Phase 2 (Harness), Phase 3 (Worktree/Diff/Terminal), and Phase 4 (ACP/Hunk)
 // engines cleanly into the Viva Studio shell without coupling UI layout to backend implementations.
 type StudioHooks struct {
 	ListBranches          func(projectPath string) []string
 	CreateOrImportProject func(isCreate bool, name, dirPath string, initGit bool, initBranch string) (store.Project, error)
+	DetectAgents          func() map[string]harness.BinaryStatus
 	MaterializeAndSend    func(agentKind string, draft DraftChatState, text string, attachments []harness.Attachment) (*store.ThreadMeta, error)
 	SendPrompt            func(thread store.ThreadMeta, text string, attachments []harness.Attachment) error
 	SwitchModel           func(thread store.ThreadMeta, model string) error
@@ -230,9 +269,13 @@ type StudioState struct {
 	Snapshot *emapp.MeshSnapshot
 	Config   config.Config
 
-	ActiveAgentKind string
-	ActiveThreadID  string // empty => Direct New Chat Draft page
-	Draft           DraftChatState
+	ActiveAgentKind      string
+	ActiveThreadID       string // empty => Direct New Chat Draft page
+	Draft                DraftChatState
+	AgentRailInitialized bool
+	EnabledAgentKinds    []string
+	AgentAccentColors    map[string]string
+	AgentMgr             AgentManagerState
 
 	Projects              []store.Project
 	Threads               []store.ThreadMeta
@@ -330,13 +373,87 @@ func (s *StudioState) allAgents() []AgentDescriptor {
 	return agents
 }
 
+func (s *StudioState) enabledAgents() []AgentDescriptor {
+	if len(s.EnabledAgentKinds) == 0 {
+		return nil
+	}
+	enabledSet := make(map[string]bool, len(s.EnabledAgentKinds))
+	for _, k := range s.EnabledAgentKinds {
+		enabledSet[k] = true
+	}
+	all := s.allAgents()
+	out := make([]AgentDescriptor, 0, len(s.EnabledAgentKinds))
+	for _, ag := range all {
+		if enabledSet[ag.Kind] {
+			out = append(out, ag)
+		}
+	}
+	return out
+}
+
+func (s *StudioState) hasEnabledAgents() bool {
+	return len(s.enabledAgents()) > 0
+}
+
+func (s *StudioState) isAgentEnabled(kind string) bool {
+	for _, k := range s.EnabledAgentKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *StudioState) agentByKind(kind string) (AgentDescriptor, bool) {
+	for _, a := range s.allAgents() {
+		if a.Kind == kind {
+			return a, true
+		}
+	}
+	return AgentDescriptor{}, false
+}
+
 func (s *StudioState) activeAgent() AgentDescriptor {
+	enabled := s.enabledAgents()
+	for _, a := range enabled {
+		if a.Kind == s.ActiveAgentKind {
+			return a
+		}
+	}
 	for _, a := range s.allAgents() {
 		if a.Kind == s.ActiveAgentKind {
 			return a
 		}
 	}
+	if len(enabled) > 0 {
+		return enabled[0]
+	}
 	return BuiltinAgents()[0]
+}
+
+func normalizeEnabledAgentKinds(raw []string, customAgents []store.CustomAgentConfig) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(raw))
+	for _, k := range raw {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			want[trimmed] = true
+		}
+	}
+	var out []string
+	for _, b := range BuiltinAgents() {
+		if want[b.Kind] {
+			out = append(out, b.Kind)
+		}
+	}
+	for _, ag := range customAgents {
+		kind := "acp:" + ag.ID
+		if want[kind] {
+			out = append(out, kind)
+		}
+	}
+	return out
 }
 
 func (s *StudioState) activeThread() *store.ThreadMeta {
@@ -363,9 +480,13 @@ func (s *StudioState) projectByID(id string) (store.Project, bool) {
 func (s *StudioState) threadsForProject(projectID string) []store.ThreadMeta {
 	var out []store.ThreadMeta
 	for _, th := range s.Threads {
-		if th.ProjectID == projectID && !th.Archived {
-			out = append(out, th)
+		if th.Archived || th.ProjectID != projectID {
+			continue
 		}
+		if s.AgentRailInitialized && th.AgentKind != "" && !s.isAgentEnabled(th.AgentKind) {
+			continue
+		}
+		out = append(out, th)
 	}
 	return out
 }

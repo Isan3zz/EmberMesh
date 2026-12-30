@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -109,10 +110,10 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 			TintSky:          gfx.RGBA(108, 182, 232, 0.11),
 			BrandSquircleBg:  gfx.RGB(38, 35, 39),
 			BrandSquircleBd:  gfx.RGBA(255, 240, 236, 0.11),
-			AgentClaude:      gfx.RGB(217, 119, 87),  // #D97757
-			AgentCodex:       gfx.RGB(16, 163, 127),  // #10A37F
-			AgentAntigravity: gfx.RGB(59, 130, 246),  // #3B82F6
-			AgentCustom:      gfx.RGB(182, 157, 248), // #B69DF8
+			AgentClaude:      gfx.RGB(217, 119, 87), // #D97757
+			AgentCodex:       gfx.RGB(16, 163, 127), // #10A37F
+			AgentAntigravity: gfx.RGB(59, 130, 246), // #3B82F6
+			AgentCustom:      gfx.RGB(139, 92, 246), // #8B5CF6
 		}
 	}
 	return StudioPalette{
@@ -155,7 +156,7 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 		AgentClaude:      gfx.RGB(217, 119, 87), // #D97757
 		AgentCodex:       gfx.RGB(16, 163, 127), // #10A37F
 		AgentAntigravity: gfx.RGB(59, 130, 246), // #3B82F6
-		AgentCustom:      gfx.RGB(124, 58, 237), // #7C3AED
+		AgentCustom:      gfx.RGB(139, 92, 246), // #8B5CF6
 	}
 }
 
@@ -191,6 +192,51 @@ func (c *StudioController) studioPalette() StudioPalette {
 	return c.studio
 }
 
+// DefaultAgentAccentHex returns the built-in default hex accent color for an Agent kind.
+func DefaultAgentAccentHex(agentKind string) string {
+	switch agentKind {
+	case "claude":
+		return "#D97757"
+	case "codex":
+		return "#10A37F"
+	case "antigravity":
+		return "#3B82F6"
+	default:
+		return "#8B5CF6"
+	}
+}
+
+// ParseHexColor parses "#RRGGBB" or "#RGB" (leading '#' optional) into an opaque gfx.Color.
+func ParseHexColor(raw string) (gfx.Color, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return gfx.Color{}, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return gfx.Color{}, false
+	}
+	return gfx.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), true
+}
+
+// FormatHexColor formats a gfx.Color into canonical uppercase "#RRGGBB".
+func FormatHexColor(c gfx.Color) string {
+	toByte := func(ch float32) uint8 {
+		if ch <= 0 {
+			return 0
+		}
+		if ch >= 1 {
+			return 255
+		}
+		return uint8(ch*255 + 0.5)
+	}
+	return fmt.Sprintf("#%02X%02X%02X", toByte(c.Red), toByte(c.Green), toByte(c.Blue))
+}
+
 func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 	switch agentKind {
 	case "claude":
@@ -202,6 +248,24 @@ func studioAgentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
 	default:
 		return sp.AgentCustom
 	}
+}
+
+func (c *StudioController) agentAccentHex(agentKind string) string {
+	if raw := c.state.AgentAccentColors[agentKind]; raw != "" {
+		if parsed, ok := ParseHexColor(raw); ok {
+			return FormatHexColor(parsed)
+		}
+	}
+	return DefaultAgentAccentHex(agentKind)
+}
+
+func (c *StudioController) agentAccentColor(sp StudioPalette, agentKind string) gfx.Color {
+	if raw := c.state.AgentAccentColors[agentKind]; raw != "" {
+		if parsed, ok := ParseHexColor(raw); ok {
+			return parsed
+		}
+	}
+	return studioAgentAccentColor(sp, agentKind)
 }
 
 func studioWithAlpha(c gfx.Color, alpha float32) gfx.Color {

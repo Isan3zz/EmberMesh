@@ -83,6 +83,8 @@ type StudioController struct {
 	unsubBridge    func()
 	stopThemeWatch func()
 	pendingAllow   func()
+	oauthMu        sync.Mutex
+	oauthStop      context.CancelFunc
 	closeMu        sync.Mutex
 	closed         bool
 }
@@ -112,8 +114,59 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		threads = st.ListThreads("")
 		customAgents = st.ListCustomAgents()
 	}
-	if prefs.ActiveAgentKind == "" {
-		prefs.ActiveAgentKind = "claude"
+	var enabledKinds []string
+	railInit := prefs.AgentRailInitialized
+	if railInit {
+		enabledKinds = normalizeEnabledAgentKinds(prefs.EnabledAgentKinds, customAgents)
+	} else if len(threads) > 0 || len(customAgents) > 0 {
+		// Smooth auto-migration for existing users upgrading with historical threads or custom ACP agents.
+		seen := make(map[string]bool)
+		for _, th := range threads {
+			if k := strings.TrimSpace(th.AgentKind); k != "" {
+				seen[k] = true
+			}
+		}
+		for _, ag := range customAgents {
+			if id := strings.TrimSpace(ag.ID); id != "" {
+				seen["acp:"+id] = true
+			}
+		}
+		migrated := make([]string, 0, len(seen))
+		for k := range seen {
+			migrated = append(migrated, k)
+		}
+		enabledKinds = normalizeEnabledAgentKinds(migrated, customAgents)
+		railInit = true
+		if st != nil {
+			migratedKinds := append([]string(nil), enabledKinds...)
+			_ = st.UpdatePreferences(func(p *store.StudioPreferences) {
+				p.AgentRailInitialized = true
+				p.EnabledAgentKinds = migratedKinds
+			})
+		}
+	}
+
+	accentColors := make(map[string]string)
+	for k, raw := range prefs.AgentAccentColors {
+		if parsed, ok := ParseHexColor(raw); ok {
+			accentColors[k] = FormatHexColor(parsed)
+		}
+	}
+
+	activeAgentKind := prefs.ActiveAgentKind
+	if len(enabledKinds) == 0 {
+		activeAgentKind = ""
+	} else {
+		found := false
+		for _, k := range enabledKinds {
+			if k == activeAgentKind {
+				found = true
+				break
+			}
+		}
+		if !found {
+			activeAgentKind = enabledKinds[0]
+		}
 	}
 
 	c := &StudioController{
@@ -132,8 +185,11 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		state: StudioState{
 			Snapshot:              snap,
 			Config:                cfg,
-			ActiveAgentKind:       prefs.ActiveAgentKind,
+			ActiveAgentKind:       activeAgentKind,
 			ActiveThreadID:        prefs.ActiveThreadID,
+			AgentRailInitialized:  railInit,
+			EnabledAgentKinds:     enabledKinds,
+			AgentAccentColors:     accentColors,
 			Projects:              projects,
 			Threads:               threads,
 			CustomAgents:          customAgents,
@@ -163,10 +219,12 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
-	// Ensure ActiveThreadID exists and sync ActiveAgentKind to it; otherwise open Direct New Chat Draft.
-	if c.state.ActiveThreadID != "" {
+	// Ensure ActiveThreadID exists and belongs to an enabled Agent; otherwise open Direct New Chat Draft.
+	if len(enabledKinds) == 0 {
+		c.state.ActiveThreadID = ""
+	} else if c.state.ActiveThreadID != "" {
 		th := c.state.activeThread()
-		if th == nil {
+		if th == nil || (th.AgentKind != "" && !c.state.isAgentEnabled(th.AgentKind)) {
 			c.state.ActiveThreadID = ""
 		} else {
 			if th.AgentKind != "" {
@@ -625,6 +683,16 @@ func (c *StudioController) persistLayoutPrefs() {
 	if c.st == nil {
 		return
 	}
+	enabledCopy := append([]string(nil), c.state.EnabledAgentKinds...)
+	var colorsCopy map[string]string
+	if len(c.state.AgentAccentColors) > 0 {
+		colorsCopy = make(map[string]string, len(c.state.AgentAccentColors))
+		for k, v := range c.state.AgentAccentColors {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				colorsCopy[k] = v
+			}
+		}
+	}
 	_ = c.st.UpdatePreferences(func(p *store.StudioPreferences) {
 		p.ActiveAgentKind = c.state.ActiveAgentKind
 		p.ActiveThreadID = c.state.ActiveThreadID
@@ -633,6 +701,9 @@ func (c *StudioController) persistLayoutPrefs() {
 		p.TerminalHeight = termHeightFromSplitPos(c.termSplit.Pos)
 		p.DiffOpen = c.state.DiffOpen
 		p.TerminalOpen = c.state.TerminalOpen
+		p.AgentRailInitialized = c.state.AgentRailInitialized
+		p.EnabledAgentKinds = enabledCopy
+		p.AgentAccentColors = colorsCopy
 	})
 }
 
@@ -646,6 +717,7 @@ func (c *StudioController) Close() {
 	c.closed = true
 	c.closeMu.Unlock()
 
+	c.stopAgentManagerOAuthPoll()
 	if c.stopThemeWatch != nil {
 		c.stopThemeWatch()
 		c.stopThemeWatch = nil
@@ -681,13 +753,25 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" &&
-		!c.state.ShowSettingsModal && !c.state.ShowNewProjectDlg && !c.state.ShowAddAgentDlg && !c.state.ShowCloseConfirm && c.state.PendingCompliance == nil {
+	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" && !c.hasBlockingModal() {
 		c.commitRenameThread(c.state.RenamingThreadID)
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
+		if c.state.AgentMgr.ColorDlgOpen {
+			if !c.state.AgentMgr.ColorDlgPicker.Open() {
+				c.state.AgentMgr.ColorDlgOpen = false
+				c.wake.Invalidate()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			return gfx.EventResult{}
+		}
+		if c.state.ShowAddAgentDlg {
+			c.closeAgentManagerModal()
+			c.wake.Invalidate()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		if c.state.ShowSettingsModal {
 			c.closeSettingsModal()
 			c.wake.Invalidate()
@@ -1194,43 +1278,6 @@ func (c *StudioController) submitNewProject() {
 	c.state.ToastOK = true
 }
 
-func (c *StudioController) submitNewCustomAgent() {
-	name := strings.TrimSpace(c.state.NewAgentName)
-	cmd := strings.TrimSpace(c.state.NewAgentCommand)
-	if name == "" || cmd == "" {
-		c.state.NewAgentError = "请填写 Agent 名称与启动命令"
-		return
-	}
-	var args []string
-	if rawArgs := strings.TrimSpace(c.state.NewAgentArgs); rawArgs != "" {
-		args = strings.Fields(rawArgs)
-	}
-	ag := store.CustomAgentConfig{
-		Name:         name,
-		Command:      cmd,
-		Args:         args,
-		ProviderHint: c.state.NewAgentProviderHint,
-	}
-	if c.st != nil {
-		saved, err := c.st.UpsertCustomAgent(ag)
-		if err != nil {
-			c.state.NewAgentError = err.Error()
-			return
-		}
-		ag = saved
-		c.state.CustomAgents = c.st.ListCustomAgents()
-	} else {
-		ag.ID = store.NewID("acp")
-		c.state.CustomAgents = append(c.state.CustomAgents, ag)
-	}
-	c.state.ShowAddAgentDlg = false
-	c.state.NewAgentError = ""
-	c.state.NewAgentName = ""
-	c.state.NewAgentCommand = ""
-	c.state.NewAgentArgs = ""
-	c.switchAgent("acp:" + ag.ID)
-}
-
 func (c *StudioController) sendComposerMessage() {
 	if th := c.state.activeThread(); th != nil && c.state.RunningThreads[th.ID] {
 		return
@@ -1550,6 +1597,11 @@ func (c *StudioController) renderRoot() {
 			ui.Row().Grow(1).FillWidth().Children(func() {
 				c.renderAgentRail()
 				ui.Column().Width(1).FillHeight().Background(sp.LineSubtle)
+
+				if !c.state.hasEnabledAgents() {
+					c.renderNoAgentsEmptyStage(pal, sp)
+					return
+				}
 
 				ui.Row().Grow(1).FillHeight().Children(func() {
 					if c.state.SidebarOpen {

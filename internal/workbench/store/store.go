@@ -84,15 +84,18 @@ type PendingCleanupEntry struct {
 
 // StudioPreferences stores purely local workbench layout & default preferences.
 type StudioPreferences struct {
-	PreferredShell      string  `json:"preferred_shell,omitempty"` // "studio" | "dashboard"
-	ActiveAgentKind     string  `json:"active_agent_kind,omitempty"`
-	ActiveThreadID      string  `json:"active_thread_id,omitempty"`
-	SidebarWidth        float32 `json:"sidebar_width,omitempty"`
-	DiffWidth           float32 `json:"diff_width,omitempty"`
-	TerminalHeight      float32 `json:"terminal_height,omitempty"`
-	DiffOpen            bool    `json:"diff_open"`
-	TerminalOpen        bool    `json:"terminal_open"`
-	DefaultWorktreeRoot string  `json:"default_worktree_root,omitempty"`
+	PreferredShell       string            `json:"preferred_shell,omitempty"` // "studio" | "dashboard"
+	ActiveAgentKind      string            `json:"active_agent_kind,omitempty"`
+	ActiveThreadID       string            `json:"active_thread_id,omitempty"`
+	SidebarWidth         float32           `json:"sidebar_width,omitempty"`
+	DiffWidth            float32           `json:"diff_width,omitempty"`
+	TerminalHeight       float32           `json:"terminal_height,omitempty"`
+	DiffOpen             bool              `json:"diff_open"`
+	TerminalOpen         bool              `json:"terminal_open"`
+	DefaultWorktreeRoot  string            `json:"default_worktree_root,omitempty"`
+	AgentRailInitialized bool              `json:"agent_rail_initialized,omitempty"`
+	EnabledAgentKinds    []string          `json:"enabled_agent_kinds,omitempty"`
+	AgentAccentColors    map[string]string `json:"agent_accent_colors,omitempty"` // agentKind -> "#RRGGBB"
 }
 
 // Index is persisted atomically at <AppDataDir>/studio/index.json.
@@ -586,7 +589,18 @@ func (s *Store) RemovePendingCleanup(worktreeDir string) error {
 func (s *Store) Preferences() StudioPreferences {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.index.Preferences
+	p := s.index.Preferences
+	if len(p.EnabledAgentKinds) > 0 {
+		p.EnabledAgentKinds = append([]string(nil), p.EnabledAgentKinds...)
+	}
+	if len(p.AgentAccentColors) > 0 {
+		cp := make(map[string]string, len(p.AgentAccentColors))
+		for k, v := range p.AgentAccentColors {
+			cp[k] = v
+		}
+		p.AgentAccentColors = cp
+	}
+	return p
 }
 
 func (s *Store) UpdatePreferences(fn func(*StudioPreferences)) error {

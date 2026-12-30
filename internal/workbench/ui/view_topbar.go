@@ -18,7 +18,10 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 	sp := c.studioPalette()
 	leading, trailing := ui.TitlebarInsets()
 	snap := c.state.Snapshot
-	ag := c.state.activeAgent()
+	breadcrumb := "未启用 Agent"
+	if c.state.hasEnabledAgents() {
+		breadcrumb = c.state.activeAgent().Name
+	}
 
 	ui.Row().FillWidth().Height(StudioTitlebarH).
 		PadLeft(leading + 12).PadRight(trailing + 10).
@@ -34,7 +37,7 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 					})
 				ui.Text("EmberMesh").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
 				ui.Text("/").FontSize(12.5).Color(sp.Ink4)
-				ui.Text(ag.Name).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
+				ui.Text(breadcrumb).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 
 				if snap != nil && len(snap.PendingComplianceNodeIDs) > 0 {
 					c.renderPendingCompliancePill(sp, snap.PendingComplianceNodeIDs)
