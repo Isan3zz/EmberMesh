@@ -108,7 +108,7 @@ tasks:
   lint:go:cross-vet:
     summary: Runs cross-OS go vet (CGO_ENABLED=0) covering Windows, Linux, and macOS pure-Go packages
     vars:
-      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets ./internal/workbench/bridge ./internal/workbench/store ./internal/workbench/procutil ./internal/workbench/harness ./internal/workbench/worktree ./internal/workbench/pty ./build/windows/patchres"
+      DARWIN_PURE_PKGS: "./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/fssec ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets ./internal/workbench ./internal/workbench/bridge ./internal/workbench/domain ./internal/workbench/store ./internal/workbench/procutil ./internal/workbench/harness ./internal/workbench/worktree ./internal/workbench/pty ./build/windows/patchres"
     cmds:
       - CGO_ENABLED=0 GOOS=windows go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
       - CGO_ENABLED=0 GOOS=linux go vet -tags "{{.TS_PRUNE_TAGS}}" ./...
