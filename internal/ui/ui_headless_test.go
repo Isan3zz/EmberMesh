@@ -1003,7 +1003,7 @@ func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 	theme, pal := BuildTheme(true)
 	var wake vapp.Invalidator
 	renderTab := "accounts"
-	var closeFn func() = func() {}
+	closeFn := func() {}
 
 	page := ui.NewPage(ui.PageConfig{
 		View: func() {
