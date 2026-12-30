@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/gofrs/flock"
+
+	"embermesh/internal/fssec"
 )
 
 const (
@@ -64,7 +66,7 @@ func (k *KernelLock) TryAcquire() (bool, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, fmt.Errorf("create kernel lock dir: %w", err)
 	}
-	_ = RestrictDirToCurrentUser(dir)
+	_ = fssec.RestrictDirToCurrentUser(dir)
 
 	fl := flock.New(k.path)
 	locked, err := fl.TryLock()
@@ -120,7 +122,7 @@ func WriteRuntimeInfo(dataDir string, info RuntimeInfo) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
-	if err := RestrictDirToCurrentUser(dataDir); err != nil {
+	if err := fssec.RestrictDirToCurrentUser(dataDir); err != nil {
 		return fmt.Errorf("restrict data dir permissions: %w", err)
 	}
 
@@ -149,14 +151,14 @@ func WriteRuntimeInfo(dataDir string, info RuntimeInfo) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("close temp runtime file: %w", err)
 	}
-	if err := RestrictFileToCurrentUser(tmpPath); err != nil {
+	if err := fssec.RestrictFileToCurrentUser(tmpPath); err != nil {
 		return fmt.Errorf("restrict temp runtime file permissions: %w", err)
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return fmt.Errorf("rename runtime info: %w", err)
 	}
 	cleanupTmp = false
-	if err := RestrictFileToCurrentUser(targetPath); err != nil {
+	if err := fssec.RestrictFileToCurrentUser(targetPath); err != nil {
 		return fmt.Errorf("restrict runtime info permissions: %w", err)
 	}
 	return nil

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +29,10 @@ const AppVersion = "0.1.0"
 
 const ErrComplianceConfirmRequired = "COMPLIANCE_CONFIRM_REQUIRED"
 
+// ErrComplianceRequired is returned when switching to an unapproved external peer
+// without explicit user confidentiality confirmation (PRD U-03).
+var ErrComplianceRequired = errors.New(ErrComplianceConfirmRequired)
+
 const statsFlushDebounce = 10 * time.Second
 
 // RuntimeHooks bridges AppService events, tray updates, window controls, and browser launch
@@ -46,15 +50,6 @@ type RuntimeHooks struct {
 	SetMiniMode        func(mini bool)
 	SetPinned          func(pinned bool)
 	HideWindow         func()
-}
-
-type AppInfo struct {
-	Name       string `json:"name"`
-	Version    string `json:"version"`
-	OS         string `json:"os"`
-	Arch       string `json:"arch"`
-	ConfigDir  string `json:"config_dir"`
-	GatewayURL string `json:"gateway_url"`
 }
 
 type MeshSnapshot struct {
@@ -79,6 +74,91 @@ type MeshSnapshot struct {
 	Stats                    config.LocalContributionStats         `json:"stats"`
 	LastFailover             *quota.FailoverEvent                  `json:"last_failover,omitempty"`
 	UpdatedAtUnix            int64                                 `json:"updated_at_unix"`
+}
+
+// Clone returns a deep copy of MeshSnapshot so concurrent fan-out consumers
+// (event bus, UI hooks, tray presenter) never share mutable maps, slices, or pointers.
+func (m *MeshSnapshot) Clone() *MeshSnapshot {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.ProviderRoutes != nil {
+		cp.ProviderRoutes = maps.Clone(m.ProviderRoutes)
+	}
+	if m.NodeAliases != nil {
+		cp.NodeAliases = maps.Clone(m.NodeAliases)
+	}
+	if m.PendingComplianceNodeIDs != nil {
+		cp.PendingComplianceNodeIDs = slices.Clone(m.PendingComplianceNodeIDs)
+	}
+	cp.Self = m.Self.Clone()
+	if m.Peers != nil {
+		cp.Peers = make([]quota.PeerNode, len(m.Peers))
+		for i := range m.Peers {
+			cp.Peers[i] = m.Peers[i].Clone()
+		}
+	}
+	if m.ActiveStreams != nil {
+		cp.ActiveStreams = slices.Clone(m.ActiveStreams)
+	}
+	if m.Outbound.RecentRecords != nil {
+		cp.Outbound.RecentRecords = slices.Clone(m.Outbound.RecentRecords)
+	}
+	if m.LastFailover != nil {
+		fo := *m.LastFailover
+		cp.LastFailover = &fo
+	}
+	return &cp
+}
+
+// PublicStatusSummary is the sanitized, minimal JSON payload served on unauthenticated
+// loopback GET /_embermesh/status (e.g. for Claude Code statusLine). It intentionally
+// omits MeshAuthURL, TailscaleIP, SessionID, ActiveStreams caller IDs, and NodeAliases.
+type PublicStatusSummary struct {
+	GatewayRunning bool                  `json:"gateway_running"`
+	MeshState      string                `json:"mesh_state"`
+	RoutingMode    string                `json:"routing_mode"`
+	TargetNodeID   string                `json:"target_node_id"`
+	Outbound       PublicOutboundSummary `json:"outbound"`
+	Self           PublicNodeSummary     `json:"self"`
+	Peers          []PublicNodeSummary   `json:"peers"`
+	UpdatedAtUnix  int64                 `json:"updated_at_unix"`
+}
+
+type PublicOutboundSummary struct {
+	InFlightCount      int             `json:"in_flight_count"`
+	ActiveNodeName     string          `json:"active_node_name,omitempty"`
+	ActiveIsSelf       bool            `json:"active_is_self"`
+	ActiveIsPartner    bool            `json:"active_is_partner"`
+	ActiveProvider     string          `json:"active_provider,omitempty"`
+	SessionSelfCount   int64           `json:"session_self_count"`
+	SessionRemoteCount int64           `json:"session_remote_count"`
+	NextRoute          PublicNextRoute `json:"next_route"`
+}
+
+type PublicNextRoute struct {
+	Hostname       string `json:"hostname"`
+	OwnerLabel     string `json:"owner_label,omitempty"`
+	IsSelf         bool   `json:"is_self"`
+	IsPartner      bool   `json:"is_partner"`
+	Provider       string `json:"provider,omitempty"`
+	HasCredentials bool   `json:"has_credentials"`
+}
+
+type PublicNodeSummary struct {
+	Hostname   string                  `json:"hostname"`
+	OwnerLabel string                  `json:"owner_label,omitempty"`
+	IsSelf     bool                    `json:"is_self"`
+	IsPartner  bool                    `json:"is_partner"`
+	Online     bool                    `json:"online"`
+	Providers  []PublicProviderSummary `json:"providers,omitempty"`
+}
+
+type PublicProviderSummary struct {
+	Provider     string  `json:"provider"`
+	RemainingPct float64 `json:"remaining_pct"`
+	ResetAtUnix  int64   `json:"reset_at_unix,omitempty"`
 }
 
 type HostPolicyInput struct {
@@ -116,6 +196,7 @@ type NetworkConfigInput struct {
 type AppService struct {
 	mu                 sync.RWMutex
 	saveMu             sync.Mutex
+	shutdownMu         sync.Mutex
 	cfg                config.Config
 	configDir          string
 	configPath         string
@@ -135,6 +216,7 @@ type AppService struct {
 	hooks              *RuntimeHooks
 	baseTrayIcon       []byte
 	lightTrayIcon      []byte
+	trayIcons          trayIconCache
 	lastFailover       *quota.FailoverEvent
 	gatewayReady       bool
 	cpaExitErr         string
@@ -169,7 +251,10 @@ func NewAppService(
 	hooks *RuntimeHooks,
 ) *AppService {
 	cfg.Normalize()
-	tok, _ := GenerateControlToken()
+	tok, err := GenerateControlToken()
+	if err != nil {
+		log.Printf("embermesh: initial control token generation failed: %v", err)
+	}
 	svc := &AppService{
 		cfg:              cfg,
 		configDir:        configDir,
@@ -188,10 +273,6 @@ func NewAppService(
 		outboundInFlight: make(map[uint64]outboundInFlightEntry),
 		outboundRecords:  make([]quota.OutboundRecord, 0, 15),
 	}
-
-	svc.collector = quota.NewCollector(engine, AppVersion, func() {
-		svc.emitMeshSnapshot()
-	})
 
 	svc.inbound = gateway.NewInboundHandler(gateway.InboundDeps{
 		GetConfig: func() config.Config {
@@ -267,6 +348,11 @@ func NewAppService(
 				n.ApplyPiggybackTelemetry(nodeID, provider, remainingPct, resetUnix)
 			}
 		},
+		OnPiggybackPoolTelemetry: func(nodeID, provider, poolID string, remainingPct float64, resetUnix int64) {
+			if n := svc.runtimeNode(); n != nil {
+				n.ApplyPiggybackPoolTelemetry(nodeID, provider, poolID, remainingPct, resetUnix)
+			}
+		},
 		OnFailover: func(ev quota.FailoverEvent) {
 			svc.recordFailover(ev)
 			svc.emit("mesh:failover_triggered", ev)
@@ -278,7 +364,7 @@ func NewAppService(
 		StatusHandler: func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
-			_ = json.NewEncoder(w).Encode(svc.buildSnapshot())
+			_ = json.NewEncoder(w).Encode(svc.buildPublicStatus())
 		},
 		ControlHandler: svc.ControlHandler(),
 		SessionStore:   svc.sessionStore,
@@ -308,17 +394,24 @@ func (s *AppService) runtimeCollector() *quota.Collector {
 }
 
 func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) {
+	col := quota.NewCollector(engine, AppVersion, func() {
+		s.emitMeshSnapshot()
+	})
+
 	s.mu.Lock()
 	s.node = node
 	s.engine = engine
-	s.collector = quota.NewCollector(engine, AppVersion, func() {
-		s.emitMeshSnapshot()
-	})
+	s.collector = col
+	cachePath := ""
 	if s.configDir != "" {
-		s.collector.SetCatalogCachePath(filepath.Join(s.configDir, "model_catalog_cache.json"))
+		cachePath = filepath.Join(s.configDir, "model_catalog_cache.json")
 	}
 	cfg := s.cfg.Clone()
 	s.mu.Unlock()
+
+	if cachePath != "" {
+		col.SetCatalogCachePath(cachePath)
+	}
 
 	if node != nil {
 		node.UpdateAuthConfig(cfg.BlockedNodeIDs)
@@ -334,6 +427,7 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 				s.emitMeshSnapshot()
 			},
 			func() {
+				s.migrateLegacyApprovedHostnames(s.currentPeers())
 				s.emitMeshSnapshot()
 			},
 		)
@@ -402,6 +496,16 @@ func (s *AppService) CancelSessionStreams(sessionID string) int {
 // Start acquires kernel.lock (if not already held), then initializes and launches the embedded CPA engine,
 // keep-awake manager, quota collector, tsnet mesh node, local universal streaming gateway, and runtime.json.
 func (s *AppService) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return context.Canceled
+	}
+	s.mu.RUnlock()
+
 	// 0. Enforce kernel.lock BEFORE touching tsnet state or embedded cpa-config.yaml (TECH_SPEC_WORKBENCH §3.1).
 	if s.configDir != "" {
 		s.mu.Lock()
@@ -430,20 +534,49 @@ func (s *AppService) Start(ctx context.Context) error {
 			s.releaseKernelLock()
 			return fmt.Errorf("init runtime: %w", err)
 		}
+		s.mu.RLock()
+		closedNow := s.closed
+		s.mu.RUnlock()
+		if ctx.Err() != nil || closedNow {
+			if node != nil {
+				_ = node.Close()
+			}
+			if engine != nil {
+				sdCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = engine.Shutdown(sdCtx)
+				done()
+			}
+			s.releaseKernelLock()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
 		s.attachRuntime(node, engine)
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
+	if s.closed || ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = s.Shutdown()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	if s.controlToken == "" {
+		tok, err := GenerateControlToken()
+		if err != nil {
+			s.mu.Unlock()
+			_ = s.Shutdown()
+			return fmt.Errorf("generate control token: %w", err)
+		}
+		s.controlToken = tok
+	}
+	runCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	s.cpaExitErr = ""
-	s.closed = false
 	s.startedAtUnix = time.Now().Unix()
-	if s.controlToken == "" {
-		if tok, err := GenerateControlToken(); err == nil {
-			s.controlToken = tok
-		}
-	}
 	cfg := s.cfg.Clone()
 	role := s.kernelRole
 	controlToken := s.controlToken
@@ -485,27 +618,44 @@ func (s *AppService) Start(ctx context.Context) error {
 
 	// 5. Start local universal streaming gateway strictly on 127.0.0.1:<port>.
 	if s.localGW != nil {
+		if err := runCtx.Err(); err != nil {
+			_ = s.Shutdown()
+			return err
+		}
 		if err := s.localGW.Start(cfg.LocalGatewayPort); err != nil {
-			log.Printf("embermesh: start local gateway warning: %v", err)
-		} else {
-			s.mu.Lock()
+			_ = s.Shutdown()
+			return fmt.Errorf("start local gateway: %w", err)
+		}
+		s.mu.Lock()
+		closedAfterStart := s.closed
+		if !closedAfterStart {
 			s.gatewayReady = true
-			s.mu.Unlock()
+		}
+		s.mu.Unlock()
+		if closedAfterStart {
+			sdCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = s.localGW.Shutdown(sdCtx)
+			done()
 			if s.configDir != "" {
-				if err := WriteRuntimeInfo(s.configDir, RuntimeInfo{
-					PID:           os.Getpid(),
-					Role:          role,
-					Version:       AppVersion,
-					GatewayAddr:   s.localGW.Addr(),
-					ControlToken:  controlToken,
-					StartedAtUnix: startedAt,
-				}); err != nil {
-					log.Printf("embermesh: write runtime.json warning: %v", err)
-				}
+				_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
+			}
+			return context.Canceled
+		}
+		if s.configDir != "" {
+			if err := WriteRuntimeInfo(s.configDir, RuntimeInfo{
+				PID:           os.Getpid(),
+				Role:          role,
+				Version:       AppVersion,
+				GatewayAddr:   s.localGW.Addr(),
+				ControlToken:  controlToken,
+				StartedAtUnix: startedAt,
+			}); err != nil {
+				log.Printf("embermesh: write runtime.json warning: %v", err)
 			}
 		}
 	}
 
+	s.migrateLegacyApprovedHostnames(s.currentPeers())
 	s.updateTrayUI()
 	return nil
 }
@@ -521,11 +671,28 @@ func (s *AppService) releaseKernelLock() {
 }
 
 // Shutdown cleanly stops the local gateway, SSE event bus, keep-awake state, tsnet node,
-// embedded CPA engine, runtime.json metadata, and kernel.lock.
+// embedded CPA engine, runtime.json metadata, and kernel.lock. Safe to call multiple times.
 func (s *AppService) Shutdown() error {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	// Mark closed and disarm debounce timer FIRST so no concurrent recordServed/recordFailover
+	// callback can spawn a dangling time.AfterFunc timer during or after teardown.
+	s.closed = true
+	s.gatewayReady = false
 	cancel := s.cancel
+	s.cancel = nil
+	if s.statsFlushTimer != nil {
+		s.statsFlushTimer.Stop()
+		s.statsFlushTimer = nil
+	}
 	s.mu.Unlock()
+
 	if cancel != nil {
 		cancel()
 	}
@@ -552,24 +719,10 @@ func (s *AppService) Shutdown() error {
 		_ = CleanupRuntimeInfo(s.configDir, os.Getpid())
 	}
 	s.releaseKernelLock()
-	// Flush any pending debounced stats before draining in-flight config writes.
-	s.mu.Lock()
-	if s.statsFlushTimer != nil {
-		s.statsFlushTimer.Stop()
-		s.statsFlushTimer = nil
-	}
-	needFlush := s.statsDirty
-	s.mu.Unlock()
-	if needFlush {
-		_ = s.saveCurrentConfig()
-	}
-	// Wait for any in-flight asynchronous saveCurrentConfig() to finish flushing and closing temp files,
-	// then mark the service closed so late AfterFunc callbacks cannot open or write new temp files.
-	s.saveMu.Lock()
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	s.saveMu.Unlock()
+
+	// Final forced flush of any pending debounced stats (bypassing s.closed strictly for
+	// this shutdown flush), serialized via saveMu so all temp files are closed before return.
+	s.flushDirtyStatsOnShutdown()
 	return nil
 }
 
@@ -583,19 +736,6 @@ func (s *AppService) handleCPAExit(err error) {
 	s.mu.Unlock()
 	s.emit("cpa:exited", map[string]any{"error": err.Error()})
 	s.emitMeshSnapshot()
-}
-
-func (s *AppService) AppInfo() AppInfo {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return AppInfo{
-		Name:       "EmberMesh",
-		Version:    AppVersion,
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		ConfigDir:  s.configDir,
-		GatewayURL: fmt.Sprintf("http://127.0.0.1:%d/v1", s.cfg.LocalGatewayPort),
-	}
 }
 
 func (s *AppService) GetConfig() config.Config {
@@ -626,6 +766,7 @@ func (s *AppService) RefreshMesh() (*MeshSnapshot, error) {
 	if node := s.runtimeNode(); node != nil {
 		node.RefreshPeers(ctx)
 	}
+	s.migrateLegacyApprovedHostnames(s.currentPeers())
 	snap := s.buildSnapshot()
 	s.publishSnapshot(snap)
 	return snap, nil
@@ -651,14 +792,15 @@ func (s *AppService) setGlobalRoutingPolicy(mode string, targetNodeID string, co
 
 	target := strings.TrimSpace(targetNodeID)
 	selfID, selfHost := s.selfIdentity()
-	isRemote := target != "" && target != "self" && target != selfID && target != selfHost
-	canonicalTarget := s.resolveCanonicalPeerID(target)
+	peers := s.currentPeers()
 
 	s.mu.Lock()
+	canonicalTarget := s.resolveCanonicalPeerIDWith(target, selfID, selfHost, peers, s.cfg)
+	isRemote := canonicalTarget != "" && !s.isSelfIdentifier(canonicalTarget, selfID, selfHost, s.cfg)
 	if isRemote && !s.cfg.IsExternalNodeApproved(canonicalTarget) && !s.cfg.IsExternalNodeApproved(target) {
 		if !confirmExternal {
 			s.mu.Unlock()
-			return errors.New(ErrComplianceConfirmRequired)
+			return ErrComplianceRequired
 		}
 		s.cfg.ApproveExternalNode(canonicalTarget)
 	}
@@ -691,14 +833,15 @@ func (s *AppService) SetProviderRoutingPolicy(provider, mode, targetNodeID strin
 
 	target := strings.TrimSpace(targetNodeID)
 	selfID, selfHost := s.selfIdentity()
-	isRemote := target != "" && target != "self" && target != selfID && target != selfHost
-	canonicalTarget := s.resolveCanonicalPeerID(target)
+	peers := s.currentPeers()
 
 	s.mu.Lock()
+	canonicalTarget := s.resolveCanonicalPeerIDWith(target, selfID, selfHost, peers, s.cfg)
+	isRemote := canonicalTarget != "" && !s.isSelfIdentifier(canonicalTarget, selfID, selfHost, s.cfg)
 	if isRemote && !s.cfg.IsExternalNodeApproved(canonicalTarget) && !s.cfg.IsExternalNodeApproved(target) {
 		if !confirmExternal {
 			s.mu.Unlock()
-			return errors.New(ErrComplianceConfirmRequired)
+			return ErrComplianceRequired
 		}
 		s.cfg.ApproveExternalNode(canonicalTarget)
 	}
@@ -761,18 +904,15 @@ func (s *AppService) ApproveExternalNodes(nodeIDs []string) error {
 
 // SetNodeAlias updates or clears a local display alias for nodeID (or "self").
 func (s *AppService) SetNodeAlias(nodeID, alias string) error {
-	id := strings.TrimSpace(nodeID)
-	if id == "" {
+	rawID := strings.TrimSpace(nodeID)
+	if rawID == "" {
 		return fmt.Errorf("node_id is required")
 	}
 	selfID, selfHost := s.selfIdentity()
-	if strings.EqualFold(id, "self") || id == selfID || (selfHost != "" && strings.EqualFold(id, selfHost)) {
-		id = "self"
-	} else {
-		id = s.resolveCanonicalPeerID(id)
-	}
+	peers := s.currentPeers()
 
 	s.mu.Lock()
+	id := s.resolveCanonicalPeerIDWith(rawID, selfID, selfHost, peers, s.cfg)
 	s.cfg.SetNodeAlias(id, alias)
 	s.mu.Unlock()
 
@@ -783,19 +923,50 @@ func (s *AppService) SetNodeAlias(nodeID, alias string) error {
 	return nil
 }
 
-func (s *AppService) resolveCanonicalPeerID(raw string) string {
-	id := strings.TrimSpace(raw)
-	if id == "" || strings.EqualFold(id, "self") {
-		return id
+func (s *AppService) isSelfIdentifier(target, selfID, selfHost string, cfg config.Config) bool {
+	t := strings.TrimSpace(target)
+	if t == "" || strings.EqualFold(t, "self") {
+		return true
 	}
-	peers := s.currentPeers()
+	if selfID != "" && t == selfID {
+		return true
+	}
+	if selfHost != "" && strings.EqualFold(t, selfHost) {
+		return true
+	}
+	if alias := cfg.GetNodeAlias("self"); alias != "" && strings.EqualFold(t, alias) {
+		return true
+	}
+	if selfID != "" {
+		if alias := cfg.GetNodeAlias(selfID); alias != "" && strings.EqualFold(t, alias) {
+			return true
+		}
+	}
+	if mapped, ok := cfg.ResolveNodeAlias(t); ok {
+		if strings.EqualFold(mapped, "self") || (selfID != "" && mapped == selfID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AppService) resolveCanonicalPeerIDWith(raw, selfID, selfHost string, peers []quota.PeerNode, cfg config.Config) string {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return ""
+	}
+	if s.isSelfIdentifier(id, selfID, selfHost, cfg) {
+		return "self"
+	}
 	for _, p := range peers {
 		if p.NodeID == id {
 			return p.NodeID
 		}
 	}
-	cfg := s.GetConfig()
 	if mapped, ok := cfg.ResolveNodeAlias(id); ok {
+		if s.isSelfIdentifier(mapped, selfID, selfHost, cfg) {
+			return "self"
+		}
 		return mapped
 	}
 	for _, p := range peers {
@@ -804,6 +975,13 @@ func (s *AppService) resolveCanonicalPeerID(raw string) string {
 		}
 	}
 	return id
+}
+
+func (s *AppService) resolveCanonicalPeerID(raw string) string {
+	selfID, selfHost := s.selfIdentity()
+	peers := s.currentPeers()
+	cfg := s.GetConfig()
+	return s.resolveCanonicalPeerIDWith(raw, selfID, selfHost, peers, cfg)
 }
 
 func (s *AppService) currentPeers() []quota.PeerNode {
@@ -939,43 +1117,25 @@ func (s *AppService) PatchHostPolicy(patch HostPolicyPatch) error {
 	return nil
 }
 
-// UpdateHostPolicy updates sovereign lending mode, reserve thresholds, concurrency, keep-awake, and label.
+// UpdateHostPolicy updates sovereign lending mode, reserve thresholds, concurrency, keep-awake, and label
+// using the same strict validation bounds as PatchHostPolicy.
 func (s *AppService) UpdateHostPolicy(input HostPolicyInput) error {
-	lm := config.LendingMode(strings.TrimSpace(input.LendingMode))
-	switch lm {
-	case config.LendingModeLocked, config.LendingModeSharedWithReserve, config.LendingModeExpiringOnly:
-	default:
-		return fmt.Errorf("invalid lending mode: %s", input.LendingMode)
-	}
-
-	s.mu.Lock()
-	s.cfg.LendingMode = lm
-	if input.ReservePrimaryPct >= 0 {
-		s.cfg.ReservePrimaryPct = input.ReservePrimaryPct
-	}
-	if input.ReserveSecondaryPct >= 0 {
-		s.cfg.ReserveSecondaryPct = input.ReserveSecondaryPct
-	}
-	if input.ExpiringOnlyMinutes > 0 {
-		s.cfg.ExpiringOnlyMinutes = input.ExpiringOnlyMinutes
-	}
-	if input.MaxConcurrentStreams > 0 {
-		s.cfg.MaxConcurrentStreams = input.MaxConcurrentStreams
-	}
-	s.cfg.KeepAwake = input.KeepAwake
-	s.cfg.OwnerLabel = strings.TrimSpace(input.OwnerLabel)
-	s.cfg.Normalize()
-	keepAwake := s.cfg.KeepAwake
-	s.mu.Unlock()
-
-	if s.keepAwakeMgr != nil {
-		_ = s.keepAwakeMgr.SetEnabled(keepAwake)
-	}
-	if err := s.saveCurrentConfig(); err != nil {
-		return err
-	}
-	s.emitMeshSnapshot()
-	return nil
+	mode := input.LendingMode
+	resPrimary := input.ReservePrimaryPct
+	resSecondary := input.ReserveSecondaryPct
+	expiring := input.ExpiringOnlyMinutes
+	maxStreams := input.MaxConcurrentStreams
+	keepAwake := input.KeepAwake
+	ownerLabel := input.OwnerLabel
+	return s.PatchHostPolicy(HostPolicyPatch{
+		LendingMode:          &mode,
+		ReservePrimaryPct:    &resPrimary,
+		ReserveSecondaryPct:  &resSecondary,
+		ExpiringOnlyMinutes:  &expiring,
+		MaxConcurrentStreams: &maxStreams,
+		KeepAwake:            &keepAwake,
+		OwnerLabel:           &ownerLabel,
+	})
 }
 
 // KillBorrowedStreams cancels all in-flight external inference streams and locks lending immediately (PRD U-03).
@@ -997,14 +1157,24 @@ func (s *AppService) KillBorrowedStreams() (int, error) {
 }
 
 func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
-	id := strings.TrimSpace(nodeID)
-	if id == "" {
+	rawID := strings.TrimSpace(nodeID)
+	if rawID == "" {
 		return fmt.Errorf("node_id is required")
 	}
+	selfID, selfHost := s.selfIdentity()
+	peers := s.currentPeers()
 
 	s.mu.Lock()
+	id := s.resolveCanonicalPeerIDWith(rawID, selfID, selfHost, peers, s.cfg)
+	if id == "" || s.isSelfIdentifier(id, selfID, selfHost, s.cfg) {
+		s.mu.Unlock()
+		return fmt.Errorf("cannot block local self node")
+	}
 	s.cfg.SetNodeBlocked(id, blocked)
-	cfgCopy := s.cfg
+	if !blocked && rawID != id {
+		s.cfg.SetNodeBlocked(rawID, false)
+	}
+	cfgCopy := s.cfg.Clone()
 	s.mu.Unlock()
 
 	if node := s.runtimeNode(); node != nil {
@@ -1051,7 +1221,7 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	s.cfg.LocalGatewayAPIKey = strings.TrimSpace(input.LocalGatewayAPIKey)
 	s.cfg.AllowCrossProtocolFallback = input.AllowCrossProtocolFallback
 	s.cfg.Normalize()
-	cfgCopy := s.cfg
+	cfgCopy := s.cfg.Clone()
 	s.mu.Unlock()
 
 	if node := s.runtimeNode(); node != nil {
@@ -1147,24 +1317,6 @@ func (s *AppService) SubmitProviderOAuthCallback(provider, state, redirectURL st
 		}
 		s.emitMeshSnapshot()
 	}()
-	return nil
-}
-
-func (s *AppService) ImportLocalCodexAuth(customPath string) error {
-	eng := s.runtimeEngine()
-	if eng == nil {
-		return errors.New("embedded cpa engine unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := eng.ImportLocalCodexAuth(ctx, customPath); err != nil {
-		return err
-	}
-	s.setAutoImportSkipped("codex", false)
-	if col := s.runtimeCollector(); col != nil {
-		col.RefreshActiveNow(ctx)
-	}
-	s.emitMeshSnapshot()
 	return nil
 }
 
@@ -1536,11 +1688,12 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		meshState, authURL, selfNodeID, selfHost, selfIP = node.State()
 	}
 	rawPeers := s.currentPeers()
-	s.migrateLegacyApprovedHostnames(rawPeers)
 
 	cfg := s.GetConfig()
 	peers := make([]quota.PeerNode, len(rawPeers))
-	copy(peers, rawPeers)
+	for i := range rawPeers {
+		peers[i] = rawPeers[i].Clone()
+	}
 
 	autoRoutingActive := cfg.RoutingMode == config.RoutingModeFailover || cfg.RoutingMode == config.RoutingModeSmartBurn
 	if !autoRoutingActive {
@@ -1711,6 +1864,65 @@ func computeNextRoutePreview(cfg config.Config, selfStatus quota.NodeStatus, pee
 	return preview
 }
 
+func (s *AppService) buildPublicStatus() PublicStatusSummary {
+	snap := s.buildSnapshot()
+	peers := make([]PublicNodeSummary, 0, len(snap.Peers))
+	for _, p := range snap.Peers {
+		peers = append(peers, toPublicNodeSummary(p))
+	}
+	return PublicStatusSummary{
+		GatewayRunning: snap.GatewayRunning,
+		MeshState:      snap.MeshState,
+		RoutingMode:    snap.RoutingMode,
+		TargetNodeID:   snap.TargetNodeID,
+		Outbound: PublicOutboundSummary{
+			InFlightCount:      snap.Outbound.InFlightCount,
+			ActiveNodeName:     snap.Outbound.ActiveNodeName,
+			ActiveIsSelf:       snap.Outbound.ActiveIsSelf,
+			ActiveIsPartner:    snap.Outbound.ActiveIsPartner,
+			ActiveProvider:     snap.Outbound.ActiveProvider,
+			SessionSelfCount:   snap.Outbound.SessionSelfCount,
+			SessionRemoteCount: snap.Outbound.SessionRemoteCount,
+			NextRoute: PublicNextRoute{
+				Hostname:       snap.Outbound.NextRoute.Hostname,
+				OwnerLabel:     snap.Outbound.NextRoute.OwnerLabel,
+				IsSelf:         snap.Outbound.NextRoute.IsSelf,
+				IsPartner:      snap.Outbound.NextRoute.IsPartner,
+				Provider:       snap.Outbound.NextRoute.Provider,
+				HasCredentials: snap.Outbound.NextRoute.HasCredentials,
+			},
+		},
+		Self:          toPublicNodeSummary(snap.Self),
+		Peers:         peers,
+		UpdatedAtUnix: snap.UpdatedAtUnix,
+	}
+}
+
+func toPublicNodeSummary(p quota.PeerNode) PublicNodeSummary {
+	summary := PublicNodeSummary{
+		Hostname:  p.Hostname,
+		IsSelf:    p.IsSelf,
+		IsPartner: p.IsPartner,
+		Online:    p.Online,
+	}
+	if p.Status != nil {
+		summary.OwnerLabel = p.Status.OwnerLabel
+		if len(p.Status.Providers) > 0 {
+			summary.Providers = make([]PublicProviderSummary, 0, len(p.Status.Providers))
+			for i := range p.Status.Providers {
+				prov := &p.Status.Providers[i]
+				item := PublicProviderSummary{Provider: prov.Provider}
+				if rem, resetUnix, ok := quota.PrimaryWindowSummary(prov); ok {
+					item.RemainingPct = rem
+					item.ResetAtUnix = resetUnix
+				}
+				summary.Providers = append(summary.Providers, item)
+			}
+		}
+	}
+	return summary
+}
+
 func (s *AppService) emit(name string, data any) {
 	if s.hooks != nil && s.hooks.Emit != nil {
 		s.hooks.Emit(name, data)
@@ -1721,14 +1933,18 @@ func (s *AppService) publishSnapshot(snap *MeshSnapshot) {
 	if snap == nil {
 		return
 	}
-	s.emit("mesh:peers_updated", snap)
+	if s.hooks != nil && s.hooks.Emit != nil {
+		s.emit("mesh:peers_updated", snap.Clone())
+	}
 	if s.eventBus != nil {
-		s.eventBus.Publish("snapshot", snap)
+		s.eventBus.Publish("snapshot", snap.Clone())
 	}
 	if s.hooks != nil && s.hooks.OnSnapshot != nil {
-		s.hooks.OnSnapshot(snap)
+		s.hooks.OnSnapshot(snap.Clone())
 	}
-	s.updateTrayUIWithSnapshot(snap)
+	if s.hooks != nil && s.hooks.UpdateTray != nil {
+		s.updateTrayUIWithSnapshot(snap.Clone())
+	}
 }
 
 func (s *AppService) emitMeshSnapshot() {
@@ -1736,10 +1952,10 @@ func (s *AppService) emitMeshSnapshot() {
 }
 
 func (s *AppService) scheduleStatsFlushLocked() {
+	s.statsDirty = true
 	if s.closed {
 		return
 	}
-	s.statsDirty = true
 	if s.statsFlushTimer != nil {
 		return
 	}
@@ -1750,6 +1966,10 @@ func (s *AppService) scheduleStatsFlushLocked() {
 
 func (s *AppService) flushDirtyStats() {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	dirty := s.statsDirty
 	s.statsFlushTimer = nil
 	s.mu.Unlock()
@@ -1757,6 +1977,26 @@ func (s *AppService) flushDirtyStats() {
 		return
 	}
 	_ = s.saveCurrentConfig()
+}
+
+// flushDirtyStatsOnShutdown performs the final synchronous config persistence on Shutdown,
+// bypassing s.closed strictly for draining stats accumulated prior to teardown.
+func (s *AppService) flushDirtyStatsOnShutdown() {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	if s.statsFlushTimer != nil {
+		s.statsFlushTimer.Stop()
+		s.statsFlushTimer = nil
+	}
+	if !s.statsDirty {
+		s.mu.Unlock()
+		return
+	}
+	cfgCopy := s.cfg.Clone()
+	s.statsDirty = false
+	s.mu.Unlock()
+	_ = config.Save(s.configPath, cfgCopy)
 }
 
 func (s *AppService) recordServed(durationMs int64) {
