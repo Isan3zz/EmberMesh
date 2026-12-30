@@ -44,17 +44,30 @@ func execGitCommand(ctx context.Context, args ...string) *exec.Cmd {
 // with a 250ms trailing debounce, skipping build/VCS noise directories and falling back to
 // lightweight polling if a massive repo exceeds maxWatchedDirs.
 type DirWatcher struct {
-	mu       sync.Mutex
-	watcher  *fsnotify.Watcher
-	cancel   context.CancelFunc
-	watched  int
-	degraded bool
+	mu           sync.Mutex
+	watcher      *fsnotify.Watcher
+	cancel       context.CancelFunc
+	watchedDirs  map[string]struct{}
+	watched      int
+	maxDirs      int
+	pollInterval time.Duration
+	degraded     bool
 }
 
 // StartDirWatcher starts recursive watching on rootDir, invoking onChanged after debounce.
 func StartDirWatcher(rootDir string, debounce time.Duration, onChanged func()) (*DirWatcher, error) {
+	return startDirWatcherWithLimits(rootDir, debounce, maxWatchedDirs, fallbackPollInterval, onChanged)
+}
+
+func startDirWatcherWithLimits(rootDir string, debounce time.Duration, maxDirs int, pollInterval time.Duration, onChanged func()) (*DirWatcher, error) {
 	if debounce <= 0 {
 		debounce = defaultWatcherDebounce
+	}
+	if maxDirs <= 0 {
+		maxDirs = maxWatchedDirs
+	}
+	if pollInterval <= 0 {
+		pollInterval = fallbackPollInterval
 	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -63,8 +76,11 @@ func StartDirWatcher(rootDir string, debounce time.Duration, onChanged func()) (
 
 	ctx, cancel := context.WithCancel(context.Background())
 	dw := &DirWatcher{
-		watcher: w,
-		cancel:  cancel,
+		watcher:      w,
+		cancel:       cancel,
+		watchedDirs:  make(map[string]struct{}),
+		maxDirs:      maxDirs,
+		pollInterval: pollInterval,
 	}
 
 	dw.addTree(rootDir)
@@ -86,21 +102,48 @@ func (d *DirWatcher) addTree(root string) {
 				return filepath.SkipDir
 			}
 		}
+		clean := filepath.Clean(path)
 		d.mu.Lock()
-		if d.watched >= maxWatchedDirs {
+		if _, exists := d.watchedDirs[clean]; exists {
+			d.mu.Unlock()
+			return nil
+		}
+		if d.watched >= d.maxDirs {
 			d.degraded = true
 			d.mu.Unlock()
 			return filepath.SkipAll
 		}
 		d.mu.Unlock()
 
-		if err := d.watcher.Add(path); err == nil {
+		if err := d.watcher.Add(clean); err == nil {
 			d.mu.Lock()
-			d.watched++
+			if _, exists := d.watchedDirs[clean]; !exists {
+				d.watchedDirs[clean] = struct{}{}
+				d.watched = len(d.watchedDirs)
+			}
 			d.mu.Unlock()
 		}
 		return nil
 	})
+}
+
+func (d *DirWatcher) forgetTree(path string) {
+	clean := filepath.Clean(path)
+	prefix := clean + string(filepath.Separator)
+	var toRemove []string
+	d.mu.Lock()
+	for p := range d.watchedDirs {
+		if p == clean || strings.HasPrefix(p, prefix) {
+			delete(d.watchedDirs, p)
+			toRemove = append(toRemove, p)
+		}
+	}
+	d.watched = len(d.watchedDirs)
+	d.mu.Unlock()
+
+	for _, p := range toRemove {
+		_ = d.watcher.Remove(p)
+	}
 }
 
 func (d *DirWatcher) loop(ctx context.Context, rootDir string, debounce time.Duration, onChanged func()) {
@@ -124,16 +167,28 @@ func (d *DirWatcher) loop(ctx context.Context, rootDir string, debounce time.Dur
 
 	var pollTicker *time.Ticker
 	var pollC <-chan time.Time
-	d.mu.Lock()
-	isDegraded := d.degraded
-	d.mu.Unlock()
-	if isDegraded {
-		pollTicker = time.NewTicker(fallbackPollInterval)
-		pollC = pollTicker.C
-		defer pollTicker.Stop()
+	ensureFallbackPoll := func() {
+		if pollTicker != nil {
+			return
+		}
+		d.mu.Lock()
+		isDegraded := d.degraded
+		interval := d.pollInterval
+		d.mu.Unlock()
+		if isDegraded {
+			if interval <= 0 {
+				interval = fallbackPollInterval
+			}
+			pollTicker = time.NewTicker(interval)
+			pollC = pollTicker.C
+		}
 	}
+	ensureFallbackPoll()
 
 	defer func() {
+		if pollTicker != nil {
+			pollTicker.Stop()
+		}
 		if timer != nil {
 			timer.Stop()
 		}
@@ -154,7 +209,11 @@ func (d *DirWatcher) loop(ctx context.Context, rootDir string, debounce time.Dur
 			if ev.Op.Has(fsnotify.Create) {
 				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
 					d.addTree(ev.Name)
+					ensureFallbackPoll()
 				}
+			}
+			if ev.Op.Has(fsnotify.Remove) || ev.Op.Has(fsnotify.Rename) {
+				d.forgetTree(ev.Name)
 			}
 			resetTimer()
 		case _, ok := <-d.watcher.Errors:

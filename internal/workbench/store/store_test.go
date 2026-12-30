@@ -1,9 +1,14 @@
 package store
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -182,5 +187,187 @@ func TestStorePinRenameAndForkThread(t *testing.T) {
 	}
 	if untitledFork.Title != "新对话 (Fork)" {
 		t.Fatalf("expected fallback fork title %q, got %q", "新对话 (Fork)", untitledFork.Title)
+	}
+}
+
+func TestStoreRejectsFutureIndexVersion(t *testing.T) {
+	dir := t.TempDir()
+	studioDir := filepath.Join(dir, "studio")
+	if err := os.MkdirAll(studioDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	futureJSON := `{"version":99,"projects":[],"threads":[],"preferences":{}}`
+	indexPath := filepath.Join(studioDir, "index.json")
+	if err := os.WriteFile(indexPath, []byte(futureJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "version 99") {
+		t.Fatalf("expected error rejecting future index version 99, got %v", err)
+	}
+	after, err := os.ReadFile(indexPath)
+	if err != nil || string(after) != futureJSON {
+		t.Fatalf("future index.json must not be clobbered on rejected Open: err=%v raw=%q", err, string(after))
+	}
+}
+
+func TestStoreSaveCheckpointAtomicAndConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(ThreadMeta{AgentKind: "claude", Title: "cp test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				payload := json.RawMessage(fmt.Sprintf(`{"worker":%d,"iter":%d}`, worker, i))
+				if err := st.SaveCheckpoint(th.ID, StoredEvent{
+					Seq:     uint64(i + 1),
+					Type:    "turn_checkpoint",
+					TurnID:  "turn_cp",
+					Payload: payload,
+				}); err != nil {
+					t.Errorf("SaveCheckpoint failed: %v", err)
+				}
+				if _, err := st.ReadEvents(th.ID); err != nil {
+					t.Errorf("ReadEvents during SaveCheckpoint failed: %v", err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Final checkpoint on disk must be valid complete JSON with zero stray .tmp files.
+	evs, err := st.ReadEvents(th.ID)
+	if err != nil || len(evs) != 1 || evs[0].Type != "turn_checkpoint" {
+		t.Fatalf("expected 1 valid checkpoint event, got %+v err=%v", evs, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(st.RootDir(), "threads"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp checkpoint file found: %s", e.Name())
+		}
+	}
+
+	st.ClearCheckpoint(th.ID)
+	evsAfter, err := st.ReadEvents(th.ID)
+	if err != nil || len(evsAfter) != 0 {
+		t.Fatalf("expected 0 events after ClearCheckpoint, got %+v err=%v", evsAfter, err)
+	}
+}
+
+func TestStoreReadEventsReportsScannerError(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(ThreadMeta{AgentKind: "claude", Title: "oversize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendEvent(th.ID, StoredEvent{Seq: 1, Type: "turn_start", TurnID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Append a single line exceeding maxEventLineBytes (16 MiB) to trigger bufio.ErrTooLong.
+	f, err := os.OpenFile(st.threadLogPath(th.ID), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversize := make([]byte, maxEventLineBytes+4096)
+	for i := range oversize {
+		oversize[i] = 'a'
+	}
+	oversize[len(oversize)-1] = '\n'
+	if _, err := f.Write(oversize); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	evs, err := st.ReadEvents(th.ID)
+	if err == nil {
+		t.Fatal("expected ReadEvents to return scanner error on >16MiB line")
+	}
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("expected error wrapping bufio.ErrTooLong, got %v", err)
+	}
+	if len(evs) != 1 || evs[0].Type != "turn_start" {
+		t.Fatalf("expected prior valid event returned alongside error, got %+v", evs)
+	}
+}
+
+func TestStoreGetThreadBySessionIDWorkDirAndStaleAgyCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd := filepath.Join(dir, "wt-1")
+	th, err := st.UpsertThread(ThreadMeta{
+		AgentKind: "antigravity",
+		Title:     "lookup test",
+		WorkDir:   wd,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotBySess, ok := st.GetThreadBySessionID(th.SessionID)
+	if !ok || gotBySess.ID != th.ID {
+		t.Fatalf("GetThreadBySessionID(%q) failed: ok=%v got=%+v", th.SessionID, ok, gotBySess)
+	}
+	gotByWD, ok := st.GetThreadByWorkDir(wd + string(filepath.Separator))
+	if !ok || gotByWD.ID != th.ID {
+		t.Fatalf("GetThreadByWorkDir(%q) failed: ok=%v got=%+v", wd, ok, gotByWD)
+	}
+
+	// Seed one active and one stale agy-sessions directory, then re-Open store.
+	activeAgyDir := filepath.Join(st.RootDir(), "agy-sessions", th.SessionID)
+	staleAgyDir := filepath.Join(st.RootDir(), "agy-sessions", "sess_orphaned_dead")
+	if err := os.MkdirAll(activeAgyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(staleAgyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	if _, err := os.Stat(activeAgyDir); err != nil {
+		t.Fatalf("expected active agy-sessions dir preserved on Open, stat err=%v", err)
+	}
+	if _, err := os.Stat(staleAgyDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale agy-sessions dir swept on Open, stat err=%v", err)
+	}
+
+	// Index lookups work after reload and clear after DeleteThread.
+	if got2, ok := st2.GetThreadBySessionID(th.SessionID); !ok || got2.ID != th.ID {
+		t.Fatalf("GetThreadBySessionID after reload failed: ok=%v got=%+v", ok, got2)
+	}
+	if err := st2.DeleteThread(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st2.GetThreadBySessionID(th.SessionID); ok {
+		t.Fatal("expected deleted thread removed from session index")
+	}
+	if _, ok := st2.GetThreadByWorkDir(wd); ok {
+		t.Fatal("expected deleted thread removed from workDir index")
 	}
 }

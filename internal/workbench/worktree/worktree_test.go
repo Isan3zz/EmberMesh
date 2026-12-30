@@ -1,7 +1,9 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +14,29 @@ import (
 	"embermesh/internal/workbench/store"
 )
 
+// cleanTempDir allocates a t.TempDir() and registers a LIFO cleanup that clears read-only
+// attributes (such as git's 0444 .git/objects/* files) so Windows RemoveAll succeeds cleanly.
+func cleanTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err == nil {
+				if d.IsDir() {
+					_ = os.Chmod(path, 0o700)
+				} else {
+					_ = os.Chmod(path, 0o600)
+				}
+			}
+			return nil
+		})
+	})
+	return dir
+}
+
 func initTestRepo(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "myrepo")
+	root := filepath.Join(cleanTempDir(t), "myrepo")
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +66,7 @@ func initTestRepo(t *testing.T) string {
 }
 
 func TestCreateProjectEmptyGitInitDefaultsDirectAndBranchListing(t *testing.T) {
-	emptyDir := filepath.Join(t.TempDir(), "empty-repo")
+	emptyDir := filepath.Join(cleanTempDir(t), "empty-repo")
 	proj, err := CreateOrImportProject(true, "empty-repo", emptyDir, true, "main")
 	if err != nil {
 		t.Fatalf("CreateOrImportProject failed: %v", err)
@@ -185,5 +207,142 @@ func TestParallelWorktreesDiffWatcherAndCleanup(t *testing.T) {
 	}
 	if err := RemoveWorktree(ctx, repo, wt2, true); err != nil {
 		t.Fatalf("RemoveWorktree wt2: %v", err)
+	}
+}
+
+func TestDiffLargeFileCapsDiskAndGitShow(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+
+	// 1. Oversized untracked file (>MaxDiffFileBytes) flagged TooLarge in ComputeDiffSummary and LoadFileDiff.
+	bigData := bytes.Repeat([]byte("a"), MaxDiffFileBytes+64)
+	untrackedPath := filepath.Join(repo, "huge_untracked.txt")
+	if err := os.WriteFile(untrackedPath, bigData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := ComputeDiffSummary(ctx, repo, "main", DiffModeWorking)
+	if err != nil {
+		t.Fatalf("ComputeDiffSummary: %v", err)
+	}
+	foundUntracked := false
+	for _, s := range summary {
+		if s.Path == "huge_untracked.txt" {
+			foundUntracked = true
+			if !s.TooLarge {
+				t.Fatalf("expected huge_untracked.txt TooLarge=true, got %+v", s)
+			}
+		}
+	}
+	if !foundUntracked {
+		t.Fatalf("huge_untracked.txt missing from summary: %+v", summary)
+	}
+	diffRightBig, err := LoadFileDiff(ctx, repo, "main", "huge_untracked.txt", DiffModeWorking)
+	if err != nil || !diffRightBig.TooLarge {
+		t.Fatalf("expected LoadFileDiff right-side TooLarge=true, got err=%v res=%+v", err, diffRightBig)
+	}
+
+	// 2. Oversized committed git blob (left side via git show) replaced by small file on disk
+	//    must still trigger TooLarge via io.LimitReader without OOM.
+	if _, err := runGit(ctx, repo, "add", "huge_untracked.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "add huge blob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(untrackedPath, []byte("small now\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diffLeftBig, err := LoadFileDiff(ctx, repo, "main", "huge_untracked.txt", DiffModeWorking)
+	if err != nil || !diffLeftBig.TooLarge {
+		t.Fatalf("expected LoadFileDiff left-side git show TooLarge=true, got err=%v res=%+v", err, diffLeftBig)
+	}
+}
+
+func TestDirWatcherRemoveDecrementsAndDynamicFallbackPoll(t *testing.T) {
+	root := t.TempDir()
+	var hits atomic.Int32
+	// Allow at most 2 watched dirs (root + 1 subdir); poll every 40ms once degraded.
+	dw, err := startDirWatcherWithLimits(root, 30*time.Millisecond, 2, 40*time.Millisecond, func() {
+		hits.Add(1)
+	})
+	if err != nil {
+		t.Fatalf("startDirWatcherWithLimits: %v", err)
+	}
+	defer func() { _ = dw.Close() }()
+
+	// Initially only root is watched (count=1, not degraded).
+	dw.mu.Lock()
+	initCount := dw.watched
+	initDegraded := dw.degraded
+	dw.mu.Unlock()
+	if initCount != 1 || initDegraded {
+		t.Fatalf("expected initial watched=1 degraded=false, got watched=%d degraded=%v", initCount, initDegraded)
+	}
+
+	// Create sub1 -> watched becomes 2, then remove sub1 -> watched decrements back to 1!
+	sub1 := filepath.Join(root, "sub1")
+	if err := os.Mkdir(sub1, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		dw.mu.Lock()
+		c := dw.watched
+		dw.mu.Unlock()
+		if c == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := os.Remove(sub1); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		dw.mu.Lock()
+		c := dw.watched
+		dw.mu.Unlock()
+		if c == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	dw.mu.Lock()
+	afterRem := dw.watched
+	dw.mu.Unlock()
+	if afterRem != 1 {
+		t.Fatalf("expected watched count to decrement to 1 after removing sub1, got %d", afterRem)
+	}
+
+	// Now create 2 subdirs at runtime so total exceeds maxDirs=2 -> must dynamically start fallback polling!
+	if err := os.Mkdir(filepath.Join(root, "d1"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "d2"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		dw.mu.Lock()
+		deg := dw.degraded
+		dw.mu.Unlock()
+		if deg {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	dw.mu.Lock()
+	deg := dw.degraded
+	dw.mu.Unlock()
+	if !deg {
+		t.Fatal("expected watcher to mark degraded=true when runtime Create exceeded maxDirs")
+	}
+
+	// Reset hit counter and confirm fallback poll ticker fires automatically without any fs events!
+	time.Sleep(60 * time.Millisecond)
+	hits.Store(0)
+	time.Sleep(160 * time.Millisecond)
+	if hits.Load() < 1 {
+		t.Fatalf("expected dynamic fallback poll ticker to fire after runtime degradation, got hits=%d", hits.Load())
 	}
 }

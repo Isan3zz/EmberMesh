@@ -13,6 +13,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"embermesh/internal/fssec"
+)
+
+const (
+	currentIndexVersion = 1
+	maxEventLineBytes   = 16 << 20 // 16 MiB max JSONL event line size
 )
 
 // WorkspaceMode specifies whether a thread runs in an isolated Git worktree or directly in the repo root.
@@ -119,12 +126,16 @@ type StoredEvent struct {
 
 // Store provides zero-CGO pure-local JSON/JSONL persistence under <AppDataDir>/studio/.
 type Store struct {
-	mu         sync.RWMutex
-	rootDir    string
-	indexPath  string
-	threadsDir string
-	runtimeDir string
-	index      Index
+	mu               sync.RWMutex
+	rootDir          string
+	indexPath        string
+	threadsDir       string
+	runtimeDir       string
+	index            Index
+	indexLoaded      bool
+	threadsByID      map[string]int
+	threadsBySession map[string]int
+	threadsByWorkDir map[string]int
 }
 
 // Open initializes the local studio directory, cleans stale crash-leftover runtime token files,
@@ -141,6 +152,7 @@ func Open(appDataDir string) (*Store, error) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("create studio dir %s: %w", d, err)
 		}
+		_ = fssec.RestrictDirToCurrentUser(d)
 	}
 
 	s := &Store{
@@ -149,7 +161,7 @@ func Open(appDataDir string) (*Store, error) {
 		threadsDir: threadsDir,
 		runtimeDir: runtimeDir,
 		index: Index{
-			Version:  1,
+			Version:  currentIndexVersion,
 			Projects: []Project{},
 			Threads:  []ThreadMeta{},
 			Preferences: StudioPreferences{
@@ -161,6 +173,9 @@ func Open(appDataDir string) (*Store, error) {
 				TerminalOpen:    false,
 			},
 		},
+		threadsByID:      make(map[string]int),
+		threadsBySession: make(map[string]int),
+		threadsByWorkDir: make(map[string]int),
 	}
 
 	// Sweep any stale per-session runtime token files left from a prior abnormal exit.
@@ -169,6 +184,9 @@ func Open(appDataDir string) (*Store, error) {
 	if err := s.loadIndex(); err != nil {
 		return nil, err
 	}
+	s.indexLoaded = true
+	// Sweep orphaned agy-sessions directories that no longer correspond to any persisted thread.
+	_ = s.CleanupStaleSessions(nil)
 	return s, nil
 }
 
@@ -176,17 +194,55 @@ func (s *Store) RootDir() string        { return s.rootDir }
 func (s *Store) RuntimeDir() string     { return s.runtimeDir }
 func (s *Store) AttachmentsDir() string { return filepath.Join(s.rootDir, "attachments") }
 
-// CleanupRuntimeDir removes all files/subdirectories inside <AppDataDir>/studio/runtime/.
+// CleanupRuntimeDir removes all files/subdirectories inside <AppDataDir>/studio/runtime/
+// and sweeps orphaned agy-sessions directories once the index is loaded.
 func (s *Store) CleanupRuntimeDir() error {
 	entries, err := os.ReadDir(s.runtimeDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		for _, entry := range entries {
+			_ = os.RemoveAll(filepath.Join(s.runtimeDir, entry.Name()))
+		}
+	}
+	if s.indexLoaded {
+		_ = s.CleanupStaleSessions(nil)
+	}
+	return nil
+}
+
+// CleanupStaleSessions removes any subdirectories under <AppDataDir>/studio/agy-sessions/
+// whose name is not present in activeSessionIDs. When activeSessionIDs is nil, the active
+// set is derived from all persisted threads currently in the store index.
+func (s *Store) CleanupStaleSessions(activeSessionIDs map[string]struct{}) error {
+	agyDir := filepath.Join(s.rootDir, "agy-sessions")
+	entries, err := os.ReadDir(agyDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
+	active := activeSessionIDs
+	if active == nil {
+		s.mu.RLock()
+		active = make(map[string]struct{}, len(s.index.Threads)*2)
+		for _, th := range s.index.Threads {
+			if sid := strings.TrimSpace(th.SessionID); sid != "" {
+				active[sid] = struct{}{}
+				active[sanitizeFilename(sid)] = struct{}{}
+			}
+		}
+		s.mu.RUnlock()
+	}
 	for _, entry := range entries {
-		_ = os.RemoveAll(filepath.Join(s.runtimeDir, entry.Name()))
+		name := entry.Name()
+		if _, keep := active[name]; keep {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(agyDir, name))
 	}
 	return nil
 }
@@ -195,6 +251,7 @@ func (s *Store) loadIndex() error {
 	raw, err := os.ReadFile(s.indexPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			s.rebuildThreadIndexesLocked()
 			return nil
 		}
 		return fmt.Errorf("read studio index: %w", err)
@@ -203,8 +260,11 @@ func (s *Store) loadIndex() error {
 	if err := json.Unmarshal(raw, &idx); err != nil {
 		return fmt.Errorf("parse studio index: %w", err)
 	}
+	if idx.Version > currentIndexVersion {
+		return fmt.Errorf("unsupported studio index version %d (max supported %d)", idx.Version, currentIndexVersion)
+	}
 	if idx.Version <= 0 {
-		idx.Version = 1
+		idx.Version = currentIndexVersion
 	}
 	if idx.Projects == nil {
 		idx.Projects = []Project{}
@@ -225,17 +285,41 @@ func (s *Store) loadIndex() error {
 		idx.Preferences.TerminalHeight = 210
 	}
 	s.index = idx
+	s.rebuildThreadIndexesLocked()
 	return nil
 }
 
-func (s *Store) saveIndexLocked() error {
-	raw, err := json.MarshalIndent(s.index, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal studio index: %w", err)
+func (s *Store) rebuildThreadIndexesLocked() {
+	n := len(s.index.Threads)
+	s.threadsByID = make(map[string]int, n)
+	s.threadsBySession = make(map[string]int, n)
+	s.threadsByWorkDir = make(map[string]int, n)
+	for i, th := range s.index.Threads {
+		if th.ID != "" {
+			s.threadsByID[th.ID] = i
+		}
+		if sid := strings.TrimSpace(th.SessionID); sid != "" {
+			s.threadsBySession[sid] = i
+		}
+		if wd := strings.TrimSpace(th.WorkDir); wd != "" {
+			cleanWD := filepath.Clean(wd)
+			if prevIdx, exists := s.threadsByWorkDir[cleanWD]; !exists {
+				s.threadsByWorkDir[cleanWD] = i
+			} else {
+				prev := s.index.Threads[prevIdx]
+				// Prefer non-archived, then more recently updated thread for a shared workDir.
+				if (prev.Archived && !th.Archived) || (prev.Archived == th.Archived && th.UpdatedAtUnix >= prev.UpdatedAtUnix) {
+					s.threadsByWorkDir[cleanWD] = i
+				}
+			}
+		}
 	}
-	tmp, err := os.CreateTemp(s.rootDir, "index-*.tmp")
+}
+
+func writePrivateFileAtomic(dir, pattern, targetPath string, raw []byte) error {
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return fmt.Errorf("create temp index: %w", err)
+		return err
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -248,14 +332,31 @@ func (s *Store) saveIndexLocked() error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	_ = os.Chmod(tmpPath, 0o600)
-	if err := os.Rename(tmpPath, s.indexPath); err != nil {
+	_ = fssec.RestrictFileToCurrentUser(tmpPath)
+	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return err
 	}
 	cleanup = false
+	_ = fssec.RestrictFileToCurrentUser(targetPath)
+	return nil
+}
+
+func (s *Store) saveIndexLocked() error {
+	raw, err := json.MarshalIndent(s.index, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal studio index: %w", err)
+	}
+	if err := writePrivateFileAtomic(s.rootDir, "index-*.tmp", s.indexPath, raw); err != nil {
+		return fmt.Errorf("save studio index: %w", err)
+	}
 	return nil
 }
 
@@ -352,10 +453,37 @@ func (s *Store) ListThreads(agentKind string) []ThreadMeta {
 func (s *Store) GetThread(id string) (ThreadMeta, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, th := range s.index.Threads {
-		if th.ID == id {
-			return th, true
-		}
+	if idx, ok := s.threadsByID[id]; ok && idx < len(s.index.Threads) {
+		return s.index.Threads[idx], true
+	}
+	return ThreadMeta{}, false
+}
+
+// GetThreadBySessionID resolves a thread by its gateway session ID in O(1) without sorting.
+func (s *Store) GetThreadBySessionID(sessionID string) (ThreadMeta, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ThreadMeta{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.threadsBySession[sid]; ok && idx < len(s.index.Threads) {
+		return s.index.Threads[idx], true
+	}
+	return ThreadMeta{}, false
+}
+
+// GetThreadByWorkDir resolves a thread by its workspace directory in O(1) without sorting.
+func (s *Store) GetThreadByWorkDir(workDir string) (ThreadMeta, bool) {
+	wd := strings.TrimSpace(workDir)
+	if wd == "" {
+		return ThreadMeta{}, false
+	}
+	cleanWD := filepath.Clean(wd)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if idx, ok := s.threadsByWorkDir[cleanWD]; ok && idx < len(s.index.Threads) {
+		return s.index.Threads[idx], true
 	}
 	return ThreadMeta{}, false
 }
@@ -398,6 +526,7 @@ func (s *Store) UpsertThread(th ThreadMeta) (ThreadMeta, error) {
 	if !replaced {
 		s.index.Threads = append(s.index.Threads, th)
 	}
+	s.rebuildThreadIndexesLocked()
 	if err := s.saveIndexLocked(); err != nil {
 		return ThreadMeta{}, err
 	}
@@ -414,11 +543,10 @@ func (s *Store) TouchThread(id string, unixSec int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.index.Threads {
-		if s.index.Threads[i].ID == id {
-			s.index.Threads[i].UpdatedAtUnix = unixSec
-			return s.saveIndexLocked()
-		}
+	if idx, ok := s.threadsByID[id]; ok && idx < len(s.index.Threads) {
+		s.index.Threads[idx].UpdatedAtUnix = unixSec
+		s.rebuildThreadIndexesLocked()
+		return s.saveIndexLocked()
 	}
 	return nil
 }
@@ -430,11 +558,10 @@ func (s *Store) MutateThread(id string, fn func(*ThreadMeta)) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.index.Threads {
-		if s.index.Threads[i].ID == id {
-			fn(&s.index.Threads[i])
-			return s.saveIndexLocked()
-		}
+	if idx, ok := s.threadsByID[id]; ok && idx < len(s.index.Threads) {
+		fn(&s.index.Threads[idx])
+		s.rebuildThreadIndexesLocked()
+		return s.saveIndexLocked()
 	}
 	return nil
 }
@@ -502,6 +629,7 @@ func (s *Store) DeleteThread(id string) error {
 	s.index.Threads = slices.DeleteFunc(s.index.Threads, func(th ThreadMeta) bool {
 		return th.ID == id
 	})
+	s.rebuildThreadIndexesLocked()
 	err := s.saveIndexLocked()
 	s.mu.Unlock()
 
@@ -658,7 +786,7 @@ func (s *Store) ReadEvents(threadID string) ([]StoredEvent, error) {
 	var events []StoredEvent
 	if f, err := os.Open(logPath); err == nil {
 		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		scanner.Buffer(make([]byte, 0, 64*1024), maxEventLineBytes)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
@@ -669,12 +797,19 @@ func (s *Store) ReadEvents(threadID string) ([]StoredEvent, error) {
 				events = append(events, ev)
 			}
 		}
+		scanErr := scanner.Err()
 		_ = f.Close()
+		if scanErr != nil {
+			return events, fmt.Errorf("scan thread events: %w", scanErr)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	if cpRaw, err := os.ReadFile(cpPath); err == nil && len(cpRaw) > 0 {
+	s.mu.RLock()
+	cpRaw, cpErr := os.ReadFile(cpPath)
+	s.mu.RUnlock()
+	if cpErr == nil && len(cpRaw) > 0 {
 		var cp StoredEvent
 		if json.Unmarshal(cpRaw, &cp) == nil {
 			events = append(events, cp)
@@ -683,17 +818,31 @@ func (s *Store) ReadEvents(threadID string) ([]StoredEvent, error) {
 	return events, nil
 }
 
-// SaveCheckpoint writes a periodic crash-recovery snapshot of an in-progress streaming turn.
+// SaveCheckpoint atomically writes a periodic crash-recovery snapshot of an in-progress streaming turn.
 func (s *Store) SaveCheckpoint(threadID string, ev StoredEvent) error {
+	if strings.TrimSpace(threadID) == "" {
+		return errors.New("threadID is required")
+	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.threadCheckpointPath(threadID), raw, 0o600)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cpPath := s.threadCheckpointPath(threadID)
+	if err := os.MkdirAll(s.threadsDir, 0o700); err != nil {
+		return err
+	}
+	return writePrivateFileAtomic(s.threadsDir, sanitizeFilename(threadID)+"-cp-*.tmp", cpPath, raw)
 }
 
 // ClearCheckpoint deletes the temporary streaming turn checkpoint once turn_complete is committed.
 func (s *Store) ClearCheckpoint(threadID string) {
+	if strings.TrimSpace(threadID) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_ = os.Remove(s.threadCheckpointPath(threadID))
 }
 
