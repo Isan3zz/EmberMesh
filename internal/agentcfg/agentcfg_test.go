@@ -2,10 +2,13 @@ package agentcfg
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"embermesh/internal/config"
 )
 
 func TestApplyCodexConfigPreservesSectionsAndCleansLegacyMCP(t *testing.T) {
@@ -164,5 +167,365 @@ trust_level = "trusted"
 	}
 	if !strings.Contains(merged, `experimental_bearer_token = "key\"with\\slash$var`+"`"+`cmd"`) {
 		t.Fatalf("merged TOML did not escape special token:\n%s", merged)
+	}
+}
+
+func TestMergeCodexTOMLMultilineArrayBeforeFirstTable(t *testing.T) {
+	existing := `model = "gpt-5"
+# User comment preserved
+allowed_pairs = [
+  ["a", "b"],
+  ["c", "d"]
+]
+model_provider = "openai"
+
+[projects."/work/repo"]
+trust_level = "trusted"
+`
+	merged := mergeCodexTOML(existing, "http://127.0.0.1:17890/v1", "tok-1")
+
+	// model_provider must appear exactly once, after allowed_pairs (not injected inside the array!).
+	if count := strings.Count(merged, `model_provider = "embermesh"`); count != 1 {
+		t.Fatalf("expected exactly 1 top-level model_provider, got %d:\n%s", count, merged)
+	}
+	if strings.Contains(merged, `model_provider = "openai"`) {
+		t.Fatalf("old model_provider was not replaced:\n%s", merged)
+	}
+	wantBlock := "allowed_pairs = [\n  [\"a\", \"b\"],\n  [\"c\", \"d\"]\n]\nmodel_provider = \"embermesh\""
+	if !strings.Contains(merged, wantBlock) {
+		t.Fatalf("multi-line array was corrupted or model_provider misplaced:\n%s", merged)
+	}
+	if !strings.Contains(merged, `[projects."/work/repo"]`) {
+		t.Fatalf("lost projects table:\n%s", merged)
+	}
+}
+
+func TestMergeCodexTOMLMultilineStringsProtected(t *testing.T) {
+	existing := `model = "gpt-5"
+prompt_doc = """
+Example snippet:
+model_provider = "not-real"
+[model_providers.embermesh]
+base_url = "http://inside-basic-string"
+quotes = "ok"
+"""
+literal_doc = '''
+\"""
+[mcp_servers.embermesh]
+model_provider = "still-literal"
+'''
+
+[model_providers.embermesh]
+stale_note = """
+[projects."/fake-inside-skipped"]
+"""
+base_url = "http://stale"
+
+[projects."/real"]
+trust_level = "trusted"
+`
+	merged := mergeCodexTOML(existing, "http://127.0.0.1:17890/v1", "tok-2")
+
+	// Multi-line strings at top-level must be completely intact.
+	for _, want := range []string{
+		`model_provider = "not-real"`,
+		`base_url = "http://inside-basic-string"`,
+		`model_provider = "still-literal"`,
+		`[projects."/real"]`,
+		`base_url = "http://127.0.0.1:17890/v1"`,
+	} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("expected %q to be preserved:\n%s", want, merged)
+		}
+	}
+
+	// Stale section (including fake table header inside its multi-line string) must be stripped.
+	for _, forbidden := range []string{
+		`http://stale`,
+		`stale_note`,
+		`/fake-inside-skipped`,
+	} {
+		if strings.Contains(merged, forbidden) {
+			t.Fatalf("expected stale content %q to be stripped:\n%s", forbidden, merged)
+		}
+	}
+
+	// Real top-level model_provider must be inserted after literal_doc and before [projects."/real"].
+	idxLiteralEnd := strings.Index(merged, "'''")
+	idxTopProvider := strings.LastIndex(merged, `model_provider = "embermesh"`)
+	idxRealTable := strings.Index(merged, `[projects."/real"]`)
+	if idxLiteralEnd < 0 || idxTopProvider < 0 || idxRealTable < 0 || !(idxLiteralEnd < idxTopProvider && idxTopProvider < idxRealTable) {
+		t.Fatalf("top-level model_provider placed incorrectly (literal=%d, provider=%d, realTable=%d):\n%s",
+			idxLiteralEnd, idxTopProvider, idxRealTable, merged)
+	}
+}
+
+func TestMergeCodexTOMLStripsSubTablesAndQuotedSpacedHeaders(t *testing.T) {
+	existing := `model = "gpt-5"
+
+[ model_providers . "embermesh" ] # spaced & quoted
+name = "Old"
+
+[model_providers.embermesh.http_headers]
+X-Old-Header = "old"
+
+[ model_providers . 'embermesh' . nested ]
+foo = "bar"
+
+[mcp_servers."embermesh"]
+url = "http://old/mcp"
+
+[mcp_servers.embermesh.env]
+OLD_ENV = "1"
+
+# Keep user's other providers and similarly named tables
+[model_providers.embermesh_custom]
+name = "Custom"
+
+[model_providers.openai]
+name = "OpenAI"
+
+[mcp_servers.demo]
+command = "demo"
+`
+	merged := mergeCodexTOML(existing, "http://127.0.0.1:17890/v1", "tok-3")
+
+	for _, forbidden := range []string{
+		`name = "Old"`,
+		`[model_providers.embermesh.http_headers]`,
+		`X-Old-Header`,
+		`foo = "bar"`,
+		`http://old/mcp`,
+		`[mcp_servers.embermesh.env]`,
+		`OLD_ENV`,
+	} {
+		if strings.Contains(merged, forbidden) {
+			t.Fatalf("expected managed sub-table/quoted content %q to be stripped:\n%s", forbidden, merged)
+		}
+	}
+
+	for _, want := range []string{
+		`# Keep user's other providers and similarly named tables`,
+		`[model_providers.embermesh_custom]`,
+		`name = "Custom"`,
+		`[model_providers.openai]`,
+		`name = "OpenAI"`,
+		`[mcp_servers.demo]`,
+		`command = "demo"`,
+		`[model_providers.embermesh]`,
+		`experimental_bearer_token = "tok-3"`,
+	} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("expected preserved content %q:\n%s", want, merged)
+		}
+	}
+}
+
+func TestApplySecondRunPreservesOriginalBackup(t *testing.T) {
+	home := t.TempDir()
+
+	// Codex: first Apply creates backup from original user config; second Apply must keep original backup intact.
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origCodex := "model = \"gpt-5\"\nmodel_provider = \"openai\"\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(origCodex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := Apply("codex", home, 17890, "key-v1")
+	if err != nil {
+		t.Fatalf("first codex Apply failed: %v", err)
+	}
+	res2, err := Apply("codex", home, 17891, "key-v2")
+	if err != nil {
+		t.Fatalf("second codex Apply failed: %v", err)
+	}
+	if res2.BackupPath != res1.BackupPath || res2.BackupPath == "" {
+		t.Fatalf("expected consistent non-empty codex BackupPath, got res1=%q res2=%q", res1.BackupPath, res2.BackupPath)
+	}
+	codexBak, err := os.ReadFile(res2.BackupPath)
+	if err != nil {
+		t.Fatalf("ReadFile codex backup failed: %v", err)
+	}
+	if string(codexBak) != origCodex {
+		t.Fatalf("codex backup was overwritten: got %q want %q", string(codexBak), origCodex)
+	}
+	codexNow, err := os.ReadFile(res2.TargetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(codexNow), `http://127.0.0.1:17891/v1`) || !strings.Contains(string(codexNow), `"key-v2"`) {
+		t.Fatalf("second codex Apply did not update target config:\n%s", string(codexNow))
+	}
+
+	// Claude: same backup-preservation guarantee.
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origClaude := `{"theme":"original-dark","env":{"KEEP":"yes"}}`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(origClaude), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cRes1, err := Apply("claude", home, 17890, "claude-v1")
+	if err != nil {
+		t.Fatalf("first claude Apply failed: %v", err)
+	}
+	cRes2, err := Apply("claude", home, 17892, "claude-v2")
+	if err != nil {
+		t.Fatalf("second claude Apply failed: %v", err)
+	}
+	if cRes2.BackupPath != cRes1.BackupPath || cRes2.BackupPath == "" {
+		t.Fatalf("expected consistent non-empty claude BackupPath, got res1=%q res2=%q", cRes1.BackupPath, cRes2.BackupPath)
+	}
+	claudeBak, err := os.ReadFile(cRes2.BackupPath)
+	if err != nil {
+		t.Fatalf("ReadFile claude backup failed: %v", err)
+	}
+	if string(claudeBak) != origClaude {
+		t.Fatalf("claude backup was overwritten: got %q want %q", string(claudeBak), origClaude)
+	}
+
+	// Verify no leftover temp files in either directory.
+	for _, dir := range []string{codexDir, claudeDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".tmp") {
+				t.Fatalf("leftover temp file in %s: %s", dir, entry.Name())
+			}
+		}
+	}
+}
+
+func TestApplyClaudeConfigRejectsNonObjectEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"string_env", `{"theme":"dark","env":"not-an-object"}`},
+		{"array_env", `{"theme":"dark","env":["A=1"]}`},
+		{"number_env", `{"theme":"dark","env":42}`},
+		{"null_env", `{"theme":"dark","env":null}`},
+		{"null_root", `null`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			claudeDir := filepath.Join(home, ".claude")
+			if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(claudeDir, "settings.json")
+			if err := os.WriteFile(target, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := Apply("claude", home, 17890, "tok"); err == nil {
+				t.Fatalf("expected error for %s (%s), got nil", tc.name, tc.raw)
+			}
+
+			// File must remain untouched and no backup written on validation error.
+			after, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != tc.raw {
+				t.Fatalf("target file modified despite error: got %q want %q", string(after), tc.raw)
+			}
+		})
+	}
+}
+
+func TestApplyReturnsReadErrorOnUnreadableTarget(t *testing.T) {
+	// Making the target path a directory causes os.ReadFile to fail with a non-ErrNotExist error on all OSes.
+	home := t.TempDir()
+	codexTargetDir := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(codexTargetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply("codex", home, 0, "tok"); err == nil {
+		t.Fatal("expected Apply codex to fail when config.toml is unreadable (directory)")
+	}
+
+	claudeTargetDir := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(claudeTargetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply("claude", home, 0, "tok"); err == nil {
+		t.Fatal("expected Apply claude to fail when settings.json is unreadable (directory)")
+	}
+}
+
+func TestDefaultPortFallbackUsesConfigConstant(t *testing.T) {
+	wantPort := fmt.Sprintf("127.0.0.1:%d", config.DefaultLocalGatewayPort)
+	snippets := GetSnippets(0, "")
+	for _, s := range snippets {
+		if !strings.Contains(s.Snippet, wantPort) {
+			t.Fatalf("snippet %q did not fall back to default port %s:\n%s", s.ID, wantPort, s.Snippet)
+		}
+	}
+}
+
+func TestMergeCodexTOMLStripsTopLevelDottedManagedKeys(t *testing.T) {
+	existing := `model = "gpt-5"
+model_providers.embermesh.base_url = "http://old-dotted"
+model_providers."embermesh".http_headers.X-Old = "1"
+model_providers.embermesh.note = """
+stale multiline note
+"""
+mcp_servers.embermesh.url = "http://old-dotted/mcp"
+mcp_servers . 'embermesh' . args = [
+  "--stale-arg"
+]
+model_providers.openai.base_url = "https://api.openai.com/v1"
+model_providers.embermesh_custom.base_url = "http://custom"
+mcp_servers.demo.command = "demo"
+
+[model_providers]
+embermesh.base_url = "http://old-under-parent"
+openai.name = "OpenAI"
+
+[mcp_servers]
+embermesh = { url = "http://old-inline-mcp" }
+demo.url = "http://demo-mcp"
+`
+	merged := mergeCodexTOML(existing, "http://127.0.0.1:17890/v1", "tok-dotted")
+
+	for _, forbidden := range []string{
+		`http://old-dotted`,
+		`X-Old`,
+		`stale multiline note`,
+		`http://old-dotted/mcp`,
+		`--stale-arg`,
+		`http://old-under-parent`,
+		`http://old-inline-mcp`,
+	} {
+		if strings.Contains(merged, forbidden) {
+			t.Fatalf("expected managed dotted key content %q to be stripped:\n%s", forbidden, merged)
+		}
+	}
+
+	for _, want := range []string{
+		`model = "gpt-5"`,
+		`model_provider = "embermesh"`,
+		`model_providers.openai.base_url = "https://api.openai.com/v1"`,
+		`model_providers.embermesh_custom.base_url = "http://custom"`,
+		`mcp_servers.demo.command = "demo"`,
+		`openai.name = "OpenAI"`,
+		`demo.url = "http://demo-mcp"`,
+		`[model_providers.embermesh]`,
+		`base_url = "http://127.0.0.1:17890/v1"`,
+		`experimental_bearer_token = "tok-dotted"`,
+	} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("expected preserved content %q:\n%s", want, merged)
+		}
 	}
 }

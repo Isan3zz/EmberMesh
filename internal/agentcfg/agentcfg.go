@@ -2,10 +2,15 @@ package agentcfg
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"embermesh/internal/config"
+	"embermesh/internal/fssec"
 )
 
 type AgentSnippet struct {
@@ -55,8 +60,8 @@ func defaultToken(localAPIKey string) string {
 }
 
 func GetSnippets(gatewayPort int, localAPIKey string) []AgentSnippet {
-	if gatewayPort <= 0 {
-		gatewayPort = 17890
+	if gatewayPort <= 0 || gatewayPort > 65535 {
+		gatewayPort = config.DefaultLocalGatewayPort
 	}
 	baseRoot := fmt.Sprintf("http://127.0.0.1:%d", gatewayPort)
 	baseV1 := baseRoot + "/v1"
@@ -140,8 +145,8 @@ func Apply(agentType, homeDir string, gatewayPort int, localAPIKey string) (*App
 		}
 		homeDir = h
 	}
-	if gatewayPort <= 0 {
-		gatewayPort = 17890
+	if gatewayPort <= 0 || gatewayPort > 65535 {
+		gatewayPort = config.DefaultLocalGatewayPort
 	}
 
 	switch strings.ToLower(strings.TrimSpace(agentType)) {
@@ -160,6 +165,65 @@ func Apply(agentType, homeDir string, gatewayPort int, localAPIKey string) (*App
 	}
 }
 
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := fssec.RestrictFileToCurrentUser(tmpPath); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := fssec.RestrictFileToCurrentUser(tmpPath); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	if err := fssec.RestrictFileToCurrentUser(path); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureBackup creates targetPath+".embermesh.bak" only if it does not already exist,
+// preserving the original pre-EmberMesh user configuration across repeated Apply calls.
+func ensureBackup(targetPath string, raw []byte) (string, error) {
+	backupPath := targetPath + ".embermesh.bak"
+	if _, err := os.Stat(backupPath); err == nil {
+		return backupPath, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := writeFileAtomic(backupPath, raw); err != nil {
+		return "", err
+	}
+	return backupPath, nil
+}
+
 func applyCodexConfig(homeDir string, gatewayPort int, localAPIKey string) (*ApplyResult, error) {
 	targetPath := filepath.Join(homeDir, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
@@ -168,10 +232,15 @@ func applyCodexConfig(homeDir string, gatewayPort int, localAPIKey string) (*App
 
 	var existing string
 	var backupPath string
-	if raw, err := os.ReadFile(targetPath); err == nil {
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read codex config: %w", err)
+		}
+	} else {
 		existing = string(raw)
-		backupPath = targetPath + ".embermesh.bak"
-		if err := os.WriteFile(backupPath, raw, 0o600); err != nil {
+		backupPath, err = ensureBackup(targetPath, raw)
+		if err != nil {
 			return nil, fmt.Errorf("backup codex config: %w", err)
 		}
 	}
@@ -180,7 +249,7 @@ func applyCodexConfig(homeDir string, gatewayPort int, localAPIKey string) (*App
 	tok := defaultToken(localAPIKey)
 	updated := mergeCodexTOML(existing, baseV1, tok)
 
-	if err := os.WriteFile(targetPath, []byte(updated), 0o600); err != nil {
+	if err := writeFileAtomic(targetPath, []byte(updated)); err != nil {
 		return nil, fmt.Errorf("write codex config: %w", err)
 	}
 
@@ -193,8 +262,27 @@ func applyCodexConfig(homeDir string, gatewayPort int, localAPIKey string) (*App
 	}, nil
 }
 
+type tomlStringMode int
+
+const (
+	tomlStringNone tomlStringMode = iota
+	tomlStringMultiBasic
+	tomlStringMultiLiteral
+)
+
+type tomlScanState struct {
+	strMode      tomlStringMode
+	bracketDepth int
+	braceDepth   int
+}
+
+func (s tomlScanState) isGround() bool {
+	return s.strMode == tomlStringNone && s.bracketDepth == 0 && s.braceDepth == 0
+}
+
 // mergeCodexTOML updates top-level model_provider and [model_providers.embermesh],
-// strips any legacy [mcp_servers.embermesh] entry, and preserves all other user tables.
+// strips managed [model_providers.embermesh.*] and legacy [mcp_servers.embermesh.*] tables,
+// and preserves all other user tables, multi-line values, and comments.
 func mergeCodexTOML(existing, baseURL, token string) string {
 	lines := strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n")
 	var out []string
@@ -202,36 +290,80 @@ func mergeCodexTOML(existing, baseURL, token string) string {
 	inFirstSection := true
 	sawTopModelProvider := false
 	skipSection := false
+	skipContinuation := false
+	var currentTable []string
+	var pendingSkippedComments []string
+	var state tomlScanState
 
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		code := stripTOMLComment(trimmed)
-		if strings.HasPrefix(code, "[") && strings.HasSuffix(code, "]") {
-			if inFirstSection && !sawTopModelProvider {
-				out = append(out, `model_provider = "embermesh"`, "")
-				sawTopModelProvider = true
+		if skipContinuation {
+			state = scanTOMLLine(line, state)
+			if state.isGround() {
+				skipContinuation = false
 			}
-			inFirstSection = false
-			if strings.EqualFold(code, "[model_providers.embermesh]") || strings.EqualFold(code, "[mcp_servers.embermesh]") {
-				skipSection = true
-				continue
-			}
-			skipSection = false
-		}
-
-		if skipSection {
 			continue
 		}
 
-		if inFirstSection && strings.HasPrefix(code, "model_provider") && strings.Contains(code, "=") {
-			key := strings.TrimSpace(strings.SplitN(code, "=", 2)[0])
-			if key == "model_provider" {
-				out = append(out, `model_provider = "embermesh"`)
-				sawTopModelProvider = true
+		if state.isGround() {
+			if headerKeys, ok := parseTOMLTableHeader(line); ok {
+				if inFirstSection && !sawTopModelProvider {
+					out = append(out, `model_provider = "embermesh"`, "")
+					sawTopModelProvider = true
+				}
+				inFirstSection = false
+				currentTable = headerKeys
+				if isManagedEmberMeshTable(headerKeys) {
+					skipSection = true
+					pendingSkippedComments = nil
+					continue
+				}
+				if skipSection && len(pendingSkippedComments) > 0 {
+					out = append(out, pendingSkippedComments...)
+				}
+				pendingSkippedComments = nil
+				skipSection = false
+				out = append(out, line)
 				continue
+			}
+
+			if skipSection {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "#") {
+					pendingSkippedComments = append(pendingSkippedComments, line)
+				} else {
+					pendingSkippedComments = nil
+				}
+				state = scanTOMLLine(line, state)
+				continue
+			}
+
+			if keyPath, ok := parseTOMLKeyPath(line); ok {
+				if inFirstSection && len(keyPath) == 1 && keyPath[0] == "model_provider" {
+					if !sawTopModelProvider {
+						out = append(out, `model_provider = "embermesh"`)
+						sawTopModelProvider = true
+					}
+					state = scanTOMLLine(line, state)
+					if !state.isGround() {
+						skipContinuation = true
+					}
+					continue
+				}
+				if isManagedEmberMeshKeyPath(currentTable, keyPath) {
+					state = scanTOMLLine(line, state)
+					if !state.isGround() {
+						skipContinuation = true
+					}
+					continue
+				}
 			}
 		}
 
+		state = scanTOMLLine(line, state)
+		if skipSection {
+			pendingSkippedComments = nil
+			continue
+		}
 		out = append(out, line)
 	}
 
@@ -257,35 +389,280 @@ func mergeCodexTOML(existing, baseURL, token string) string {
 	return strings.Join(out, "\n")
 }
 
-// stripTOMLComment removes a trailing # comment outside quoted TOML strings.
-func stripTOMLComment(s string) string {
-	var quote byte
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if quote == '"' && c == '\\' {
-			escaped = true
-			continue
-		}
-		if quote != 0 {
-			if c == quote {
-				quote = 0
+func scanTOMLLine(line string, st tomlScanState) tomlScanState {
+	for i := 0; i < len(line); {
+		switch st.strMode {
+		case tomlStringMultiBasic:
+			if line[i] == '\\' {
+				if i+1 < len(line) {
+					i += 2
+				} else {
+					i++
+				}
+				continue
 			}
-			continue
-		}
-		if c == '"' || c == '\'' {
-			quote = c
-			continue
-		}
-		if c == '#' {
-			return strings.TrimSpace(s[:i])
+			if line[i] == '"' {
+				runLen := 1
+				for i+runLen < len(line) && line[i+runLen] == '"' {
+					runLen++
+				}
+				if runLen >= 3 {
+					if runLen > 5 {
+						runLen = 5
+					}
+					st.strMode = tomlStringNone
+				}
+				i += runLen
+				continue
+			}
+			i++
+
+		case tomlStringMultiLiteral:
+			if line[i] == '\'' {
+				runLen := 1
+				for i+runLen < len(line) && line[i+runLen] == '\'' {
+					runLen++
+				}
+				if runLen >= 3 {
+					if runLen > 5 {
+						runLen = 5
+					}
+					st.strMode = tomlStringNone
+				}
+				i += runLen
+				continue
+			}
+			i++
+
+		default: // tomlStringNone
+			switch line[i] {
+			case '#':
+				return st
+			case '"':
+				if i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
+					st.strMode = tomlStringMultiBasic
+					i += 3
+					continue
+				}
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						if i+1 < len(line) {
+							i += 2
+						} else {
+							i++
+						}
+						continue
+					}
+					if line[i] == '"' {
+						i++
+						break
+					}
+					i++
+				}
+			case '\'':
+				if i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+					st.strMode = tomlStringMultiLiteral
+					i += 3
+					continue
+				}
+				i++
+				for i < len(line) {
+					if line[i] == '\'' {
+						i++
+						break
+					}
+					i++
+				}
+			case '[':
+				st.bracketDepth++
+				i++
+			case ']':
+				if st.bracketDepth > 0 {
+					st.bracketDepth--
+				}
+				i++
+			case '{':
+				st.braceDepth++
+				i++
+			case '}':
+				if st.braceDepth > 0 {
+					st.braceDepth--
+				}
+				i++
+			default:
+				i++
+			}
 		}
 	}
-	return strings.TrimSpace(s)
+	return st
+}
+
+func isTOMLBareKeyByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+func parseTOMLKeySegment(s string, i int) (string, int, bool) {
+	if i >= len(s) {
+		return "", i, false
+	}
+	switch s[i] {
+	case '"':
+		if i+2 < len(s) && s[i+1] == '"' && s[i+2] == '"' {
+			return "", i, false
+		}
+		start := i
+		i++
+		for i < len(s) {
+			if s[i] == '\\' {
+				if i+1 >= len(s) {
+					return "", start, false
+				}
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				raw := s[start : i+1]
+				unquoted, err := strconv.Unquote(raw)
+				if err != nil {
+					unquoted = s[start+1 : i]
+				}
+				return unquoted, i + 1, true
+			}
+			i++
+		}
+		return "", start, false
+	case '\'':
+		if i+2 < len(s) && s[i+1] == '\'' && s[i+2] == '\'' {
+			return "", i, false
+		}
+		start := i + 1
+		i++
+		for i < len(s) {
+			if s[i] == '\'' {
+				return s[start:i], i + 1, true
+			}
+			i++
+		}
+		return "", start - 1, false
+	default:
+		start := i
+		for i < len(s) && isTOMLBareKeyByte(s[i]) {
+			i++
+		}
+		if i == start {
+			return "", start, false
+		}
+		return s[start:i], i, true
+	}
+}
+
+// parseTOMLTableHeader parses a TOML table ([a.b]) or array-of-tables ([[a.b]]) header,
+// returning its unquoted key path segments if the line is a valid header.
+func parseTOMLTableHeader(line string) ([]string, bool) {
+	s := strings.TrimSpace(line)
+	if !strings.HasPrefix(s, "[") {
+		return nil, false
+	}
+	isArray := strings.HasPrefix(s, "[[")
+	i := 1
+	if isArray {
+		i = 2
+	}
+	var keys []string
+	for {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		key, next, ok := parseTOMLKeySegment(s, i)
+		if !ok {
+			return nil, false
+		}
+		keys = append(keys, key)
+		i = next
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+			continue
+		}
+		break
+	}
+	if isArray {
+		if i+1 >= len(s) || s[i] != ']' || s[i+1] != ']' {
+			return nil, false
+		}
+		i += 2
+	} else {
+		if i >= len(s) || s[i] != ']' {
+			return nil, false
+		}
+		i++
+	}
+	rest := strings.TrimSpace(s[i:])
+	if rest != "" && !strings.HasPrefix(rest, "#") {
+		return nil, false
+	}
+	return keys, len(keys) > 0
+}
+
+func isManagedEmberMeshTable(keys []string) bool {
+	if len(keys) < 2 {
+		return false
+	}
+	if strings.EqualFold(keys[0], "model_providers") && strings.EqualFold(keys[1], "embermesh") {
+		return true
+	}
+	if strings.EqualFold(keys[0], "mcp_servers") && strings.EqualFold(keys[1], "embermesh") {
+		return true
+	}
+	return false
+}
+
+func isManagedEmberMeshKeyPath(currentTable, keys []string) bool {
+	if len(currentTable) == 0 {
+		return isManagedEmberMeshTable(keys)
+	}
+	if len(currentTable) == 1 && len(keys) >= 1 {
+		return (strings.EqualFold(currentTable[0], "model_providers") || strings.EqualFold(currentTable[0], "mcp_servers")) &&
+			strings.EqualFold(keys[0], "embermesh")
+	}
+	return false
+}
+
+// parseTOMLKeyPath parses a TOML key-value assignment's key path (e.g. a.b."c" = ...)
+// and returns its unquoted segments if the line begins with a valid key followed by '='.
+func parseTOMLKeyPath(line string) ([]string, bool) {
+	s := strings.TrimLeft(line, " \t")
+	if s == "" || s[0] == '#' || s[0] == '[' {
+		return nil, false
+	}
+	var keys []string
+	i := 0
+	for {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		key, next, ok := parseTOMLKeySegment(s, i)
+		if !ok {
+			return nil, false
+		}
+		keys = append(keys, key)
+		i = next
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i < len(s) && s[i] == '.' {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(s) || s[i] != '=' {
+		return nil, false
+	}
+	return keys, len(keys) > 0
 }
 
 func applyClaudeConfig(homeDir string, gatewayPort int, localAPIKey string) (*ApplyResult, error) {
@@ -296,20 +673,44 @@ func applyClaudeConfig(homeDir string, gatewayPort int, localAPIKey string) (*Ap
 
 	doc := make(map[string]any)
 	var backupPath string
-	if raw, err := os.ReadFile(targetPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-		backupPath = targetPath + ".embermesh.bak"
-		if err := os.WriteFile(backupPath, raw, 0o600); err != nil {
-			return nil, fmt.Errorf("backup claude settings: %w", err)
+	var hasExisting bool
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read claude settings: %w", err)
 		}
-		if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+	} else if len(strings.TrimSpace(string(raw))) > 0 {
+		hasExisting = true
+		if err := json.Unmarshal(raw, &doc); err != nil {
 			return nil, fmt.Errorf("existing ~/.claude/settings.json is not valid JSON: %w", err)
+		}
+		if doc == nil {
+			return nil, fmt.Errorf("existing ~/.claude/settings.json must be a JSON object")
 		}
 	}
 
-	envMap, _ := doc["env"].(map[string]any)
-	if envMap == nil {
+	var envMap map[string]any
+	if rawEnv, exists := doc["env"]; exists {
+		m, ok := rawEnv.(map[string]any)
+		if !ok {
+			gotType := fmt.Sprintf("%T", rawEnv)
+			if rawEnv == nil {
+				gotType = "null"
+			}
+			return nil, fmt.Errorf("existing ~/.claude/settings.json \"env\" field must be a JSON object, got %s", gotType)
+		}
+		envMap = m
+	} else {
 		envMap = make(map[string]any)
 	}
+
+	if hasExisting {
+		backupPath, err = ensureBackup(targetPath, raw)
+		if err != nil {
+			return nil, fmt.Errorf("backup claude settings: %w", err)
+		}
+	}
+
 	envMap["ANTHROPIC_BASE_URL"] = fmt.Sprintf("http://127.0.0.1:%d", gatewayPort)
 	envMap["ANTHROPIC_AUTH_TOKEN"] = defaultToken(localAPIKey)
 	doc["env"] = envMap
@@ -319,7 +720,7 @@ func applyClaudeConfig(homeDir string, gatewayPort int, localAPIKey string) (*Ap
 		return nil, err
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(targetPath, encoded, 0o600); err != nil {
+	if err := writeFileAtomic(targetPath, encoded); err != nil {
 		return nil, fmt.Errorf("write claude settings: %w", err)
 	}
 

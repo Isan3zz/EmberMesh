@@ -1,8 +1,11 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +309,221 @@ func TestLoadCorruptJSONCreatesBackup(t *testing.T) {
 	}
 	if _, err := os.Stat(emptyPath + ".corrupt.bak"); !os.IsNotExist(err) {
 		t.Fatalf("expected no backup for empty file, stat err=%v", err)
+	}
+}
+
+func TestSchemaVersionDefaultNormalizeAndRoundTrip(t *testing.T) {
+	def := Default()
+	if def.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("expected Default().SchemaVersion=%d, got %d", CurrentSchemaVersion, def.SchemaVersion)
+	}
+
+	// Zero and negative schema versions normalize to CurrentSchemaVersion.
+	for _, raw := range []int{0, -1, -99} {
+		cfg := Config{SchemaVersion: raw}
+		cfg.Normalize()
+		if cfg.SchemaVersion != CurrentSchemaVersion {
+			t.Fatalf("SchemaVersion=%d normalized to %d, want %d", raw, cfg.SchemaVersion, CurrentSchemaVersion)
+		}
+	}
+
+	// Future schema versions (> CurrentSchemaVersion) are preserved.
+	future := Config{SchemaVersion: CurrentSchemaVersion + 1}
+	future.Normalize()
+	if future.SchemaVersion != CurrentSchemaVersion+1 {
+		t.Fatalf("expected future SchemaVersion preserved, got %d", future.SchemaVersion)
+	}
+
+	// Legacy JSON without schema_version loads with CurrentSchemaVersion.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(path, []byte(`{"local_gateway_port":17890}`), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy failed: %v", err)
+	}
+	if loaded.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("expected loaded legacy SchemaVersion=%d, got %d", CurrentSchemaVersion, loaded.SchemaVersion)
+	}
+
+	// Save writes schema_version and round-trips cleanly.
+	outPath := filepath.Join(dir, "saved.json")
+	if err := Save(outPath, loaded); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	rawBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if !strings.Contains(string(rawBytes), `"schema_version": 1`) {
+		t.Fatalf("expected saved JSON to contain schema_version, got:\n%s", string(rawBytes))
+	}
+}
+
+func TestNormalizeReserveNaNAndInfAndSaveSucceeds(t *testing.T) {
+	cases := []struct {
+		name      string
+		primary   float64
+		secondary float64
+		wantPri   float64
+		wantSec   float64
+	}{
+		{"nan_both", math.NaN(), math.NaN(), DefaultReservePrimaryPct, DefaultReserveSecondaryPct},
+		{"pos_inf_both", math.Inf(1), math.Inf(1), DefaultReservePrimaryPct, DefaultReserveSecondaryPct},
+		{"neg_inf_both", math.Inf(-1), math.Inf(-1), DefaultReservePrimaryPct, DefaultReserveSecondaryPct},
+		{"bounds_exact", MinReservePct, MaxReservePct, MinReservePct, MaxReservePct},
+		{"above_max", 95.1, 200.0, MaxReservePct, MaxReservePct},
+		{"below_min", -0.1, -10.0, DefaultReservePrimaryPct, DefaultReserveSecondaryPct},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.ReservePrimaryPct = tc.primary
+			cfg.ReserveSecondaryPct = tc.secondary
+			cfg.Normalize()
+			if cfg.ReservePrimaryPct != tc.wantPri {
+				t.Fatalf("ReservePrimaryPct=%v, want %v", cfg.ReservePrimaryPct, tc.wantPri)
+			}
+			if cfg.ReserveSecondaryPct != tc.wantSec {
+				t.Fatalf("ReserveSecondaryPct=%v, want %v", cfg.ReserveSecondaryPct, tc.wantSec)
+			}
+
+			// Passing unnormalized NaN/Inf directly to Save must normalize and marshal cleanly.
+			rawCfg := Default()
+			rawCfg.ReservePrimaryPct = tc.primary
+			rawCfg.ReserveSecondaryPct = tc.secondary
+			path := filepath.Join(dir, tc.name+".json")
+			if err := Save(path, rawCfg); err != nil {
+				t.Fatalf("Save failed with %s: %v", tc.name, err)
+			}
+			loaded, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load failed: %v", err)
+			}
+			if loaded.ReservePrimaryPct != tc.wantPri || loaded.ReserveSecondaryPct != tc.wantSec {
+				t.Fatalf("loaded reserves=(%v, %v), want (%v, %v)", loaded.ReservePrimaryPct, loaded.ReserveSecondaryPct, tc.wantPri, tc.wantSec)
+			}
+		})
+	}
+}
+
+func TestNormalizeExpiringOnlyMinutesBounds(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{-10, DefaultExpiringOnlyMinutes},
+		{0, DefaultExpiringOnlyMinutes},
+		{1, MinExpiringOnlyMinutes},
+		{4, MinExpiringOnlyMinutes},
+		{MinExpiringOnlyMinutes, MinExpiringOnlyMinutes},
+		{60, 60},
+		{MaxExpiringOnlyMinutes, MaxExpiringOnlyMinutes},
+		{241, MaxExpiringOnlyMinutes},
+		{9999, MaxExpiringOnlyMinutes},
+	}
+	for _, tc := range cases {
+		cfg := Default()
+		cfg.ExpiringOnlyMinutes = tc.in
+		cfg.Normalize()
+		if cfg.ExpiringOnlyMinutes != tc.want {
+			t.Fatalf("ExpiringOnlyMinutes=%d normalized to %d, want %d", tc.in, cfg.ExpiringOnlyMinutes, tc.want)
+		}
+	}
+}
+
+func TestSkippedAutoImportProvidersAliasNormalization(t *testing.T) {
+	cfg := Default()
+	cfg.SkippedAutoImportProviders = []string{
+		" Antigravity ",
+		"gemini",
+		"GEMINI-CLI",
+		"openai",
+		"Codex",
+		"ANTHROPIC",
+		"github-copilot",
+		"",
+		"   ",
+	}
+	cfg.Normalize()
+
+	want := []string{"gemini", "codex", "claude", "copilot"}
+	if !slices.Equal(cfg.SkippedAutoImportProviders, want) {
+		t.Fatalf("normalized SkippedAutoImportProviders=%v, want %v", cfg.SkippedAutoImportProviders, want)
+	}
+
+	// IsAutoImportSkipped resolves aliases.
+	for _, alias := range []string{"antigravity", "gemini", "gemini-cli", "openai", "codex", "anthropic", "claude", "github-copilot", "copilot"} {
+		if !cfg.IsAutoImportSkipped(alias) {
+			t.Fatalf("expected IsAutoImportSkipped(%q) to be true", alias)
+		}
+	}
+
+	// SetAutoImportSkipped(false) using an alias removes the canonical entry.
+	cfg.SetAutoImportSkipped("antigravity", false)
+	if cfg.IsAutoImportSkipped("gemini") || cfg.IsAutoImportSkipped("antigravity") {
+		t.Fatalf("expected gemini/antigravity cleared, got %v", cfg.SkippedAutoImportProviders)
+	}
+
+	// SetAutoImportSkipped(true) using an alias stores the canonical key.
+	cfg.SetAutoImportSkipped("Antigravity", true)
+	if !slices.Contains(cfg.SkippedAutoImportProviders, "gemini") || slices.Contains(cfg.SkippedAutoImportProviders, "antigravity") {
+		t.Fatalf("expected canonical 'gemini' stored, got %v", cfg.SkippedAutoImportProviders)
+	}
+
+	// Works even on an unnormalized slice containing legacy aliases.
+	raw := Config{SkippedAutoImportProviders: []string{"antigravity"}}
+	if !raw.IsAutoImportSkipped("gemini") {
+		t.Fatal("expected unnormalized 'antigravity' to match IsAutoImportSkipped('gemini')")
+	}
+	raw.SetAutoImportSkipped("gemini-cli", true)
+	if !slices.Equal(raw.SkippedAutoImportProviders, []string{"gemini"}) {
+		t.Fatalf("expected in-place canonicalization without duplicates, got %v", raw.SkippedAutoImportProviders)
+	}
+	raw.SetAutoImportSkipped("antigravity", false)
+	if len(raw.SkippedAutoImportProviders) != 0 {
+		t.Fatalf("expected slice cleared via alias, got %v", raw.SkippedAutoImportProviders)
+	}
+}
+
+func TestSaveWithFssecProtection(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "protected-cfg")
+	path := filepath.Join(dir, "config.json")
+
+	cfg := Default()
+	cfg.TailscaleAuthKey = "dummy-tailscale-auth-value"
+	cfg.LocalGatewayAPIKey = "dummy-local-gateway-value"
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save with fssec failed: %v", err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after fssec Save failed: %v", err)
+	}
+	if got.TailscaleAuthKey != cfg.TailscaleAuthKey || got.LocalGatewayAPIKey != cfg.LocalGatewayAPIKey {
+		t.Fatalf("secret fields mismatch after Save/Load: got=%+v", got)
+	}
+
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("Stat dir failed: %v", err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("expected dir perm 0700, got %04o", perm)
+		}
+		fileInfo, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("Stat file failed: %v", err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected file perm 0600, got %04o", perm)
+		}
 	}
 }
