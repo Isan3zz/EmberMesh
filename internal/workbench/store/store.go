@@ -19,6 +19,7 @@ import (
 
 const (
 	currentIndexVersion = 1
+	currentPrefsVersion = 1
 	maxEventLineBytes   = 16 << 20 // 16 MiB max JSONL event line size
 )
 
@@ -106,13 +107,21 @@ type StudioPreferences struct {
 }
 
 // Index is persisted atomically at <AppDataDir>/studio/index.json.
+// Layout preferences live in prefs.json; Preferences is kept only for transparent
+// migration from pre-split index.json files and is omitted on all new saves.
 type Index struct {
 	Version        int                   `json:"version"`
 	Projects       []Project             `json:"projects"`
 	Threads        []ThreadMeta          `json:"threads"`
 	CustomAgents   []CustomAgentConfig   `json:"custom_agents,omitempty"`
 	PendingCleanup []PendingCleanupEntry `json:"pending_cleanup,omitempty"`
-	Preferences    StudioPreferences     `json:"preferences"`
+	Preferences    *StudioPreferences    `json:"preferences,omitempty"`
+}
+
+// prefsFile is persisted atomically at <AppDataDir>/studio/prefs.json.
+type prefsFile struct {
+	Version     int               `json:"version"`
+	Preferences StudioPreferences `json:"preferences"`
 }
 
 // StoredEvent is one compact block-level record persisted in threads/<threadID>.jsonl.
@@ -129,17 +138,60 @@ type Store struct {
 	mu               sync.RWMutex
 	rootDir          string
 	indexPath        string
+	prefsPath        string
 	threadsDir       string
 	runtimeDir       string
 	index            Index
+	prefs            StudioPreferences
 	indexLoaded      bool
 	threadsByID      map[string]int
 	threadsBySession map[string]int
 	threadsByWorkDir map[string]int
 }
 
+func defaultStudioPreferences() StudioPreferences {
+	return StudioPreferences{
+		ActiveAgentKind: "claude",
+		SidebarWidth:    264,
+		DiffWidth:       380,
+		TerminalHeight:  210,
+		DiffOpen:        true,
+		TerminalOpen:    false,
+	}
+}
+
+func normalizeStudioPreferences(p StudioPreferences) StudioPreferences {
+	if p.ActiveAgentKind == "" {
+		p.ActiveAgentKind = "claude"
+	}
+	if p.SidebarWidth <= 0 {
+		p.SidebarWidth = 264
+	}
+	if p.DiffWidth <= 0 {
+		p.DiffWidth = 380
+	}
+	if p.TerminalHeight <= 0 {
+		p.TerminalHeight = 210
+	}
+	return p
+}
+
+func cloneStudioPreferences(p StudioPreferences) StudioPreferences {
+	if len(p.EnabledAgentKinds) > 0 {
+		p.EnabledAgentKinds = append([]string(nil), p.EnabledAgentKinds...)
+	}
+	if len(p.AgentAccentColors) > 0 {
+		cp := make(map[string]string, len(p.AgentAccentColors))
+		for k, v := range p.AgentAccentColors {
+			cp[k] = v
+		}
+		p.AgentAccentColors = cp
+	}
+	return p
+}
+
 // Open initializes the local studio directory, cleans stale crash-leftover runtime token files,
-// and loads index.json.
+// and loads index.json and prefs.json (transparently migrating legacy index preferences).
 func Open(appDataDir string) (*Store, error) {
 	if strings.TrimSpace(appDataDir) == "" {
 		return nil, errors.New("appDataDir is required")
@@ -158,21 +210,15 @@ func Open(appDataDir string) (*Store, error) {
 	s := &Store{
 		rootDir:    root,
 		indexPath:  filepath.Join(root, "index.json"),
+		prefsPath:  filepath.Join(root, "prefs.json"),
 		threadsDir: threadsDir,
 		runtimeDir: runtimeDir,
 		index: Index{
 			Version:  currentIndexVersion,
 			Projects: []Project{},
 			Threads:  []ThreadMeta{},
-			Preferences: StudioPreferences{
-				ActiveAgentKind: "claude",
-				SidebarWidth:    264,
-				DiffWidth:       380,
-				TerminalHeight:  210,
-				DiffOpen:        true,
-				TerminalOpen:    false,
-			},
 		},
+		prefs:            defaultStudioPreferences(),
 		threadsByID:      make(map[string]int),
 		threadsBySession: make(map[string]int),
 		threadsByWorkDir: make(map[string]int),
@@ -181,7 +227,11 @@ func Open(appDataDir string) (*Store, error) {
 	// Sweep any stale per-session runtime token files left from a prior abnormal exit.
 	_ = s.CleanupRuntimeDir()
 
-	if err := s.loadIndex(); err != nil {
+	legacyPrefs, err := s.loadIndex()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadPrefs(legacyPrefs); err != nil {
 		return nil, err
 	}
 	s.indexLoaded = true
@@ -247,21 +297,21 @@ func (s *Store) CleanupStaleSessions(activeSessionIDs map[string]struct{}) error
 	return nil
 }
 
-func (s *Store) loadIndex() error {
+func (s *Store) loadIndex() (*StudioPreferences, error) {
 	raw, err := os.ReadFile(s.indexPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.rebuildThreadIndexesLocked()
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("read studio index: %w", err)
+		return nil, fmt.Errorf("read studio index: %w", err)
 	}
 	var idx Index
 	if err := json.Unmarshal(raw, &idx); err != nil {
-		return fmt.Errorf("parse studio index: %w", err)
+		return nil, fmt.Errorf("parse studio index: %w", err)
 	}
 	if idx.Version > currentIndexVersion {
-		return fmt.Errorf("unsupported studio index version %d (max supported %d)", idx.Version, currentIndexVersion)
+		return nil, fmt.Errorf("unsupported studio index version %d (max supported %d)", idx.Version, currentIndexVersion)
 	}
 	if idx.Version <= 0 {
 		idx.Version = currentIndexVersion
@@ -272,20 +322,35 @@ func (s *Store) loadIndex() error {
 	if idx.Threads == nil {
 		idx.Threads = []ThreadMeta{}
 	}
-	if idx.Preferences.ActiveAgentKind == "" {
-		idx.Preferences.ActiveAgentKind = "claude"
-	}
-	if idx.Preferences.SidebarWidth <= 0 {
-		idx.Preferences.SidebarWidth = 264
-	}
-	if idx.Preferences.DiffWidth <= 0 {
-		idx.Preferences.DiffWidth = 380
-	}
-	if idx.Preferences.TerminalHeight <= 0 {
-		idx.Preferences.TerminalHeight = 210
-	}
+	legacyPrefs := idx.Preferences
+	idx.Preferences = nil
 	s.index = idx
 	s.rebuildThreadIndexesLocked()
+	return legacyPrefs, nil
+}
+
+func (s *Store) loadPrefs(legacyPrefs *StudioPreferences) error {
+	raw, err := os.ReadFile(s.prefsPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read studio prefs: %w", err)
+		}
+		if legacyPrefs != nil {
+			s.prefs = normalizeStudioPreferences(*legacyPrefs)
+			if saveErr := s.savePrefsLocked(); saveErr != nil {
+				return fmt.Errorf("migrate legacy studio prefs: %w", saveErr)
+			}
+		}
+		return nil
+	}
+	var pf prefsFile
+	if err := json.Unmarshal(raw, &pf); err != nil {
+		return fmt.Errorf("parse studio prefs: %w", err)
+	}
+	if pf.Version > currentPrefsVersion {
+		return fmt.Errorf("unsupported studio prefs version %d (max supported %d)", pf.Version, currentPrefsVersion)
+	}
+	s.prefs = normalizeStudioPreferences(pf.Preferences)
 	return nil
 }
 
@@ -350,12 +415,32 @@ func writePrivateFileAtomic(dir, pattern, targetPath string, raw []byte) error {
 }
 
 func (s *Store) saveIndexLocked() error {
+	s.index.Preferences = nil
 	raw, err := json.MarshalIndent(s.index, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal studio index: %w", err)
 	}
 	if err := writePrivateFileAtomic(s.rootDir, "index-*.tmp", s.indexPath, raw); err != nil {
 		return fmt.Errorf("save studio index: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) savePrefsLocked() error {
+	return s.savePrefsValueLocked(s.prefs)
+}
+
+func (s *Store) savePrefsValueLocked(prefs StudioPreferences) error {
+	pf := prefsFile{
+		Version:     currentPrefsVersion,
+		Preferences: prefs,
+	}
+	raw, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal studio prefs: %w", err)
+	}
+	if err := writePrivateFileAtomic(s.rootDir, "prefs-*.tmp", s.prefsPath, raw); err != nil {
+		return fmt.Errorf("save studio prefs: %w", err)
 	}
 	return nil
 }
@@ -415,6 +500,11 @@ func (s *Store) DeleteProject(id string) error {
 	s.index.Projects = slices.DeleteFunc(s.index.Projects, func(p Project) bool {
 		return p.ID == id
 	})
+	for i := range s.index.Threads {
+		if s.index.Threads[i].ProjectID == id {
+			s.index.Threads[i].ProjectID = ""
+		}
+	}
 	return s.saveIndexLocked()
 }
 
@@ -717,27 +807,21 @@ func (s *Store) RemovePendingCleanup(worktreeDir string) error {
 func (s *Store) Preferences() StudioPreferences {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	p := s.index.Preferences
-	if len(p.EnabledAgentKinds) > 0 {
-		p.EnabledAgentKinds = append([]string(nil), p.EnabledAgentKinds...)
-	}
-	if len(p.AgentAccentColors) > 0 {
-		cp := make(map[string]string, len(p.AgentAccentColors))
-		for k, v := range p.AgentAccentColors {
-			cp[k] = v
-		}
-		p.AgentAccentColors = cp
-	}
-	return p
+	return cloneStudioPreferences(s.prefs)
 }
 
 func (s *Store) UpdatePreferences(fn func(*StudioPreferences)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	next := cloneStudioPreferences(s.prefs)
 	if fn != nil {
-		fn(&s.index.Preferences)
+		fn(&next)
 	}
-	return s.saveIndexLocked()
+	if err := s.savePrefsValueLocked(next); err != nil {
+		return err
+	}
+	s.prefs = next
+	return nil
 }
 
 func (s *Store) threadLogPath(threadID string) string {

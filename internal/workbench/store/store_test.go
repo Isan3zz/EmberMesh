@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestStoreIndexProjectsThreadsEventsAndRuntimeSweep(t *testing.T) {
@@ -369,5 +371,315 @@ func TestStoreGetThreadBySessionIDWorkDirAndStaleAgyCleanup(t *testing.T) {
 	}
 	if _, ok := st2.GetThreadByWorkDir(wd); ok {
 		t.Fatal("expected deleted thread removed from workDir index")
+	}
+}
+
+func TestStorePreferencesPersistedSeparatelyWithoutRewritingIndex(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	proj, err := st.UpsertProject(Project{
+		Name: "repo",
+		Path: filepath.Join(dir, "repo"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(ThreadMeta{
+		ProjectID: proj.ID,
+		AgentKind: "claude",
+		Title:     "keep index untouched",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	indexPath := filepath.Join(st.RootDir(), "index.json")
+	prefsPath := filepath.Join(st.RootDir(), "prefs.json")
+
+	// New index.json saves must omit "preferences" (single source of truth in prefs.json).
+	indexBefore, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatalf("read index.json: %v", err)
+	}
+	if strings.Contains(string(indexBefore), `"preferences"`) {
+		t.Fatalf("new index.json must omit preferences field, got:\n%s", string(indexBefore))
+	}
+	if _, err := os.Stat(prefsPath); !os.IsNotExist(err) {
+		t.Fatalf("expected prefs.json not created before UpdatePreferences, stat err=%v", err)
+	}
+
+	// Pin index.json mtime in the past so any accidental rewrite is detectable deterministically.
+	pastTime := time.Now().Add(-30 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(indexPath, pastTime, pastTime); err != nil {
+		t.Fatal(err)
+	}
+	indexStatBefore, err := os.Stat(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.UpdatePreferences(func(p *StudioPreferences) {
+		p.PreferredShell = "studio"
+		p.ActiveAgentKind = "codex"
+		p.ActiveThreadID = th.ID
+		p.SidebarWidth = 312
+		p.DiffWidth = 440
+		p.TerminalHeight = 260
+		p.DiffOpen = false
+		p.TerminalOpen = true
+		p.DefaultWorktreeRoot = filepath.Join(dir, "wt-root")
+		p.AgentRailInitialized = true
+		p.EnabledAgentKinds = []string{"claude", "codex"}
+		p.AgentAccentColors = map[string]string{"claude": "#EC4899", "codex": "#10A37F"}
+	}); err != nil {
+		t.Fatalf("UpdatePreferences failed: %v", err)
+	}
+
+	// index.json must be completely untouched (same mtime and exact bytes).
+	indexStatAfter, err := os.Stat(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !indexStatAfter.ModTime().Equal(indexStatBefore.ModTime()) {
+		t.Fatalf("UpdatePreferences rewrote index.json! mtime before=%v after=%v",
+			indexStatBefore.ModTime(), indexStatAfter.ModTime())
+	}
+	indexAfter, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(indexAfter) != string(indexBefore) {
+		t.Fatalf("UpdatePreferences modified index.json content")
+	}
+
+	// prefs.json must exist and survive full store reload.
+	prefsBefore, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("expected prefs.json written by UpdatePreferences: %v", err)
+	}
+	var pf prefsFile
+	if err := json.Unmarshal(prefsBefore, &pf); err != nil {
+		t.Fatalf("parse prefs.json: %v", err)
+	}
+	if pf.Version != currentPrefsVersion || pf.Preferences.SidebarWidth != 312 {
+		t.Fatalf("unexpected prefs.json payload: %+v", pf)
+	}
+
+	// Conversely, index mutations must NOT rewrite prefs.json and must keep omitting "preferences".
+	if err := os.Chtimes(prefsPath, pastTime, pastTime); err != nil {
+		t.Fatal(err)
+	}
+	prefsStatBefore, err := os.Stat(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TouchThread(th.ID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddPendingCleanup(PendingCleanupEntry{
+		RepoRoot:    filepath.Join(dir, "repo"),
+		WorktreeDir: filepath.Join(dir, "wt-stale"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prefsStatAfter, err := os.Stat(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prefsStatAfter.ModTime().Equal(prefsStatBefore.ModTime()) {
+		t.Fatalf("index mutation rewrote prefs.json! mtime before=%v after=%v",
+			prefsStatBefore.ModTime(), prefsStatAfter.ModTime())
+	}
+	indexAfterTouch, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(indexAfterTouch), `"preferences"`) {
+		t.Fatalf("re-saved index.json must still omit preferences, got:\n%s", string(indexAfterTouch))
+	}
+
+	// Re-open store from disk and verify every preference field survived intact.
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	got := st2.Preferences()
+	if got.PreferredShell != "studio" ||
+		got.ActiveAgentKind != "codex" ||
+		got.ActiveThreadID != th.ID ||
+		got.SidebarWidth != 312 ||
+		got.DiffWidth != 440 ||
+		got.TerminalHeight != 260 ||
+		got.DiffOpen ||
+		!got.TerminalOpen ||
+		got.DefaultWorktreeRoot != filepath.Join(dir, "wt-root") ||
+		!got.AgentRailInitialized ||
+		!reflect.DeepEqual(got.EnabledAgentKinds, []string{"claude", "codex"}) ||
+		!reflect.DeepEqual(got.AgentAccentColors, map[string]string{"claude": "#EC4899", "codex": "#10A37F"}) {
+		t.Fatalf("reloaded preferences mismatch: %+v", got)
+	}
+
+	// Future prefs.json version must be rejected without clobbering disk contents.
+	futurePrefs := `{"version":99,"preferences":{"sidebar_width":999}}`
+	if err := os.WriteFile(prefsPath, []byte(futurePrefs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "version 99") {
+		t.Fatalf("expected error rejecting future prefs version 99, got %v", err)
+	}
+	rawAfterReject, err := os.ReadFile(prefsPath)
+	if err != nil || string(rawAfterReject) != futurePrefs {
+		t.Fatalf("future prefs.json clobbered on rejected Open: err=%v raw=%q", err, string(rawAfterReject))
+	}
+}
+
+func TestStoreMigratesLegacyIndexPreferencesToPrefsJSON(t *testing.T) {
+	dir := t.TempDir()
+	studioDir := filepath.Join(dir, "studio")
+	if err := os.MkdirAll(studioDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyIndex := `{
+  "version": 1,
+  "projects": [
+    {"id": "proj_legacy", "name": "legacy-repo", "path": "/tmp/legacy", "created_at_unix": 1700000000}
+  ],
+  "threads": [
+    {"id": "thr_legacy", "session_id": "sess_legacy", "session_token": "tok_legacy", "project_id": "proj_legacy", "agent_kind": "codex", "title": "legacy thread", "workspace_mode": "direct", "created_at_unix": 1700000000, "updated_at_unix": 1700000001}
+  ],
+  "preferences": {
+    "preferred_shell": "dashboard",
+    "active_agent_kind": "codex",
+    "active_thread_id": "thr_legacy",
+    "sidebar_width": 295,
+    "diff_width": 415,
+    "terminal_height": 235,
+    "diff_open": false,
+    "terminal_open": true,
+    "default_worktree_root": "/tmp/wt-legacy",
+    "agent_rail_initialized": true,
+    "enabled_agent_kinds": ["claude", "codex", "antigravity"],
+    "agent_accent_colors": {"claude": "#D97757", "codex": "#0EA5E9"}
+  }
+}`
+	indexPath := filepath.Join(studioDir, "index.json")
+	prefsPath := filepath.Join(studioDir, "prefs.json")
+	if err := os.WriteFile(indexPath, []byte(legacyIndex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Open migrates legacy preferences from index.json and creates prefs.json.
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open legacy store failed: %v", err)
+	}
+	got := st.Preferences()
+	if got.PreferredShell != "dashboard" ||
+		got.ActiveAgentKind != "codex" ||
+		got.ActiveThreadID != "thr_legacy" ||
+		got.SidebarWidth != 295 ||
+		got.DiffWidth != 415 ||
+		got.TerminalHeight != 235 ||
+		got.DiffOpen ||
+		!got.TerminalOpen ||
+		got.DefaultWorktreeRoot != "/tmp/wt-legacy" ||
+		!got.AgentRailInitialized ||
+		!reflect.DeepEqual(got.EnabledAgentKinds, []string{"claude", "codex", "antigravity"}) ||
+		!reflect.DeepEqual(got.AgentAccentColors, map[string]string{"claude": "#D97757", "codex": "#0EA5E9"}) {
+		t.Fatalf("migrated preferences mismatch: %+v", got)
+	}
+	if _, err := os.Stat(prefsPath); err != nil {
+		t.Fatalf("expected prefs.json persisted on legacy migration, stat err=%v", err)
+	}
+
+	// 2. Saving index.json afterwards strips legacy preferences while reload still preserves them via prefs.json.
+	if err := st.TouchThread("thr_legacy", 1700000010); err != nil {
+		t.Fatal(err)
+	}
+	newIndexRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(newIndexRaw), `"preferences"`) {
+		t.Fatalf("expected rewritten index.json to drop legacy preferences, got:\n%s", string(newIndexRaw))
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("re-Open after migration failed: %v", err)
+	}
+	got2 := st2.Preferences()
+	if !reflect.DeepEqual(got2, got) {
+		t.Fatalf("preferences changed after index rewrite + reload: before=%+v after=%+v", got, got2)
+	}
+
+	// 3. When both legacy index.json and prefs.json exist, prefs.json is strictly authoritative.
+	if err := os.WriteFile(indexPath, []byte(legacyIndex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.UpdatePreferences(func(p *StudioPreferences) {
+		p.SidebarWidth = 360
+		p.PreferredShell = "studio"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st3, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open with both legacy index.json and prefs.json failed: %v", err)
+	}
+	got3 := st3.Preferences()
+	if got3.SidebarWidth != 360 || got3.PreferredShell != "studio" {
+		t.Fatalf("expected prefs.json to override legacy index.json, got %+v", got3)
+	}
+}
+
+func TestStoreDeleteProjectDetachesDanglingThreadProjectID(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := st.UpsertProject(Project{Name: "p1", Path: filepath.Join(dir, "p1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := st.UpsertProject(Project{Name: "p2", Path: filepath.Join(dir, "p2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th1, err := st.UpsertThread(ThreadMeta{ProjectID: p1.ID, AgentKind: "claude", Title: "in p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th2, err := st.UpsertThread(ThreadMeta{ProjectID: p2.ID, AgentKind: "claude", Title: "in p2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.DeleteProject(p1.ID); err != nil {
+		t.Fatalf("DeleteProject failed: %v", err)
+	}
+
+	if _, ok := st.GetProject(p1.ID); ok {
+		t.Fatal("expected p1 removed")
+	}
+	if got1, ok := st.GetThread(th1.ID); !ok || got1.ProjectID != "" {
+		t.Fatalf("expected th1 preserved with empty ProjectID, ok=%v got=%+v", ok, got1)
+	}
+	if got2, ok := st.GetThread(th2.ID); !ok || got2.ProjectID != p2.ID {
+		t.Fatalf("expected th2 ProjectID preserved, ok=%v got=%+v", ok, got2)
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1, ok := st2.GetThread(th1.ID); !ok || got1.ProjectID != "" {
+		t.Fatalf("expected detached ProjectID persisted on reload, ok=%v got=%+v", ok, got1)
 	}
 }
