@@ -26,9 +26,63 @@ linters:
     - durationcheck
     - gosec
     - forbidigo
+    - depguard
     - gocritic
     - misspell
   settings:
+    depguard:
+      rules:
+        pure-backend-no-ui:
+          files:
+            - "**/internal/app/**"
+            - "**/internal/agentcfg/**"
+            - "**/internal/config/**"
+            - "**/internal/cpa/**"
+            - "**/internal/fssec/**"
+            - "**/internal/gateway/**"
+            - "**/internal/keepawake/**"
+            - "**/internal/mesh/**"
+            - "**/internal/quota/**"
+            - "**/internal/workbench/*.go"
+            - "**/internal/workbench/bridge/**"
+            - "**/internal/workbench/domain/**"
+            - "**/internal/workbench/harness/**"
+            - "**/internal/workbench/procutil/**"
+            - "**/internal/workbench/pty/**"
+            - "**/internal/workbench/store/**"
+            - "**/internal/workbench/worktree/**"
+          deny:
+            - pkg: github.com/vivaui/viva
+              desc: "Backend and domain packages must stay 100% pure Go without Viva UI dependencies."
+            - pkg: embermesh/internal/ui
+              desc: "Backend and domain packages must not import internal/ui."
+            - pkg: embermesh/internal/workbench/ui
+              desc: "Backend and domain packages must not import internal/workbench/ui; depend on internal/workbench/domain interfaces instead."
+        non-orchestrator-no-app:
+          files:
+            - "**/internal/agentcfg/**"
+            - "**/internal/config/**"
+            - "**/internal/cpa/**"
+            - "**/internal/fssec/**"
+            - "**/internal/gateway/**"
+            - "**/internal/keepawake/**"
+            - "**/internal/mesh/**"
+            - "**/internal/quota/**"
+            - "**/internal/workbench/domain/**"
+            - "**/internal/workbench/harness/**"
+            - "**/internal/workbench/procutil/**"
+            - "**/internal/workbench/pty/**"
+            - "**/internal/workbench/store/**"
+            - "**/internal/workbench/worktree/**"
+          deny:
+            - pkg: embermesh/internal/app
+              desc: "Leaf and subsystem packages must not import top-level internal/app (use internal/fssec or narrow domain interfaces)."
+        pty-no-harness:
+          files:
+            - "**/internal/workbench/pty/**"
+          deny:
+            - pkg: embermesh/internal/workbench/harness
+              desc: "internal/workbench/pty must not import internal/workbench/harness (use internal/workbench/procutil)."
     staticcheck:
       # Enable all SA/S/ST checks; skip QF* IDE quickfixes and ST1000 internal package doc comments.
       checks:
@@ -79,6 +133,11 @@ linters:
         text: 'G306:'
         linters:
           - gosec
+      # Existing tray icon contrast test exercises AdaptTrayIconForLightSurface against embedded PNG bytes (pure embed package, zero Viva deps).
+      - path: '^internal/app/service_test\.go$'
+        text: 'embermesh/internal/ui/assets'
+        linters:
+          - depguard
 
 formatters:
   enable:
