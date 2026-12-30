@@ -183,9 +183,11 @@ func (c *Controller) renderNetworkView(pal EmberPalette) {
 	snap := c.state.Snapshot
 
 	ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
-		c.renderDrawerHeader(pal, "远程设备连接", func() {
-			c.state.Drawer = DrawerNone
-		})
+		if !c.isEmbedded() {
+			c.renderDrawerHeader(pal, "远程设备连接", func() {
+				c.state.Drawer = DrawerNone
+			})
+		}
 
 		ui.Scroll().Grow(1).FillWidth().Children(func() {
 			ui.Column().FillWidth().Pad(14).Gap(10).Children(func() {

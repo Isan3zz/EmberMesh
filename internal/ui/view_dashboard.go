@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,9 +62,26 @@ func (c *Controller) refreshMeshAsync() {
 	}()
 }
 
+func isComplianceConfirmError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, emapp.ErrComplianceRequired) || strings.Contains(err.Error(), emapp.ErrComplianceConfirmRequired)
+}
+
+func effectiveSelectedProvider(selected string, meshProviders []string) string {
+	if selected == "" {
+		return ""
+	}
+	if slices.Contains(meshProviders, selected) {
+		return selected
+	}
+	return ""
+}
+
 func (c *Controller) setRoutingModeAsync(mode string) {
-	prov := c.state.SelectedProvider
 	effCfg := effectiveRoutingConfig(c.state.Snapshot, c.state.Config)
+	prov := effectiveSelectedProvider(c.state.SelectedProvider, collectMeshProviders(c.state.Snapshot, effCfg))
 	target := "self"
 	if prov != "" {
 		_, provTarget, _ := effCfg.EffectiveRoutingForProvider(prov)
@@ -108,7 +127,7 @@ func (c *Controller) switchNodeAsync(mode, targetID string, confirmExternal bool
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			if err != nil {
-				if strings.Contains(err.Error(), emapp.ErrComplianceConfirmRequired) {
+				if isComplianceConfirmError(err) {
 					c.state.PendingConfirm = &PendingConfirmState{
 						ClearOverride: unify,
 						Mode:          mode,
@@ -131,7 +150,7 @@ func (c *Controller) switchProviderNodeAsync(provider, mode, targetID string, co
 		snap, _ := c.svc.GetMeshSnapshot()
 		c.postUI(func() {
 			if err != nil {
-				if strings.Contains(err.Error(), emapp.ErrComplianceConfirmRequired) {
+				if isComplianceConfirmError(err) {
 					c.state.PendingConfirm = &PendingConfirmState{
 						Provider: provider,
 						Mode:     mode,
@@ -221,13 +240,13 @@ func (c *Controller) startTailscaleLoginAsync() {
 		c.postUI(func() {
 			if err != nil {
 				c.state.ErrorToast = err.Error()
-				if c.state.Drawer == DrawerNetwork || c.embeddedClose != nil {
+				if c.state.Drawer == DrawerNetwork || c.isEmbedded() {
 					c.state.NetMsg = err.Error()
 					c.state.NetMsgOK = false
 				}
 			} else if url != "" {
 				c.state.LoginURL = url
-				if c.state.Drawer == DrawerNetwork || c.embeddedClose != nil {
+				if c.state.Drawer == DrawerNetwork || c.isEmbedded() {
 					c.state.NetMsg = "已打开浏览器登录，完成后将自动在线"
 					c.state.NetMsgOK = true
 				}
@@ -444,10 +463,11 @@ func (c *Controller) renderHeroTelemetry(pal EmberPalette, snap *emapp.MeshSnaps
 			})
 
 			// Compact per-provider destination chips (clicking jumps to that provider scope)
+			selectedProv := effectiveSelectedProvider(c.state.SelectedProvider, meshProviders)
 			ui.Flow().FillWidth().Gap(5).Children(func() {
 				for _, prov := range meshProviders {
 					s := resolveProviderRouteSummary(prov, snap, effCfg, pal)
-					isActiveChip := c.state.SelectedProvider == s.Provider
+					isActiveChip := selectedProv == s.Provider
 					chipBg := pal.SurfaceSubtle
 					chipBorder := pal.BorderSubtle
 					if isActiveChip {
@@ -646,22 +666,7 @@ func (c *Controller) renderOnboardingAndAlerts(pal EmberPalette, snap *emapp.Mes
 func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSnapshot, cfg config.Config) {
 	effCfg := effectiveRoutingConfig(snap, cfg)
 	meshProviders := collectMeshProviders(snap, effCfg)
-
-	// Clear stale selected provider if it disappeared from the mesh and overrides.
-	if c.state.SelectedProvider != "" {
-		found := false
-		for _, p := range meshProviders {
-			if p == c.state.SelectedProvider {
-				found = true
-				break
-			}
-		}
-		if !found {
-			c.state.SelectedProvider = ""
-		}
-	}
-
-	selectedProv := c.state.SelectedProvider
+	selectedProv := effectiveSelectedProvider(c.state.SelectedProvider, meshProviders)
 	hasSplit := len(effCfg.ProviderRoutes) > 0
 	activeMode, _, selectedHasOverride := effCfg.EffectiveRoutingForProvider(selectedProv)
 	routingMode := string(activeMode)
@@ -996,12 +1001,12 @@ func (c *Controller) renderLendingFooter(pal EmberPalette, snap *emapp.MeshSnaps
 
 func (c *Controller) validatePolicyTunerInputs() (emapp.HostPolicyPatch, bool, string) {
 	resPct, err1 := strconv.ParseFloat(strings.TrimSpace(c.state.ReservePrimaryInput), 64)
-	if err1 != nil || math.IsNaN(resPct) || math.IsInf(resPct, 0) || resPct < 0 || resPct > 95 {
-		return emapp.HostPolicyPatch{}, false, "5h 保留比例需为 0–95"
+	if err1 != nil || math.IsNaN(resPct) || math.IsInf(resPct, 0) || resPct < config.MinReservePct || resPct > config.MaxReservePct {
+		return emapp.HostPolicyPatch{}, false, fmt.Sprintf("5h 保留比例需为 %s–%s", formatFloatTrim(config.MinReservePct), formatFloatTrim(config.MaxReservePct))
 	}
 	expMin, err2 := strconv.Atoi(strings.TrimSpace(c.state.ExpiringMinInput))
-	if err2 != nil || expMin < 5 || expMin > 240 {
-		return emapp.HostPolicyPatch{}, false, "临期阈值需为 5–240 分钟"
+	if err2 != nil || expMin < config.MinExpiringOnlyMinutes || expMin > config.MaxExpiringOnlyMinutes {
+		return emapp.HostPolicyPatch{}, false, fmt.Sprintf("临期阈值需为 %d–%d 分钟", config.MinExpiringOnlyMinutes, config.MaxExpiringOnlyMinutes)
 	}
 	maxStr, err3 := strconv.Atoi(strings.TrimSpace(c.state.MaxStreamsInput))
 	if err3 != nil || maxStr < config.MinConcurrentStreams || maxStr > config.MaxConcurrentStreamsLimit {

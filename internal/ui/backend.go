@@ -45,6 +45,7 @@ type SettingsHost struct {
 // NewSettingsHost creates a reusable host for internal/ui's shared Accounts and Network settings views.
 func NewSettingsHost(backend MeshController, postUI func(func()), onThemeChanged func(config.ThemeMode)) *SettingsHost {
 	c := NewController(embeddedBackendAdapter{MeshController: backend}, nil, true)
+	c.embedded = true
 	c.customPostUI = postUI
 	c.onExternalThemeChange = onThemeChanged
 	return &SettingsHost{ctrl: c}
@@ -70,6 +71,7 @@ func (h *SettingsHost) SyncNetworkForm() {
 	h.ctrl.state.syncNetworkFormFromConfig(cfg)
 	if snap, err := h.ctrl.svc.GetMeshSnapshot(); err == nil && snap != nil {
 		h.ctrl.state.Snapshot = snap
+		h.ctrl.state.MiniMode = snap.MiniMode
 		if snap.MeshAuthURL != "" {
 			h.ctrl.state.LoginURL = snap.MeshAuthURL
 		}
@@ -82,6 +84,7 @@ func (h *SettingsHost) ApplySnapshot(snap *emapp.MeshSnapshot) {
 		return
 	}
 	h.ctrl.state.Snapshot = snap
+	h.ctrl.state.MiniMode = snap.MiniMode
 	if snap.MeshAuthURL != "" {
 		h.ctrl.state.LoginURL = snap.MeshAuthURL
 	}
@@ -122,10 +125,11 @@ func (h *SettingsHost) RenderNetwork(pal EmberPalette, onClose func()) {
 	h.ctrl.renderNetworkView(pal)
 }
 
-// Stop cleans up any active OAuth polling goroutine.
+// Stop cleans up any active OAuth polling goroutine and pending UI timers.
 func (h *SettingsHost) Stop() {
 	if h == nil || h.ctrl == nil {
 		return
 	}
 	h.ctrl.stopAccountsOAuthPoll()
+	h.ctrl.stopAllTimers()
 }

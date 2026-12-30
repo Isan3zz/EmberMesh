@@ -2,10 +2,14 @@ package ui
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +55,7 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 	t.Cleanup(func() {
 		ctrl.stopPolicyTunerTimer()
 		ctrl.stopAccountsOAuthPoll()
+		ctrl.stopAllTimers()
 	})
 
 	page := ui.NewPage(ctrl.PageConfig())
@@ -881,4 +886,427 @@ func TestEmbeddedFontsAndTypographyStacks(t *testing.T) {
 	// Verify InstallEmbeddedFonts is safe and idempotent when invoked multiple times.
 	InstallEmbeddedFonts()
 	InstallEmbeddedFonts()
+}
+
+func TestApplyWindowMiniModeDoesNotMutateSharedSnapshot(t *testing.T) {
+	ctrl, _, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	snap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		RoutingMode:    "manual",
+		TargetNodeID:   "self",
+		WindowPinned:   true,
+		MiniMode:       false,
+		Self: quota.PeerNode{
+			NodeID:   "em-self",
+			Hostname: "Work-PC",
+			IsSelf:   true,
+			Online:   true,
+		},
+	}
+
+	ctrl.ApplySnapshotAsync(snap)
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.Snapshot == snap
+	}, "initial shared snapshot applied")
+
+	// Toggle into Mini HUD mode: local UI state must update without mutating snap.MiniMode.
+	ctrl.applyWindowMiniMode(true)
+	_ = driver.Pump()
+	if !ctrl.state.MiniMode {
+		t.Fatal("expected ctrl.state.MiniMode=true after applyWindowMiniMode(true)")
+	}
+	if snap.MiniMode {
+		t.Fatal("applyWindowMiniMode(true) MUST NOT mutate shared *emapp.MeshSnapshot.MiniMode")
+	}
+	if ctrl.state.Snapshot.MiniMode {
+		t.Fatal("ctrl.state.Snapshot.MiniMode must remain read-only false")
+	}
+	foundExpand := false
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, "展开完整面板") {
+			foundExpand = true
+			break
+		}
+	}
+	if !foundExpand {
+		t.Fatal("expected Mini HUD to render when ctrl.state.MiniMode=true")
+	}
+
+	// Toggle back out of Mini HUD mode.
+	ctrl.applyWindowMiniMode(false)
+	_ = driver.Pump()
+	if ctrl.state.MiniMode {
+		t.Fatal("expected ctrl.state.MiniMode=false after applyWindowMiniMode(false)")
+	}
+	if snap.MiniMode {
+		t.Fatal("shared snapshot MiniMode must remain untouched false")
+	}
+
+	// Reverse case: start from a snapshot with MiniMode=true, then exit mini mode locally.
+	miniSnap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		MiniMode:       true,
+		Self:           snap.Self,
+	}
+	ctrl.applySnapshotOnUI(miniSnap)
+	if !ctrl.state.MiniMode {
+		t.Fatal("expected ctrl.state.MiniMode synced to true from miniSnap")
+	}
+	ctrl.applyWindowMiniMode(false)
+	if ctrl.state.MiniMode {
+		t.Fatal("expected ctrl.state.MiniMode=false after applyWindowMiniMode(false)")
+	}
+	if !miniSnap.MiniMode {
+		t.Fatal("applyWindowMiniMode(false) MUST NOT mutate shared miniSnap.MiniMode")
+	}
+}
+
+func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := emapp.NewAppService(cfg, dir, nil, nil, makeTestTrayPNG(t), &emapp.RuntimeHooks{})
+	t.Cleanup(func() { _ = svc.Shutdown() })
+
+	var (
+		postMu    sync.Mutex
+		postedFns []func()
+		postCount atomic.Int32
+	)
+	enqueuePostUI := func(fn func()) {
+		postCount.Add(1)
+		postMu.Lock()
+		postedFns = append(postedFns, fn)
+		postMu.Unlock()
+	}
+	drainPostUI := func() int {
+		postMu.Lock()
+		batch := postedFns
+		postedFns = nil
+		postMu.Unlock()
+		for _, fn := range batch {
+			fn()
+		}
+		return len(batch)
+	}
+
+	host := NewSettingsHost(svc, enqueuePostUI, nil)
+	t.Cleanup(host.Stop)
+	host.SetOpenURL(func(string) error { return nil })
+
+	// (a) Verify RenderAccounts and RenderNetwork omit the tray drawer back header
+	// both when onClose is non-nil (Studio modal) and when onClose is nil.
+	theme, pal := BuildTheme(true)
+	var wake vapp.Invalidator
+	renderTab := "accounts"
+	var closeFn func() = func() {}
+
+	page := ui.NewPage(ui.PageConfig{
+		View: func() {
+			if renderTab == "accounts" {
+				host.RenderAccounts(pal, closeFn)
+			} else {
+				host.RenderNetwork(pal, closeFn)
+			}
+		},
+		Theme:       &theme,
+		Invalidator: &wake,
+	})
+	driver, err := vapp.NewDriver(desktop.Configure(page, vapp.Config{
+		Title:       "StudioSettingsHostTest",
+		Width:       560,
+		Height:      520,
+		Invalidator: &wake,
+	}), nil)
+	if err != nil {
+		t.Fatalf("NewDriver failed: %v", err)
+	}
+	t.Cleanup(driver.Close)
+
+	assertNoBackHeader := func(tab string) {
+		t.Helper()
+		_ = driver.Pump()
+		for _, hit := range driver.Snapshot().Hits {
+			if strings.Contains(hit.Label, "返回主面板") {
+				t.Fatalf("SettingsHost (%s) must NOT render tray drawer back header hit %q", tab, hit.Label)
+			}
+		}
+	}
+
+	// Accounts tab with non-nil onClose
+	if !screenContainsText(driver, "OpenAI Codex") || !screenContainsText(driver, "本机已登录账号") {
+		t.Fatal("expected SettingsHost.RenderAccounts to render shared accounts content")
+	}
+	assertNoBackHeader("accounts/non-nil-close")
+	if screenContainsText(driver, "订阅凭证") {
+		t.Fatal("SettingsHost.RenderAccounts must NOT render duplicate tray drawer title '订阅凭证'")
+	}
+
+	// Network tab with non-nil onClose
+	renderTab = "network"
+	wake.Invalidate()
+	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "界面外观") {
+		t.Fatal("expected SettingsHost.RenderNetwork to render shared network content")
+	}
+	assertNoBackHeader("network/non-nil-close")
+	if screenContainsText(driver, "远程设备连接") {
+		t.Fatal("SettingsHost.RenderNetwork must NOT render duplicate tray drawer title '远程设备连接'")
+	}
+
+	// Network tab with nil onClose must also obey the no-header contract.
+	closeFn = nil
+	wake.Invalidate()
+	assertNoBackHeader("network/nil-close")
+
+	// (b) Verify SettingsHost async callbacks (postUI & postLatestSnapshot) route through customPostUI
+	// instead of silently dropping into Controller's unpumped internal vapp.Delivery.
+	if host.ctrl.activeDelivery == nil || host.ctrl.snapSlot == nil {
+		t.Fatal("expected test precondition activeDelivery and snapSlot to be non-nil on embedded Controller")
+	}
+
+	pushedSnap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17899",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		MeshAuthURL:    "https://login.tailscale.com/a/test-custom-post",
+	}
+	host.ctrl.ApplySnapshotAsync(pushedSnap)
+	if drained := drainPostUI(); drained == 0 {
+		t.Fatal("expected ApplySnapshotAsync (postLatestSnapshot) to deliver via customPostUI, not drop into unpumped Delivery")
+	}
+	if host.ctrl.state.Snapshot != pushedSnap || host.ctrl.state.LoginURL != pushedSnap.MeshAuthURL {
+		t.Fatalf("expected snapshot applied via customPostUI; snap=%v loginURL=%q", host.ctrl.state.Snapshot, host.ctrl.state.LoginURL)
+	}
+
+	host.RefreshAccounts()
+	deadline := time.Now().Add(2 * time.Second)
+	accountsDelivered := false
+	for time.Now().Before(deadline) {
+		if drainPostUI() > 0 {
+			accountsDelivered = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !accountsDelivered {
+		t.Fatal("expected SettingsHost.RefreshAccounts async completion to route via customPostUI")
+	}
+
+	// (c) Verify SettingsHost.Stop() cancels pending postAfter timers cleanly.
+	drainPostUI()
+	beforeStopPosts := postCount.Load()
+	var fired atomic.Int32
+	host.ctrl.postAfter(50*time.Millisecond, func() {
+		fired.Add(1)
+	})
+	host.ctrl.copyHostBadge("em-studio-node")
+	if got := host.ctrl.activeTimerCount(); got != 2 {
+		t.Fatalf("expected 2 tracked active timers before Stop(), got %d", got)
+	}
+	host.Stop()
+	if got := host.ctrl.activeTimerCount(); got != 0 {
+		t.Fatalf("expected 0 active timers immediately after Stop(), got %d", got)
+	}
+	time.Sleep(120 * time.Millisecond)
+	drainPostUI()
+	if fired.Load() != 0 {
+		t.Fatalf("expected cancelled timer callback not to fire after Stop(), fired=%d", fired.Load())
+	}
+	if postCount.Load() != beforeStopPosts {
+		t.Fatalf("expected stopped timers not to enqueue customPostUI callbacks; before=%d after=%d", beforeStopPosts, postCount.Load())
+	}
+
+	// Verify generation guard drops a timer callback that was already queued on customPostUI before Stop().
+	var queuedFired atomic.Int32
+	host.ctrl.postAfter(15*time.Millisecond, func() {
+		queuedFired.Add(1)
+	})
+	waitQueued := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitQueued) {
+		postMu.Lock()
+		n := len(postedFns)
+		postMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	host.Stop()
+	if drained := drainPostUI(); drained == 0 {
+		t.Fatal("expected queued timer closure to be captured before Stop() for generation guard test")
+	}
+	if queuedFired.Load() != 0 {
+		t.Fatal("expected already-queued timer callback to be dropped by generation guard after Stop()")
+	}
+
+	// Verify reopening/reusing the same SettingsHost after Stop() still allows new timers to fire.
+	var reopenedFired atomic.Int32
+	host.ctrl.postAfter(15*time.Millisecond, func() {
+		reopenedFired.Add(1)
+	})
+	waitReopen := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitReopen) {
+		drainPostUI()
+		if reopenedFired.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if reopenedFired.Load() != 1 {
+		t.Fatalf("expected timer scheduled after Stop() on reused SettingsHost to fire once, got %d", reopenedFired.Load())
+	}
+}
+
+type wrappedComplianceBackend struct {
+	TrayBackend
+	err error
+}
+
+func (w wrappedComplianceBackend) SetRoutingPolicy(_, _ string, _ bool) error {
+	return w.err
+}
+
+func (w wrappedComplianceBackend) SetUnifiedRoutingPolicy(_, _ string, _ bool) error {
+	return w.err
+}
+
+func (w wrappedComplianceBackend) SetProviderRoutingPolicy(_, _, _ string, _ bool) error {
+	return w.err
+}
+
+func TestComplianceDetectionWrappedErrorAndPolicyValidationBounds(t *testing.T) {
+	if isComplianceConfirmError(nil) {
+		t.Fatal("nil error must not match compliance error")
+	}
+	if isComplianceConfirmError(errors.New("network timeout")) {
+		t.Fatal("unrelated error must not match compliance error")
+	}
+	if !isComplianceConfirmError(emapp.ErrComplianceRequired) {
+		t.Fatal("direct ErrComplianceRequired must match")
+	}
+	wrapped := fmt.Errorf("bridge rpc failed: %w", emapp.ErrComplianceRequired)
+	if !isComplianceConfirmError(wrapped) {
+		t.Fatal("wrapped ErrComplianceRequired must match via errors.Is")
+	}
+	if !isComplianceConfirmError(errors.New("http 409: " + emapp.ErrComplianceConfirmRequired)) {
+		t.Fatal("stringified ErrComplianceConfirmRequired must match")
+	}
+
+	// Verify switchNodeAsync and switchProviderNodeAsync surface PendingConfirm on wrapped ErrComplianceRequired.
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+	ctrl.svc = wrappedComplianceBackend{
+		TrayBackend: svc,
+		err:         wrapped,
+	}
+	peer := quota.PeerNode{NodeID: "em-peer-wrapped", Hostname: "Wrapped-Box", IsPartner: true, Online: true}
+
+	ctrl.switchNodeAsync("manual", peer.NodeID, false, peer, false)
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil && ctrl.state.PendingConfirm.Node.NodeID == peer.NodeID
+	}, "PendingConfirm triggered by wrapped ErrComplianceRequired on switchNodeAsync")
+	if ctrl.state.ErrorToast != "" {
+		t.Fatalf("expected compliance modal instead of error toast, got %q", ctrl.state.ErrorToast)
+	}
+
+	ctrl.state.PendingConfirm = nil
+	ctrl.switchProviderNodeAsync("codex", "manual", peer.NodeID, false, peer)
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil &&
+			ctrl.state.PendingConfirm.Provider == "codex" &&
+			ctrl.state.PendingConfirm.Node.NodeID == peer.NodeID
+	}, "PendingConfirm triggered by wrapped ErrComplianceRequired on switchProviderNodeAsync")
+
+	// Verify policy tuner validation bounds match exported config constants.
+	resetValidInputs := func() {
+		ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MinReservePct)
+		ctrl.state.ExpiringMinInput = formatInt(config.MinExpiringOnlyMinutes)
+		ctrl.state.MaxStreamsInput = formatInt(config.MinConcurrentStreams)
+		ctrl.state.PolicyDirtyReserve = true
+		ctrl.state.PolicyDirtyExpiring = true
+		ctrl.state.PolicyDirtyMax = true
+	}
+
+	resetValidInputs()
+	if _, dirty, msg := ctrl.validatePolicyTunerInputs(); msg != "" || !dirty {
+		t.Fatalf("expected min bounds to pass validation, got dirty=%v msg=%q", dirty, msg)
+	}
+
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MaxReservePct)
+	ctrl.state.ExpiringMinInput = formatInt(config.MaxExpiringOnlyMinutes)
+	ctrl.state.MaxStreamsInput = formatInt(config.MaxConcurrentStreamsLimit)
+	if _, dirty, msg := ctrl.validatePolicyTunerInputs(); msg != "" || !dirty {
+		t.Fatalf("expected max bounds to pass validation, got dirty=%v msg=%q", dirty, msg)
+	}
+
+	resetValidInputs()
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MinReservePct - 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected reserve below config.MinReservePct to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MaxReservePct + 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected reserve above config.MaxReservePct to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ExpiringMinInput = formatInt(config.MinExpiringOnlyMinutes - 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected expiring minutes below config.MinExpiringOnlyMinutes to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ExpiringMinInput = formatInt(config.MaxExpiringOnlyMinutes + 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected expiring minutes above config.MaxExpiringOnlyMinutes to fail validation")
+	}
+}
+
+func TestStaleSelectedProviderClearedOnSnapshotNotDuringRender(t *testing.T) {
+	ctrl, _, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	snap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		RoutingMode:    "manual",
+		TargetNodeID:   "self",
+		Self: quota.PeerNode{
+			NodeID:   "em-self",
+			Hostname: "Work-PC",
+			IsSelf:   true,
+			Online:   true,
+			Status: &quota.NodeStatus{
+				NodeID:   "em-self",
+				Hostname: "Work-PC",
+				Providers: []quota.ProviderStatus{
+					{Provider: "codex", PlanType: "pro", AvailableForCaller: true},
+				},
+			},
+		},
+	}
+	ctrl.applySnapshotOnUI(snap)
+	ctrl.state.SelectedProvider = "claude" // stale provider absent from snap
+	ctrl.wake.Invalidate()
+	_ = driver.Pump()
+
+	// renderRoutingAndNodes must NOT mutate ctrl.state.SelectedProvider during render,
+	// while still rendering cleanly in "全部" scope.
+	if ctrl.state.SelectedProvider != "claude" {
+		t.Fatalf("expected render pass not to mutate SelectedProvider, got %q", ctrl.state.SelectedProvider)
+	}
+	if !screenContainsText(driver, "算力节点 · 1 在线") {
+		t.Fatal("expected stale provider to fall back to all-providers node header during render")
+	}
+
+	// Arriving snapshot reconciles stale SelectedProvider cleanly outside render.
+	ctrl.applySnapshotOnUI(snap)
+	if ctrl.state.SelectedProvider != "" {
+		t.Fatalf("expected applySnapshotOnUI to clear stale SelectedProvider, got %q", ctrl.state.SelectedProvider)
+	}
 }

@@ -26,9 +26,6 @@ var oauthProviders = [4]oauthProviderCard{
 }
 
 func (c *Controller) renderDrawerHeader(pal EmberPalette, title string, onBack func()) {
-	if c.embeddedClose != nil {
-		onBack = c.embeddedClose
-	}
 	ui.Row().FillWidth().Height(42).PadX(10).Items(ui.Center).Gap(6).
 		Background(pal.BgHeader).MovesWindow().
 		Children(func() {
@@ -239,10 +236,12 @@ func (c *Controller) removeLocalCredAsync(name string) {
 
 func (c *Controller) renderAccountsView(pal EmberPalette) {
 	ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
-		c.renderDrawerHeader(pal, "订阅凭证", func() {
-			c.stopAccountsOAuthPoll()
-			c.state.Drawer = DrawerNone
-		})
+		if !c.isEmbedded() {
+			c.renderDrawerHeader(pal, "订阅凭证", func() {
+				c.stopAccountsOAuthPoll()
+				c.state.Drawer = DrawerNone
+			})
+		}
 
 		ui.Scroll().Grow(1).FillWidth().Children(func() {
 			ui.Column().FillWidth().Pad(14).Gap(13).Children(func() {
