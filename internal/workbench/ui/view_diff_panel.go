@@ -185,7 +185,7 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 	baseBranch := d.baseBranch
 	d.mu.Unlock()
 
-	sp := BuildStudioPalette(pal)
+	sp := StudioPaletteFor(pal)
 	totalAdd, totalDel := 0, 0
 	for _, f := range files {
 		totalAdd += f.Added

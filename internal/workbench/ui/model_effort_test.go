@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"embermesh/internal/quota"
+	emui "embermesh/internal/ui"
 )
 
 func TestGroupModelsByEffort_AntigravitySuffixCollapse(t *testing.T) {
@@ -126,33 +127,33 @@ func TestComputePopoverRightEffortSubPane(t *testing.T) {
 	}
 
 	// Selecting a model with efforts keeps the compute popover open and expands the right effort sub-list.
-	c.state.ShowComputePopover = true
+	c.state.Overlays.ShowComputePopover = true
 	c.selectNodeAndFamily(selfNode, fams[0])
-	if !c.state.ShowComputePopover || !c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily == nil {
+	if !c.state.Overlays.ShowComputePopover || !c.state.Overlays.ComputeEffortSubOpen || c.state.Overlays.ComputeEffortFamily == nil {
 		t.Fatalf("expected right effort sub-pane open, got pop=%v sub=%v fam=%v",
-			c.state.ShowComputePopover, c.state.ComputeEffortSubOpen, c.state.ComputeEffortFamily)
+			c.state.Overlays.ShowComputePopover, c.state.Overlays.ComputeEffortSubOpen, c.state.Overlays.ComputeEffortFamily)
 	}
-	if c.state.ComputeEffortFamily.BaseID != "gemini-4-neon" {
-		t.Fatalf("unexpected sub-pane family: %s", c.state.ComputeEffortFamily.BaseID)
+	if c.state.Overlays.ComputeEffortFamily.BaseID != "gemini-4-neon" {
+		t.Fatalf("unexpected sub-pane family: %s", c.state.Overlays.ComputeEffortFamily.BaseID)
 	}
 
 	// Clicking the exact same model a second time collapses the right effort sub-list while keeping the popover open.
 	c.selectNodeAndFamily(selfNode, fams[0])
-	if !c.state.ShowComputePopover || c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily != nil {
+	if !c.state.Overlays.ShowComputePopover || c.state.Overlays.ComputeEffortSubOpen || c.state.Overlays.ComputeEffortFamily != nil {
 		t.Fatalf("expected right effort sub-pane collapsed on 2nd click, got pop=%v sub=%v fam=%v",
-			c.state.ShowComputePopover, c.state.ComputeEffortSubOpen, c.state.ComputeEffortFamily)
+			c.state.Overlays.ShowComputePopover, c.state.Overlays.ComputeEffortSubOpen, c.state.Overlays.ComputeEffortFamily)
 	}
 
 	// Clicking it again re-expands the right effort sub-list.
 	c.selectNodeAndFamily(selfNode, fams[0])
-	if !c.state.ShowComputePopover || !c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily == nil {
+	if !c.state.Overlays.ShowComputePopover || !c.state.Overlays.ComputeEffortSubOpen || c.state.Overlays.ComputeEffortFamily == nil {
 		t.Fatalf("expected right effort sub-pane re-opened on 3rd click")
 	}
 
 	// Picking an effort applies it and closes the compute popover + sub-pane.
 	_, concrete := fams[0].ResolveEffort("xhigh")
 	c.selectEffort("xhigh", concrete)
-	if c.state.ShowComputePopover || c.state.ComputeEffortSubOpen || c.state.ComputeEffortFamily != nil {
+	if c.state.Overlays.ShowComputePopover || c.state.Overlays.ComputeEffortSubOpen || c.state.Overlays.ComputeEffortFamily != nil {
 		t.Fatalf("expected compute popover closed after selecting effort")
 	}
 	if c.state.Draft.Model != "gemini-4-neon-xhigh" || c.state.Draft.Effort != "xhigh" {
@@ -160,9 +161,9 @@ func TestComputePopoverRightEffortSubPane(t *testing.T) {
 	}
 
 	// Selecting a model without efforts closes the compute popover immediately.
-	c.state.ShowComputePopover = true
+	c.state.Overlays.ShowComputePopover = true
 	c.selectNodeAndFamily(selfNode, fams[1])
-	if c.state.ShowComputePopover || c.state.ComputeEffortSubOpen {
+	if c.state.Overlays.ShowComputePopover || c.state.Overlays.ComputeEffortSubOpen {
 		t.Fatalf("expected popover closed immediately for model without efforts")
 	}
 	if c.state.Draft.Model != "claude-opus-5-5" || c.state.Draft.Effort != "" {
@@ -171,16 +172,16 @@ func TestComputePopoverRightEffortSubPane(t *testing.T) {
 }
 
 func TestFormatResetCountdownDaysHoursMinutes(t *testing.T) {
-	now := time.Now()
-	gotShort := formatResetCountdown(now.Add(2*time.Hour + 43*time.Minute + 30*time.Second).Unix())
+	now := time.Now().Truncate(time.Second)
+	gotShort := emui.FormatResetCountdownShort(now.Add(2*time.Hour+43*time.Minute+30*time.Second).Unix(), now)
 	if gotShort != "2h43m" {
 		t.Fatalf("short countdown = %q, want 2h43m", gotShort)
 	}
-	gotWeek := formatResetCountdown(now.Add(6*24*time.Hour + 2*time.Hour + 20*time.Minute + 30*time.Second).Unix())
+	gotWeek := emui.FormatResetCountdownShort(now.Add(6*24*time.Hour+2*time.Hour+20*time.Minute+30*time.Second).Unix(), now)
 	if gotWeek != "6d2h20m" {
 		t.Fatalf("weekly countdown = %q, want 6d2h20m", gotWeek)
 	}
-	gotExactDays := formatResetCountdown(now.Add(3*24*time.Hour + 30*time.Second).Unix())
+	gotExactDays := emui.FormatResetCountdownShort(now.Add(3*24*time.Hour+30*time.Second).Unix(), now)
 	if gotExactDays != "3d" {
 		t.Fatalf("exact days countdown = %q, want 3d", gotExactDays)
 	}

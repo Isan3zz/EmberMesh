@@ -272,7 +272,7 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 	}
 	prevActive := active
 
-	sp := BuildStudioPalette(pal)
+	sp := StudioPaletteFor(pal)
 
 	ui.Column().Fill().Background(sp.BgTerminal).Children(func() {
 		// Prototype 32px tab strip header (BgSidebar) + ~term session env pill + collapse chevron
