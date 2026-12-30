@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"image"
-	"image/color"
-	"image/png"
 	"math"
 	"net"
 	"os"
@@ -14,41 +11,13 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"embermesh/internal/config"
 	"embermesh/internal/cpa"
 	"embermesh/internal/mesh"
 	"embermesh/internal/quota"
-	"embermesh/internal/ui/assets"
 )
-
-func makeTinyPNG(t *testing.T) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
-	for y := 0; y < 32; y++ {
-		for x := 0; x < 32; x++ {
-			img.SetRGBA(x, y, color.RGBA{R: 30, G: 30, B: 40, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func TestRenderTrayIconWithBadge(t *testing.T) {
-	base := makeTinyPNG(t)
-	for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
-		out := RenderTrayIconWithBadge(base, st)
-		if len(out) == 0 {
-			t.Fatalf("empty output for state %d", st)
-		}
-		if _, err := png.Decode(bytes.NewReader(out)); err != nil {
-			t.Fatalf("invalid png output for state %d: %v", st, err)
-		}
-	}
-}
 
 func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	dir := t.TempDir()
@@ -57,7 +26,7 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	var latestSnap *MeshSnapshot
 	var observedTheme config.ThemeMode
 
-	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{
 		Emit: func(name string, _ any) {
 			emittedEvents = append(emittedEvents, name)
 		},
@@ -128,7 +97,7 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 func TestPatchHostPolicyFieldAtomicityAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{})
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{})
 	defer func() { _ = svc.Shutdown() }()
 
 	// Out-of-range values must return errors rather than silently failing or mutating config.
@@ -193,7 +162,7 @@ func TestPatchHostPolicyFieldAtomicityAndValidation(t *testing.T) {
 func TestUpdateNetworkConfigAtomicOwnerLabelPreservesHostPolicy(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{})
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{})
 	defer func() { _ = svc.Shutdown() }()
 
 	awake := true
@@ -238,130 +207,10 @@ func TestUpdateNetworkConfigAtomicOwnerLabelPreservesHostPolicy(t *testing.T) {
 	}
 }
 
-func TestAdaptTrayIconForLightSurface(t *testing.T) {
-	// Empty or invalid inputs pass through untouched.
-	if got := AdaptTrayIconForLightSurface(nil); len(got) != 0 {
-		t.Fatalf("expected empty output for nil input, got %d bytes", len(got))
-	}
-	bad := []byte("not-a-png")
-	if got := AdaptTrayIconForLightSurface(bad); !bytes.Equal(got, bad) {
-		t.Fatalf("expected invalid PNG to pass through untouched")
-	}
-
-	// Synthetic icon: silver left half, orange right half, transparent border.
-	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
-	for y := 2; y <= 13; y++ {
-		for x := 2; x <= 6; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: 210, G: 213, B: 220, A: 255})
-		}
-		for x := 9; x <= 13; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: 250, G: 120, B: 30, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-
-	adaptedBytes := AdaptTrayIconForLightSurface(buf.Bytes())
-	adapted, err := png.Decode(bytes.NewReader(adaptedBytes))
-	if err != nil {
-		t.Fatalf("decode adapted png: %v", err)
-	}
-
-	topLeft := color.NRGBAModel.Convert(adapted.At(4, 2)).(color.NRGBA)
-	botLeft := color.NRGBAModel.Convert(adapted.At(4, 13)).(color.NRGBA)
-	if topLeft != (color.NRGBA{R: 82, G: 82, B: 91, A: 255}) {
-		t.Fatalf("expected top silver pixel to become #52525B, got %+v", topLeft)
-	}
-	if botLeft != (color.NRGBA{R: 63, G: 63, B: 70, A: 255}) {
-		t.Fatalf("expected bottom silver pixel to become #3F3F46, got %+v", botLeft)
-	}
-	orangePx := color.NRGBAModel.Convert(adapted.At(11, 8)).(color.NRGBA)
-	if orangePx != (color.NRGBA{R: 250, G: 120, B: 30, A: 255}) {
-		t.Fatalf("expected orange flame pixel untouched, got %+v", orangePx)
-	}
-	transparentPx := color.NRGBAModel.Convert(adapted.At(0, 0)).(color.NRGBA)
-	if transparentPx.A != 0 {
-		t.Fatalf("expected transparent pixel untouched, got %+v", transparentPx)
-	}
-
-	// Verify real embedded trayicon.png asset adapts cleanly without touching the orange flame.
-	realAsset := assets.TrayIconPNG
-	if len(realAsset) == 0 {
-		t.Fatal("embedded assets.TrayIconPNG is empty")
-	}
-	realAdaptedBytes := AdaptTrayIconForLightSurface(realAsset)
-	realAdapted, err := png.Decode(bytes.NewReader(realAdaptedBytes))
-	if err != nil {
-		t.Fatalf("decode adapted real trayicon: %v", err)
-	}
-	leftFlame := color.NRGBAModel.Convert(realAdapted.At(76, 138)).(color.NRGBA)
-	if leftFlame.A != 255 || leftFlame.R > 85 || leftFlame.G > 85 || leftFlame.B > 95 {
-		t.Fatalf("expected real trayicon left flame to be dark charcoal, got %+v", leftFlame)
-	}
-	rightFlame := color.NRGBAModel.Convert(realAdapted.At(102, 166)).(color.NRGBA)
-	if rightFlame.A != 255 || rightFlame.R < 240 || rightFlame.B > 50 {
-		t.Fatalf("expected real trayicon right flame to remain orange, got %+v", rightFlame)
-	}
-}
-
-func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
-	dir := t.TempDir()
-	cfg := config.Default()
-
-	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	for y := 4; y < 28; y++ {
-		for x := 4; x < 14; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: 210, G: 213, B: 220, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-
-	lightSurface := false
-	var lastIcon []byte
-	svc := NewAppService(cfg, dir, nil, nil, buf.Bytes(), &RuntimeHooks{
-		IsLightTraySurface: func() bool { return lightSurface },
-		UpdateTray: func(_, _ string, icon []byte) {
-			lastIcon = icon
-		},
-	})
-	defer func() { _ = svc.Shutdown() }()
-
-	svc.RefreshTrayUI()
-	darkImg, err := png.Decode(bytes.NewReader(lastIcon))
-	if err != nil {
-		t.Fatalf("decode dark-surface tray icon: %v", err)
-	}
-	darkPx := color.NRGBAModel.Convert(darkImg.At(8, 12)).(color.NRGBA)
-	if darkPx.R < 180 {
-		t.Fatalf("expected silver flame on dark taskbar, got %+v", darkPx)
-	}
-
-	lightSurface = true
-	svc.RefreshTrayUI()
-	lightImg, err := png.Decode(bytes.NewReader(lastIcon))
-	if err != nil {
-		t.Fatalf("decode light-surface tray icon: %v", err)
-	}
-	lightPx := color.NRGBAModel.Convert(lightImg.At(8, 12)).(color.NRGBA)
-	if lightPx.R > 90 || lightPx.G > 90 || lightPx.B > 100 {
-		t.Fatalf("expected dark charcoal flame on light taskbar, got %+v", lightPx)
-	}
-}
-
 func TestAppServicePerProviderRoutingComplianceAndUnify(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	var lastTooltip string
-	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
-		UpdateTray: func(_, tooltip string, _ []byte) {
-			lastTooltip = tooltip
-		},
-	})
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{})
 	defer func() { _ = svc.Shutdown() }()
 
 	// Unapproved external peer for a single provider must demand compliance confirmation first (PRD U-03).
@@ -410,9 +259,6 @@ func TestAppServicePerProviderRoutingComplianceAndUnify(t *testing.T) {
 	if len(snap.ProviderRoutes) != 3 {
 		t.Fatalf("expected 3 provider routes in snapshot, got %+v", snap.ProviderRoutes)
 	}
-	if !bytes.Contains([]byte(lastTooltip), []byte("分流")) || !bytes.Contains([]byte(lastTooltip), []byte("Antigravity:本机")) {
-		t.Fatalf("expected tray tooltip to show split summary, got %q", lastTooltip)
-	}
 
 	// Verify GetConfig() returns an isolated deep copy.
 	cfgCopy := svc.GetConfig()
@@ -456,7 +302,7 @@ func TestAppServiceCPAExitHealthState(t *testing.T) {
 
 	var exitedPayload map[string]any
 	var lastSnap *MeshSnapshot
-	svc := NewAppService(cfg, dir, nil, nil, nil, &RuntimeHooks{
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{
 		Emit: func(name string, data any) {
 			if name == "cpa:exited" {
 				exitedPayload, _ = data.(map[string]any)
@@ -489,45 +335,244 @@ func TestAppServiceCPAExitHealthState(t *testing.T) {
 func TestAppServiceStatsFlushDebounceAndShutdownPersistence(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 
 	svc.recordServed(250)
 	svc.recordFailover(quota.FailoverEvent{FromNode: "em-a", ToNode: "em-b", Reason: "http_502"})
 
-	// In-memory stats reflect updates immediately.
-	mem := svc.GetConfig().LocalStats
-	if mem.TotalServedCount != 1 || mem.TodayServedCount != 1 || mem.TotalFailoverSavedCount != 1 {
-		t.Fatalf("expected immediate in-memory stats update, got %+v", mem)
+	// In-memory stats reflect updates immediately in MeshSnapshot while s.cfg.LocalStats stays clean.
+	snap, err := svc.GetMeshSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Stats.TotalServedCount != 1 || snap.Stats.TodayServedCount != 1 || snap.Stats.TotalFailoverSavedCount != 1 {
+		t.Fatalf("expected immediate in-memory stats update, got %+v", snap.Stats)
+	}
+	if !svc.GetConfig().LocalStats.IsZero() {
+		t.Fatalf("expected s.cfg.LocalStats to remain zero, got %+v", svc.GetConfig().LocalStats)
 	}
 
-	// Debounced flush has not yet written config.json synchronously.
+	// Debounced flush has not yet written stats.json or config.json synchronously.
 	cfgPath := filepath.Join(dir, "config.json")
+	statsPath := filepath.Join(dir, config.StatsFilename)
+	if _, err := os.Stat(statsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected debounced stats.json not yet flushed to disk, stat err=%v", err)
+	}
 	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected debounced stats not yet flushed to disk, stat err=%v", err)
+		t.Fatalf("expected config.json untouched by stats recording, stat err=%v", err)
 	}
 
-	// Shutdown must flush pending dirty stats synchronously before returning.
+	// Shutdown must flush pending dirty stats synchronously to stats.json without touching config.json.
 	if err := svc.Shutdown(); err != nil {
 		t.Fatalf("Shutdown failed: %v", err)
 	}
-	loaded, err := config.Load(cfgPath)
-	if err != nil {
-		t.Fatalf("load config.json after shutdown: %v", err)
+	loaded, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists {
+		t.Fatalf("load stats.json after shutdown: exists=%v err=%v", exists, err)
 	}
-	if loaded.LocalStats.TotalServedCount != 1 || loaded.LocalStats.TodayServedCount != 1 || loaded.LocalStats.TotalFailoverSavedCount != 1 {
-		t.Fatalf("expected stats persisted on Shutdown, got %+v", loaded.LocalStats)
+	if loaded.TotalServedCount != 1 || loaded.TodayServedCount != 1 || loaded.TotalFailoverSavedCount != 1 || loaded.TotalServedDurationMs != 250 {
+		t.Fatalf("expected stats persisted to stats.json on Shutdown, got %+v", loaded)
+	}
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected config.json untouched on stats Shutdown flush, stat err=%v", err)
 	}
 
 	// Late flush after Shutdown must not touch disk again.
-	if err := os.Remove(cfgPath); err != nil {
-		t.Fatalf("remove config.json: %v", err)
+	if err := os.Remove(statsPath); err != nil {
+		t.Fatalf("remove stats.json: %v", err)
 	}
 	svc.mu.Lock()
 	svc.statsDirty = true
 	svc.mu.Unlock()
 	svc.flushDirtyStats()
-	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected no config write after Shutdown, stat err=%v", err)
+	if _, err := os.Stat(statsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no stats.json write after Shutdown, stat err=%v", err)
+	}
+}
+
+func TestAppServiceRecordServedFlushesStatsWithoutTouchingConfigJSON(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	statsPath := filepath.Join(dir, config.StatsFilename)
+
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
+	if err := svc.SetThemeMode(string(config.ThemeModeDark)); err != nil {
+		t.Fatalf("SetThemeMode failed: %v", err)
+	}
+
+	// Backdate config.json mtime so any accidental rewrite is strictly detectable.
+	past := time.Now().Add(-15 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(cfgPath, past, past); err != nil {
+		t.Fatalf("Chtimes config.json failed: %v", err)
+	}
+	beforeInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("Stat config.json before: %v", err)
+	}
+	beforeBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile config.json before: %v", err)
+	}
+
+	svc.recordServed(185)
+	svc.recordFailover(quota.FailoverEvent{FromNode: "a", ToNode: "b", Reason: "http_429"})
+	svc.flushDirtyStats()
+
+	loaded, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists {
+		t.Fatalf("expected stats.json persisted, exists=%v err=%v", exists, err)
+	}
+	if loaded.TodayServedCount != 1 || loaded.TotalServedCount != 1 ||
+		loaded.TotalServedDurationMs != 185 || loaded.TotalFailoverSavedCount != 1 {
+		t.Fatalf("unexpected stats.json contents: %+v", loaded)
+	}
+
+	afterInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("Stat config.json after: %v", err)
+	}
+	afterBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile config.json after: %v", err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("config.json mtime changed during stats flush: before=%v after=%v", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("config.json bytes changed during stats flush")
+	}
+
+	// Verify saving config.json while stats are dirty does NOT drop the pending stats.json flush.
+	svc.recordServed(90)
+	if err := svc.SetThemeMode(string(config.ThemeModeLight)); err != nil {
+		t.Fatalf("SetThemeMode light failed: %v", err)
+	}
+	if err := svc.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	finalStats, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists || finalStats.TotalServedCount != 2 || finalStats.TotalServedDurationMs != 275 {
+		t.Fatalf("expected pending dirty stats preserved across saveCurrentConfig and flushed on Shutdown, got (%+v, %v, %v)", finalStats, exists, err)
+	}
+}
+
+func TestAppServiceMigratesLegacyConfigStatsToStatsJSON(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	statsPath := filepath.Join(dir, config.StatsFilename)
+
+	today := time.Now().Format("2006-01-02")
+	legacyCfg := config.Default()
+	legacyCfg.OwnerLabel = "Legacy-Box"
+	legacyCfg.LocalStats = config.LocalContributionStats{
+		StatsDate:               today,
+		TodayServedCount:        4,
+		TotalServedCount:        25,
+		TotalFailoverSavedCount: 3,
+		TotalServedDurationMs:   5100,
+	}
+	if err := config.Save(cfgPath, legacyCfg); err != nil {
+		t.Fatalf("Save legacy config.json failed: %v", err)
+	}
+
+	loadedCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load legacy config.json failed: %v", err)
+	}
+	svc := NewAppService(loadedCfg, dir, nil, nil, nil)
+
+	// 1. Legacy stats must be migrated immediately to stats.json and surfaced in snapshots.
+	migrated, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists {
+		t.Fatalf("expected migrated stats.json, exists=%v err=%v", exists, err)
+	}
+	if migrated != legacyCfg.LocalStats {
+		t.Fatalf("migrated stats mismatch: got=%+v want=%+v", migrated, legacyCfg.LocalStats)
+	}
+	snap, err := svc.GetMeshSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Stats != legacyCfg.LocalStats {
+		t.Fatalf("snapshot stats mismatch after migration: got=%+v want=%+v", snap.Stats, legacyCfg.LocalStats)
+	}
+
+	// 2. Legacy local_stats must be cleared in memory and cleaned from config.json on disk.
+	if !svc.GetConfig().LocalStats.IsZero() {
+		t.Fatalf("expected in-memory cfg.LocalStats cleared after migration, got %+v", svc.GetConfig().LocalStats)
+	}
+	reloadedCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload cleaned config.json failed: %v", err)
+	}
+	if !reloadedCfg.LocalStats.IsZero() || reloadedCfg.OwnerLabel != "Legacy-Box" {
+		t.Fatalf("expected cleaned config.json with preserved OwnerLabel and zero LocalStats, got %+v", reloadedCfg)
+	}
+
+	// 3. Subsequent stats updates accumulate on top of migrated counters and never touch config.json again.
+	past := time.Now().Add(-15 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(cfgPath, past, past); err != nil {
+		t.Fatalf("Chtimes config.json failed: %v", err)
+	}
+	beforeInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc.recordServed(400)
+	if err := svc.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	afterStats, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists {
+		t.Fatalf("reload stats.json failed: exists=%v err=%v", exists, err)
+	}
+	if afterStats.TodayServedCount != 5 || afterStats.TotalServedCount != 26 || afterStats.TotalServedDurationMs != 5500 {
+		t.Fatalf("expected post-migration stats accumulated, got %+v", afterStats)
+	}
+	afterInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("config.json mtime changed on post-migration stats flush: before=%v after=%v", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+}
+
+func TestMeshControllerSegregatedSubInterfaces(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
+	defer func() { _ = svc.Shutdown() }()
+
+	var (
+		reader  SnapshotReader = svc
+		routing RoutingControl = svc
+		lending LendingControl = svc
+		network NetworkControl = svc
+		account AccountControl = svc
+		full    MeshController = svc
+	)
+
+	if err := routing.SetNodeAlias("self", "Segregated-Host"); err != nil {
+		t.Fatalf("RoutingControl.SetNodeAlias failed: %v", err)
+	}
+	mode := string(config.LendingModeSharedWithReserve)
+	if err := lending.PatchHostPolicy(HostPolicyPatch{LendingMode: &mode}); err != nil {
+		t.Fatalf("LendingControl.PatchHostPolicy failed: %v", err)
+	}
+	if err := network.SetThemeMode(string(config.ThemeModeDark)); err != nil {
+		t.Fatalf("NetworkControl.SetThemeMode failed: %v", err)
+	}
+	if creds, err := account.ListLocalCredentials(); err != nil || len(creds) != 0 {
+		t.Fatalf("AccountControl.ListLocalCredentials unexpected: creds=%+v err=%v", creds, err)
+	}
+	snap, err := reader.GetMeshSnapshot()
+	if err != nil || snap.NodeAliases["self"] != "Segregated-Host" || snap.ThemeMode != string(config.ThemeModeDark) {
+		t.Fatalf("SnapshotReader.GetMeshSnapshot mismatch: snap=%+v err=%v", snap, err)
+	}
+	if cfg := full.GetConfig(); cfg.LendingMode != config.LendingModeSharedWithReserve {
+		t.Fatalf("MeshController.GetConfig mismatch: %+v", cfg)
 	}
 }
 
@@ -537,8 +582,7 @@ func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) 
 
 	var hookSnap *MeshSnapshot
 	var emittedSnap *MeshSnapshot
-	var trayUpdated bool
-	svc := NewAppService(cfg, dir, nil, nil, makeTinyPNG(t), &RuntimeHooks{
+	svc := NewAppService(cfg, dir, nil, nil, &RuntimeHooks{
 		Emit: func(name string, data any) {
 			if name == "mesh:peers_updated" {
 				emittedSnap, _ = data.(*MeshSnapshot)
@@ -546,9 +590,6 @@ func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) 
 		},
 		OnSnapshot: func(snap *MeshSnapshot) {
 			hookSnap = snap
-		},
-		UpdateTray: func(_, _ string, _ []byte) {
-			trayUpdated = true
 		},
 	})
 	defer func() { _ = svc.Shutdown() }()
@@ -561,10 +602,10 @@ func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) 
 		t.Fatalf("RefreshMesh failed: %v", err)
 	}
 	// Each fan-out consumer receives an independent deep clone with identical content
-	// so concurrent UI/eventBus/tray consumers can never race on shared maps/slices.
-	if snap == nil || hookSnap == nil || emittedSnap == nil || !trayUpdated {
-		t.Fatalf("expected RefreshMesh to publish snapshot to hooks/emit/tray: snap=%v hook=%v emit=%v tray=%v",
-			snap != nil, hookSnap != nil, emittedSnap != nil, trayUpdated)
+	// so concurrent UI/eventBus consumers can never race on shared maps/slices.
+	if snap == nil || hookSnap == nil || emittedSnap == nil {
+		t.Fatalf("expected RefreshMesh to publish snapshot to hooks/emit: snap=%v hook=%v emit=%v",
+			snap != nil, hookSnap != nil, emittedSnap != nil)
 	}
 	if hookSnap == snap || emittedSnap == snap || hookSnap == emittedSnap {
 		t.Fatalf("expected fan-out consumers to receive isolated clones, got shared pointers")
@@ -680,7 +721,7 @@ func TestMeshSnapshotCloneDeepIsolation(t *testing.T) {
 func TestSelfAliasAndCaseRoutingNeverRequiresExternalCompliance(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 
 	svc.peersOverride = func() []quota.PeerNode {
@@ -738,7 +779,7 @@ func TestSelfAliasAndCaseRoutingNeverRequiresExternalCompliance(t *testing.T) {
 
 func TestSetPeerBlockedCanonicalizesAndRejectsSelf(t *testing.T) {
 	dir := t.TempDir()
-	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 
 	svc.peersOverride = func() []quota.PeerNode {
@@ -787,7 +828,7 @@ func TestSetPeerBlockedCanonicalizesAndRejectsSelf(t *testing.T) {
 
 func TestUpdateHostPolicyStrictValidationBounds(t *testing.T) {
 	dir := t.TempDir()
-	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 
 	validBase := HostPolicyInput{
@@ -839,7 +880,7 @@ func TestAppServiceStartFailsOnGatewayBindErrorAndCleansUp(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.LocalGatewayPort = blocker.Addr().(*net.TCPAddr).Port
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 
 	if err := svc.Start(context.Background()); err == nil {
 		_ = svc.Shutdown()
@@ -868,7 +909,7 @@ func TestAppServiceStartHonorsCancelledContextAndClosedDuringInitRuntime(t *test
 		dir := t.TempDir()
 		ctx, cancel := context.WithCancel(context.Background())
 
-		svc := NewAppService(config.Default(), dir, nil, nil, nil, &RuntimeHooks{
+		svc := NewAppService(config.Default(), dir, nil, nil, &RuntimeHooks{
 			InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
 				cancel()
 				return nil, nil, nil
@@ -890,7 +931,7 @@ func TestAppServiceStartHonorsCancelledContextAndClosedDuringInitRuntime(t *test
 	t.Run("shutdown_during_init_runtime_never_resurrects", func(t *testing.T) {
 		dir := t.TempDir()
 		var svc *AppService
-		svc = NewAppService(config.Default(), dir, nil, nil, nil, &RuntimeHooks{
+		svc = NewAppService(config.Default(), dir, nil, nil, &RuntimeHooks{
 			InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
 				_ = svc.Shutdown()
 				return nil, nil, nil
@@ -912,7 +953,7 @@ func TestAppServiceStartHonorsCancelledContextAndClosedDuringInitRuntime(t *test
 
 func TestAppServiceShutdownIdempotentAndNoTimerLeak(t *testing.T) {
 	dir := t.TempDir()
-	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
 
 	svc.recordServed(120)
 	svc.recordFailover(quota.FailoverEvent{FromNode: "a", ToNode: "b", Reason: "http_502"})
@@ -933,18 +974,21 @@ func TestAppServiceShutdownIdempotentAndNoTimerLeak(t *testing.T) {
 		t.Fatalf("repeat Shutdown failed: %v", err)
 	}
 
-	cfgPath := filepath.Join(dir, "config.json")
-	loaded, err := config.Load(cfgPath)
-	if err != nil {
-		t.Fatalf("load config.json after shutdown: %v", err)
+	statsPath := filepath.Join(dir, config.StatsFilename)
+	loaded, exists, err := config.LoadStats(statsPath)
+	if err != nil || !exists {
+		t.Fatalf("load stats.json after shutdown: exists=%v err=%v", exists, err)
 	}
-	if loaded.LocalStats.TotalServedCount != 1 || loaded.LocalStats.TotalFailoverSavedCount != 1 {
-		t.Fatalf("expected stats flushed during shutdown, got %+v", loaded.LocalStats)
+	if loaded.TotalServedCount != 1 || loaded.TotalFailoverSavedCount != 1 {
+		t.Fatalf("expected stats flushed to stats.json during shutdown, got %+v", loaded)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected config.json untouched on stats shutdown flush, stat err=%v", err)
 	}
 
 	// Late recordServed/recordFailover after Shutdown must NEVER spawn a dangling timer or write disk.
-	if err := os.Remove(cfgPath); err != nil {
-		t.Fatalf("remove config.json: %v", err)
+	if err := os.Remove(statsPath); err != nil {
+		t.Fatalf("remove stats.json: %v", err)
 	}
 	svc.recordServed(300)
 	svc.recordFailover(quota.FailoverEvent{FromNode: "a", ToNode: "c", Reason: "timeout"})
@@ -957,39 +1001,7 @@ func TestAppServiceShutdownIdempotentAndNoTimerLeak(t *testing.T) {
 		t.Fatalf("expected no statsFlushTimer after Shutdown, timer=%v closed=%v", timerAfterShutdown != nil, closedAfterShutdown)
 	}
 	svc.flushDirtyStats()
-	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected no config.json written after Shutdown, stat err=%v", err)
-	}
-}
-
-func TestTrayIconCacheReusesRenderedBytesAndCapsEntries(t *testing.T) {
-	base := makeTinyPNG(t)
-	light := AdaptTrayIconForLightSurface(base)
-	var cache trayIconCache
-
-	first := cache.GetOrRender(false, TrayStateHealthy, base)
-	second := cache.GetOrRender(false, TrayStateHealthy, base)
-	if len(first) == 0 || &first[0] != &second[0] {
-		t.Fatal("expected tray icon cache hit to reuse cached slice without re-encoding")
-	}
-
-	for _, isLight := range []bool{false, true} {
-		src := base
-		if isLight {
-			src = light
-		}
-		for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
-			got := cache.GetOrRender(isLight, st, src)
-			if len(got) == 0 {
-				t.Fatalf("empty cached icon for light=%v state=%d", isLight, st)
-			}
-		}
-	}
-
-	cache.mu.RLock()
-	count := len(cache.entries)
-	cache.mu.RUnlock()
-	if count != 10 {
-		t.Fatalf("expected exactly 10 cached tray icon variants, got %d", count)
+	if _, err := os.Stat(statsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no stats.json written after Shutdown, stat err=%v", err)
 	}
 }

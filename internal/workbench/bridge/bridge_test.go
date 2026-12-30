@@ -31,7 +31,7 @@ func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
 	cfg := config.Default()
 	cfg.LocalGatewayPort = port
 
-	svc := emapp.NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := emapp.NewAppService(cfg, dir, nil, nil, nil)
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("start host app service: %v", err)
 	}

@@ -143,6 +143,38 @@ func (p PeerNode) Clone() PeerNode {
 	return out
 }
 
+// PoolAsProviderStatus extracts a specific sub-pool from a multi-pool ProviderStatus
+// (e.g. "gemini" or "claude_gpt" under an Antigravity subscription) as a standalone
+// ProviderStatus view so routing and lending guards evaluate that pool's exact windows.
+func PoolAsProviderStatus(p *ProviderStatus, poolID string) (*ProviderStatus, bool) {
+	if p == nil || len(p.Pools) == 0 {
+		return nil, false
+	}
+	for i := range p.Pools {
+		if p.Pools[i].ID != poolID {
+			continue
+		}
+		pool := p.Pools[i]
+		protocols := pool.SupportedProtocols
+		if len(protocols) == 0 {
+			protocols = p.SupportedProtocols
+		}
+		return &ProviderStatus{
+			Provider:           p.Provider,
+			DisplayName:        pool.Label,
+			PlanType:           p.PlanType,
+			AvailableForCaller: pool.AvailableForCaller,
+			SupportedProtocols: protocols,
+			AvailableModels:    pool.AvailableModels,
+			Windows:            pool.Windows,
+			TelemetrySource:    p.TelemetrySource,
+			UpdatedAtUnix:      p.UpdatedAtUnix,
+			AccountCount:       p.AccountCount,
+		}, true
+	}
+	return nil, false
+}
+
 type ActiveStreamInfo struct {
 	StreamID      string `json:"stream_id"`
 	CallerNodeID  string `json:"caller_node_id"`

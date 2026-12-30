@@ -240,15 +240,10 @@ func (c *Controller) startTailscaleLoginAsync() {
 		c.postUI(func() {
 			if err != nil {
 				c.state.ErrorToast = err.Error()
-				if c.state.Drawer == DrawerNetwork || c.isEmbedded() {
-					c.state.NetMsg = err.Error()
-					c.state.NetMsgOK = false
-				}
 			} else if url != "" {
 				c.state.LoginURL = url
-				if c.state.Drawer == DrawerNetwork || c.isEmbedded() {
-					c.state.NetMsg = "已打开浏览器登录，完成后将自动在线"
-					c.state.NetMsgOK = true
+				if c.settings != nil {
+					c.settings.ApplyLoginURL(url)
 				}
 			}
 			c.wake.Invalidate()
@@ -257,18 +252,22 @@ func (c *Controller) startTailscaleLoginAsync() {
 }
 
 func (c *Controller) openDrawer(kind DrawerKind) {
-	c.stopAccountsOAuthPoll()
+	if c.settings != nil {
+		c.settings.stopOAuth()
+	}
 	c.state.Drawer = kind
 	switch kind {
 	case DrawerAccounts:
-		c.state.AccountsMsg = ""
-		c.loadAccountsDataAsync()
+		if c.settings != nil {
+			c.settings.RefreshAccounts()
+		}
 	case DrawerAgents:
 		c.state.AgentStatusMsg = ""
 		c.loadAgentSnippetsAsync()
 	case DrawerNetwork:
-		c.state.NetMsg = ""
-		c.state.syncNetworkFormFromConfig(c.svc.GetConfig())
+		if c.settings != nil {
+			c.settings.syncNetworkFormOnly()
+		}
 	}
 }
 

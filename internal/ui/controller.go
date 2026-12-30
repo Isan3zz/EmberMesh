@@ -39,10 +39,12 @@ type ShellHooks struct {
 
 // Controller bridges TrayBackend and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc           TrayBackend
-	baseTrayIcon  []byte
-	lightTrayIcon []byte
-	startSilent   bool
+	svc            TrayBackend
+	baseTrayIcon   []byte
+	lightTrayIcon  []byte
+	trayIcons      trayIconCache
+	isLightSurface func() bool
+	startSilent    bool
 
 	vivaApp        *vapp.Application
 	window         *vapp.Window
@@ -53,14 +55,10 @@ type Controller struct {
 	activeDelivery *vapp.Delivery
 
 	snapSlot *vapp.Latest
-	traySlot *vapp.Latest
 
-	customPostUI          func(func())
-	onExternalThemeChange func(config.ThemeMode)
-	embedded              bool
-	embeddedClose         func()
-	openURL               func(string) error
-	shellHooks            ShellHooks
+	openURL    func(string) error
+	shellHooks ShellHooks
+	settings   *SettingsHost
 
 	theme   gfx.Theme
 	palette EmberPalette
@@ -73,10 +71,7 @@ type Controller struct {
 	failoverTimerStop func()
 	policyTimerStop   func()
 
-	timersMu    sync.Mutex
-	timerNextID uint64
-	timerGen    uint64
-	timers      map[uint64]func()
+	timers timerManager
 
 	// Cross-platform pointer drag state
 	dragPending     bool
@@ -91,16 +86,39 @@ func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Cont
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
 	c := &Controller{
-		svc:           svc,
-		baseTrayIcon:  baseTrayIcon,
-		lightTrayIcon: emapp.AdaptTrayIconForLightSurface(baseTrayIcon),
-		startSilent:   startSilent,
-		openURL:       vapp.OpenURL,
-		state:         newUIState(cfg, snap),
+		svc:            svc,
+		baseTrayIcon:   baseTrayIcon,
+		lightTrayIcon:  AdaptTrayIconForLightSurface(baseTrayIcon),
+		isLightSurface: isLightTraySurface,
+		startSilent:    startSilent,
+		openURL:        vapp.OpenURL,
+		state:          newUIState(cfg, snap),
 	}
 	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
-	c.traySlot = c.delivery.NewLatest()
+	c.settings = NewSettingsHost(svc, c.postUI, func(mode config.ThemeMode) {
+		c.state.Config.ThemeMode = mode
+		c.recomputeTheme()
+		c.wake.Invalidate()
+	})
+	c.settings.wake = &c.wake
+	c.settings.onSnapshot = c.applySnapshotOnUI
+	c.settings.onLoginURL = func(url string) {
+		c.state.LoginURL = url
+	}
+	c.settings.onError = func(msg string) {
+		c.state.ErrorToast = msg
+	}
+	c.settings.openURL = func(rawURL string) error {
+		fn := c.openURL
+		if fn == nil {
+			fn = vapp.OpenURL
+		}
+		return fn(rawURL)
+	}
+	c.settings.vivaApp = func() *vapp.Application {
+		return c.vivaApp
+	}
 	c.recomputeTheme()
 	return c
 }
@@ -114,16 +132,8 @@ func (c *Controller) bindAppDelivery(d *vapp.Delivery) {
 	if c.snapSlot != nil {
 		c.snapSlot.Release()
 	}
-	if c.traySlot != nil {
-		c.traySlot.Release()
-	}
 	c.activeDelivery = d
 	c.snapSlot = d.NewLatest()
-	c.traySlot = d.NewLatest()
-}
-
-func (c *Controller) isEmbedded() bool {
-	return c.embedded || c.embeddedClose != nil
 }
 
 // SetShellHooks wires unified single-process dual-shell callbacks onto this controller.
@@ -192,6 +202,9 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 	hooks.OnThemeChanged = func(mode config.ThemeMode) {
 		c.postUI(func() {
 			c.state.Config.ThemeMode = mode
+			if c.settings != nil {
+				c.settings.state.Config.ThemeMode = mode
+			}
 			c.recomputeTheme()
 			c.wake.Invalidate()
 		})
@@ -225,15 +238,12 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 		}
 		c.postUI(func() {
 			c.state.LoginURL = url
+			if c.settings != nil {
+				c.settings.ApplyLoginURL(url)
+			}
 			c.wake.Invalidate()
 		})
 	}
-	hooks.UpdateTray = func(label, tooltip string, iconBytes []byte) {
-		c.postLatestTray(func() {
-			c.applyTrayUpdateOnUI(label, tooltip, iconBytes)
-		})
-	}
-	hooks.IsLightTraySurface = isLightTraySurface
 }
 
 func (c *Controller) recomputeTheme() {
@@ -274,6 +284,10 @@ func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
 	if cfg.ThemeMode != prevTheme {
 		c.recomputeTheme()
 	}
+	if c.settings != nil {
+		c.settings.ApplySnapshot(snap)
+	}
+	c.refreshTrayWithSnapshot(snap)
 	c.wake.Invalidate()
 }
 
@@ -341,7 +355,9 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 			c.hidePanel(false)
 		},
 		OnClosed: func() {
-			c.stopAccountsOAuthPoll()
+			if c.settings != nil {
+				c.settings.Stop()
+			}
 			c.stopPolicyTunerTimer()
 			c.stopAllTimers()
 			c.failoverTimerStop = nil
@@ -370,7 +386,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 
 	c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 		c.recomputeTheme()
-		go c.svc.RefreshTrayUI()
+		c.refreshTrayWithSnapshot(c.state.Snapshot)
 		c.wake.Invalidate()
 	})
 
@@ -504,6 +520,7 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 	if runtime.GOOS == "darwin" {
 		item.SetTitle(" EmberMesh")
 	}
+	c.refreshTrayWithSnapshot(c.state.Snapshot)
 }
 
 func decodeTrayStatusIcon(pngBytes []byte, template bool) vapp.StatusIcon {
@@ -660,7 +677,9 @@ func (c *Controller) Quit() {
 // QuitWithCleanup stops dashboard UI timers, removes the tray icon on the UI thread,
 // then runs beforeShutdown and AppService.Shutdown off the UI thread before quitting Viva.
 func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
-	c.stopAccountsOAuthPoll()
+	if c.settings != nil {
+		c.settings.Stop()
+	}
 	c.stopPolicyTunerTimer()
 	c.stopAllTimers()
 	c.failoverTimerStop = nil
@@ -688,7 +707,7 @@ func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 			}
 		}
 		c.deliveryMu.Lock()
-		hasDelivery := c.activeDelivery != nil || c.customPostUI != nil
+		hasDelivery := c.activeDelivery != nil
 		c.deliveryMu.Unlock()
 		if hasDelivery {
 			c.postUI(finishUI)
@@ -699,10 +718,6 @@ func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 }
 
 func (c *Controller) postUI(fn func()) {
-	if c.customPostUI != nil {
-		c.customPostUI(fn)
-		return
-	}
 	c.deliveryMu.Lock()
 	d := c.activeDelivery
 	c.deliveryMu.Unlock()
@@ -716,10 +731,6 @@ func (c *Controller) postUI(fn func()) {
 }
 
 func (c *Controller) postLatestSnapshot(fn func()) {
-	if c.customPostUI != nil {
-		c.customPostUI(fn)
-		return
-	}
 	c.deliveryMu.Lock()
 	d, slot := c.activeDelivery, c.snapSlot
 	c.deliveryMu.Unlock()
@@ -733,140 +744,21 @@ func (c *Controller) postLatestSnapshot(fn func()) {
 	c.postUI(fn)
 }
 
-func (c *Controller) postLatestTray(fn func()) {
-	c.deliveryMu.Lock()
-	d, slot := c.activeDelivery, c.traySlot
-	c.deliveryMu.Unlock()
-	if d != nil && slot != nil {
-		d.PostLatest(slot, fn)
-	}
-}
-
 func (c *Controller) postAfter(d time.Duration, fn func()) func() {
-	if fn == nil {
-		return func() {}
-	}
-
-	var (
-		id      uint64
-		gen     uint64
-		rawStop func()
-		stopped bool
-	)
-
-	c.timersMu.Lock()
-	c.timerNextID++
-	id = c.timerNextID
-	gen = c.timerGen
-	if c.timers == nil {
-		c.timers = make(map[uint64]func())
-	}
-	c.timers[id] = func() {}
-	c.timersMu.Unlock()
-
-	cancel := func() {
-		c.timersMu.Lock()
-		if stopped {
-			c.timersMu.Unlock()
-			return
-		}
-		stopped = true
-		stopFn := rawStop
-		delete(c.timers, id)
-		c.timersMu.Unlock()
-		if stopFn != nil {
-			stopFn()
-		}
-	}
-
-	shouldRun := func() bool {
-		c.timersMu.Lock()
-		defer c.timersMu.Unlock()
-		if stopped || c.timerGen != gen {
-			delete(c.timers, id)
-			return false
-		}
-		stopped = true
-		delete(c.timers, id)
-		return true
-	}
-
-	var createdStop func()
-	if c.vivaApp != nil {
-		createdStop = c.vivaApp.PostAfter(d, func() {
-			if !shouldRun() {
-				return
-			}
-			fn()
-		})
-	} else {
-		t := time.AfterFunc(d, func() {
-			c.timersMu.Lock()
-			cancelled := stopped || c.timerGen != gen
-			if cancelled {
-				delete(c.timers, id)
-			}
-			c.timersMu.Unlock()
-			if cancelled {
-				return
-			}
-			c.postUI(func() {
-				if !shouldRun() {
-					return
-				}
-				fn()
-			})
-		})
-		createdStop = func() { t.Stop() }
-	}
-
-	c.timersMu.Lock()
-	if stopped || c.timerGen != gen {
-		delete(c.timers, id)
-		c.timersMu.Unlock()
-		if createdStop != nil {
-			createdStop()
-		}
-		return func() {}
-	}
-	rawStop = createdStop
-	c.timers[id] = cancel
-	c.timersMu.Unlock()
-
-	return cancel
+	return c.timers.postAfter(d, c.vivaApp, c.postUI, fn)
 }
 
 func (c *Controller) stopAllTimers() {
-	c.timersMu.Lock()
-	c.timerGen++
-	stops := make([]func(), 0, len(c.timers))
-	for id, stop := range c.timers {
-		if stop != nil {
-			stops = append(stops, stop)
-		}
-		delete(c.timers, id)
-	}
-	c.timersMu.Unlock()
-
-	for _, stop := range stops {
-		stop()
-	}
-}
-
-func (c *Controller) activeTimerCount() int {
-	c.timersMu.Lock()
-	defer c.timersMu.Unlock()
-	return len(c.timers)
+	c.timers.stopAll()
 }
 
 func (c *Controller) setThemeAsync(mode config.ThemeMode) {
 	c.state.Config.ThemeMode = mode
-	if c.onExternalThemeChange != nil {
-		c.onExternalThemeChange(mode)
-	} else {
-		c.recomputeTheme()
-		c.wake.Invalidate()
+	if c.settings != nil {
+		c.settings.state.Config.ThemeMode = mode
 	}
+	c.recomputeTheme()
+	c.wake.Invalidate()
 	go func() {
 		if err := c.svc.SetThemeMode(string(mode)); err != nil {
 			c.postUI(func() {
@@ -902,11 +794,28 @@ func (c *Controller) renderRoot() {
 	ui.Stack().Fill().Background(pal.BgCanvas).Border(1, pal.BorderCard).Children(func() {
 		switch c.state.Drawer {
 		case DrawerAccounts:
-			c.renderAccountsView(pal)
+			ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
+				c.renderDrawerHeader(pal, "订阅凭证", func() {
+					if c.settings != nil {
+						c.settings.stopOAuth()
+					}
+					c.state.Drawer = DrawerNone
+				})
+				if c.settings != nil {
+					c.settings.renderAccountsBody(pal)
+				}
+			})
 		case DrawerAgents:
 			c.renderAgentsView(pal)
 		case DrawerNetwork:
-			c.renderNetworkView(pal)
+			ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
+				c.renderDrawerHeader(pal, "远程设备连接", func() {
+					c.state.Drawer = DrawerNone
+				})
+				if c.settings != nil {
+					c.settings.renderNetworkBody(pal)
+				}
+			})
 		default:
 			c.renderDashboardView(pal)
 		}

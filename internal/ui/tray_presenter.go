@@ -1,27 +1,53 @@
-package app
+package ui
 
 import (
 	"fmt"
 	"slices"
 	"strings"
 
+	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
+	"embermesh/internal/provider"
 	"embermesh/internal/quota"
 )
 
-func (s *AppService) updateTrayUI() {
-	s.updateTrayUIWithSnapshot(s.buildSnapshot())
+type trayPresentation struct {
+	label      string
+	tooltip    string
+	badgeState TrayBadgeState
 }
 
-// RefreshTrayUI re-renders and pushes the system tray icon/tooltip for the latest
-// snapshot (for example after the OS taskbar switches between light and dark themes).
-func (s *AppService) RefreshTrayUI() {
-	s.updateTrayUI()
+func (c *Controller) renderTrayUpdate(snap *emapp.MeshSnapshot) (label, tooltip string, iconBytes []byte) {
+	if snap == nil {
+		return "", "", nil
+	}
+	pres := buildTrayPresentation(snap)
+	lightFn := c.isLightSurface
+	if lightFn == nil {
+		lightFn = isLightTraySurface
+	}
+	isLight := lightFn() && len(c.lightTrayIcon) > 0
+	baseIcon := c.baseTrayIcon
+	if isLight {
+		baseIcon = c.lightTrayIcon
+	}
+	iconBytes = c.trayIcons.GetOrRender(isLight, pres.badgeState, baseIcon)
+	return pres.label, pres.tooltip, iconBytes
 }
 
-func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
-	if s.hooks == nil || s.hooks.UpdateTray == nil || snap == nil {
+// refreshTrayWithSnapshot renders and pushes the system tray label, tooltip, and badged icon
+// directly on the UI thread with zero callback round-trip through AppService.
+func (c *Controller) refreshTrayWithSnapshot(snap *emapp.MeshSnapshot) {
+	if c == nil || c.tray == nil || snap == nil {
 		return
+	}
+	label, tooltip, iconBytes := c.renderTrayUpdate(snap)
+	c.applyTrayUpdateOnUI(label, tooltip, iconBytes)
+}
+
+func buildTrayPresentation(snap *emapp.MeshSnapshot) trayPresentation {
+	if snap == nil {
+		return trayPresentation{}
 	}
 
 	// Determine effective active node (live in-flight request wins over predicted next route).
@@ -114,20 +140,18 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 		tooltip += fmt.Sprintf(" · 代跑中×%d", len(snap.ActiveStreams))
 	}
 
-	isLight := s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0
-	baseIcon := s.baseTrayIcon
-	if isLight {
-		baseIcon = s.lightTrayIcon
+	return trayPresentation{
+		label:      label,
+		tooltip:    tooltip,
+		badgeState: badgeState,
 	}
-	iconBytes := s.trayIcons.GetOrRender(isLight, badgeState, baseIcon)
-	s.hooks.UpdateTray(label, tooltip, iconBytes)
 }
 
-func formatTraySplitSummary(snap *MeshSnapshot) string {
+func formatTraySplitSummary(snap *emapp.MeshSnapshot) string {
 	if snap == nil || len(snap.ProviderRoutes) == 0 {
 		return ""
 	}
-	order := []string{"claude", "codex", "gemini", "copilot"}
+	order := provider.DisplayOrder()
 	seen := make(map[string]struct{}, len(snap.ProviderRoutes))
 	keys := make([]string, 0, len(snap.ProviderRoutes))
 	for _, k := range order {
@@ -148,19 +172,7 @@ func formatTraySplitSummary(snap *MeshSnapshot) string {
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		pol := snap.ProviderRoutes[k]
-		var lbl string
-		switch k {
-		case "claude":
-			lbl = "Claude"
-		case "codex":
-			lbl = "Codex"
-		case "gemini":
-			lbl = "Antigravity"
-		case "copilot":
-			lbl = "Copilot"
-		default:
-			lbl = k
-		}
+		lbl := provider.DisplayName(k)
 		dest := "本机"
 		if pol.RoutingMode == config.RoutingModeSmartBurn {
 			dest = "临期"

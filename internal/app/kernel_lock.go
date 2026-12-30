@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,4 +200,82 @@ func CleanupRuntimeInfo(dataDir string, expectedPID int) error {
 		return err
 	}
 	return nil
+}
+
+func (s *AppService) acquireKernelLock() error {
+	if s.configDir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	lock := s.kernelLock
+	if lock == nil {
+		lock = NewKernelLock(s.configDir)
+	}
+	s.mu.Unlock()
+	if lock.Locked() {
+		return nil
+	}
+	acquired, err := lock.TryAcquire()
+	if err != nil {
+		return fmt.Errorf("acquire kernel lock: %w", err)
+	}
+	if !acquired {
+		return ErrKernelLocked
+	}
+	s.mu.Lock()
+	s.kernelLock = lock
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *AppService) releaseKernelLock() {
+	s.mu.Lock()
+	lock := s.kernelLock
+	s.kernelLock = nil
+	s.mu.Unlock()
+	if lock != nil {
+		_ = lock.Release()
+	}
+}
+
+// SetKernelRole records the host role written into runtime.json ("node" or "studio").
+func (s *AppService) SetKernelRole(role string) {
+	s.mu.Lock()
+	if trimmed := strings.TrimSpace(role); trimmed != "" {
+		s.kernelRole = trimmed
+	}
+	s.mu.Unlock()
+}
+
+// AttachKernelLock binds an already-acquired KernelLock onto AppService before Start().
+func (s *AppService) AttachKernelLock(lock *KernelLock, role string) {
+	s.mu.Lock()
+	s.kernelLock = lock
+	if trimmed := strings.TrimSpace(role); trimmed != "" {
+		s.kernelRole = trimmed
+	}
+	s.mu.Unlock()
+}
+
+// ControlToken returns the active loopback control plane bearer token.
+func (s *AppService) ControlToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.controlToken
+}
+
+func (s *AppService) writeRuntimeInfo(role, controlToken string, startedAt int64) {
+	if s.configDir == "" || s.localGW == nil {
+		return
+	}
+	if err := WriteRuntimeInfo(s.configDir, RuntimeInfo{
+		PID:           os.Getpid(),
+		Role:          role,
+		Version:       AppVersion,
+		GatewayAddr:   s.localGW.Addr(),
+		ControlToken:  controlToken,
+		StartedAtUnix: startedAt,
+	}); err != nil {
+		log.Printf("embermesh: write runtime.json warning: %v", err)
+	}
 }

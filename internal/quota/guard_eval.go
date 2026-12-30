@@ -33,6 +33,15 @@ func FindWeeklyWindow(prov *ProviderStatus) (*QuotaWindow, bool) {
 	return nil, false
 }
 
+// PrimaryWindowSummary extracts the short window remaining % and reset timestamp for piggyback headers.
+func PrimaryWindowSummary(prov *ProviderStatus) (remainingPct float64, resetUnix int64, ok bool) {
+	w, found := FindShortWindow(prov)
+	if !found {
+		return 0, 0, false
+	}
+	return w.RemainingPct, w.ResetAtUnix, true
+}
+
 // EvaluateLendingGuard deterministically enforces host sovereign lending policy:
 // locked mode, concurrency cap, primary/secondary reserve floors, and expiring-only window.
 func EvaluateLendingGuard(policy config.Config, activeStreams int, prov *ProviderStatus, now time.Time) (allowed bool, rejectReason string, statusCode int) {

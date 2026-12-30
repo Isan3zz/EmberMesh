@@ -1,4 +1,4 @@
-package quota
+package collector
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 
 	"embermesh/internal/config"
 	"embermesh/internal/cpa"
+	"embermesh/internal/quota"
 )
 
 func newTestMgmtEngine(t *testing.T, handler http.HandlerFunc) (*cpa.EmbeddedEngine, func()) {
@@ -111,7 +112,7 @@ func TestCollectorConcurrentRefreshAndPerPassHealth(t *testing.T) {
 	}
 
 	cachePath := filepath.Join(t.TempDir(), "model_catalog_cache.json")
-	col := NewCollector(eng, "test", nil)
+	col := New(eng, "test", nil)
 	col.modelLookup = func(string) []string { return nil }
 	col.SetCatalogCachePath(cachePath)
 
@@ -268,7 +269,7 @@ func TestSaveModelCatalogCacheConcurrentAtomicWrites(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			cache := map[string]*ActiveUsageSnapshot{
+			cache := map[string]*quota.ActiveUsageSnapshot{
 				"acct-" + strconv.Itoa(idx): {
 					PlanType:          "pro",
 					RecommendedModels: []string{"gpt-5.3-codex"},

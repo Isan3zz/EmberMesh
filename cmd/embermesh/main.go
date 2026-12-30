@@ -113,7 +113,7 @@ func run() error {
 		},
 	}
 
-	appSvc = emapp.NewAppService(cfg, dataDir, nil, nil, assets.TrayIconPNG, hooks)
+	appSvc = emapp.NewAppService(cfg, dataDir, nil, nil, hooks)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
