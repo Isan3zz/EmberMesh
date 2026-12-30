@@ -25,6 +25,10 @@ type termTabEntry struct {
 // TerminalPanelState manages multi-tab pure-Go GPU terminals per thread using Viva editabletabs.
 type TerminalPanelState struct {
 	mu               sync.Mutex
+	ctx              context.Context
+	cancel           context.CancelFunc
+	threadCtxs       map[string]context.Context
+	threadCancels    map[string]context.CancelFunc
 	tabsByThread     map[string][]*termTabEntry
 	activeByThread   map[string]int
 	opening          map[string]uint64
@@ -38,7 +42,12 @@ type TerminalPanelState struct {
 }
 
 func NewTerminalPanelState(gatewayBaseURL func() string, onDirty func()) *TerminalPanelState {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &TerminalPanelState{
+		ctx:              ctx,
+		cancel:           cancel,
+		threadCtxs:       make(map[string]context.Context),
+		threadCancels:    make(map[string]context.CancelFunc),
 		tabsByThread:     make(map[string][]*termTabEntry),
 		activeByThread:   make(map[string]int),
 		opening:          make(map[string]uint64),
@@ -50,7 +59,24 @@ func NewTerminalPanelState(gatewayBaseURL func() string, onDirty func()) *Termin
 	}
 }
 
-// CloseThread closes all terminal tabs owned by threadID.
+func (t *TerminalPanelState) ensureThreadContextLocked(key string) context.Context {
+	if t.ctx == nil {
+		t.ctx, t.cancel = context.WithCancel(context.Background())
+	}
+	if t.threadCtxs == nil {
+		t.threadCtxs = make(map[string]context.Context)
+		t.threadCancels = make(map[string]context.CancelFunc)
+	}
+	if tctx, ok := t.threadCtxs[key]; ok && tctx.Err() == nil {
+		return tctx
+	}
+	tctx, tcancel := context.WithCancel(t.ctx)
+	t.threadCtxs[key] = tctx
+	t.threadCancels[key] = tcancel
+	return tctx
+}
+
+// CloseThread closes all terminal tabs owned by threadID and cancels its per-thread context.
 func (t *TerminalPanelState) CloseThread(threadID string) {
 	t.mu.Lock()
 	tabs := t.tabsByThread[threadID]
@@ -58,7 +84,13 @@ func (t *TerminalPanelState) CloseThread(threadID string) {
 	delete(t.activeByThread, threadID)
 	delete(t.opening, threadID)
 	delete(t.errByThread, threadID)
+	tcancel := t.threadCancels[threadID]
+	delete(t.threadCancels, threadID)
+	delete(t.threadCtxs, threadID)
 	t.mu.Unlock()
+	if tcancel != nil {
+		tcancel()
+	}
 	for _, tab := range tabs {
 		if tab.view != nil {
 			_ = tab.view.Close()
@@ -66,16 +98,29 @@ func (t *TerminalPanelState) CloseThread(threadID string) {
 	}
 }
 
-// CloseAll terminates every open PTY terminal across all threads.
+// CloseAll terminates every open PTY terminal across all threads and cancels the panel lifecycle context.
 func (t *TerminalPanelState) CloseAll() {
 	t.mu.Lock()
 	t.closed = true
+	cancel := t.cancel
+	t.cancel = nil
+	threadCancels := t.threadCancels
+	t.threadCancels = make(map[string]context.CancelFunc)
+	t.threadCtxs = make(map[string]context.Context)
 	all := t.tabsByThread
 	t.tabsByThread = make(map[string][]*termTabEntry)
 	t.activeByThread = make(map[string]int)
 	t.opening = make(map[string]uint64)
 	t.errByThread = make(map[string]string)
 	t.mu.Unlock()
+	for _, tc := range threadCancels {
+		if tc != nil {
+			tc()
+		}
+	}
+	if cancel != nil {
+		cancel()
+	}
 	for _, list := range all {
 		for _, tab := range list {
 			if tab.view != nil {
@@ -83,6 +128,39 @@ func (t *TerminalPanelState) CloseAll() {
 			}
 		}
 	}
+}
+
+func (t *TerminalPanelState) closeTabAt(key string, closedIdx, curActive int) ([]*termTabEntry, int, *termTabEntry) {
+	t.mu.Lock()
+	list := t.tabsByThread[key]
+	if closedIdx < 0 || closedIdx >= len(list) {
+		cloned := append([]*termTabEntry(nil), list...)
+		t.mu.Unlock()
+		if curActive >= len(cloned) {
+			curActive = maxInt(0, len(cloned)-1)
+		}
+		return cloned, curActive, nil
+	}
+	closing := list[closedIdx]
+	next := make([]*termTabEntry, 0, len(list)-1)
+	next = append(next, list[:closedIdx]...)
+	next = append(next, list[closedIdx+1:]...)
+	t.tabsByThread[key] = next
+
+	nextActive := curActive
+	if closedIdx < nextActive {
+		nextActive--
+	}
+	if nextActive >= len(next) {
+		nextActive = len(next) - 1
+	}
+	if nextActive < 0 {
+		nextActive = 0
+	}
+	t.activeByThread[key] = nextActive
+	cloned := append([]*termTabEntry(nil), next...)
+	t.mu.Unlock()
+	return cloned, nextActive, closing
 }
 
 func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
@@ -113,11 +191,12 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 	delete(t.errByThread, key)
 	inject := t.injectSessionEnv
 	onDirty := t.onDirty
+	threadCtx := t.ensureThreadContextLocked(key)
 	t.mu.Unlock()
 
 	go func() {
 		effectiveInject := inject && sid != ""
-		view, err := termview.Start(context.Background(), pty.Options{
+		view, err := termview.Start(threadCtx, pty.Options{
 			WorkDir:          workDir,
 			Cols:             100,
 			Rows:             20,
@@ -128,7 +207,7 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 		}, onDirty)
 
 		t.mu.Lock()
-		if t.closed || t.opening[key] != openToken {
+		if t.closed || t.opening[key] != openToken || threadCtx.Err() != nil {
 			t.mu.Unlock()
 			if view != nil {
 				_ = view.Close()
@@ -144,15 +223,19 @@ func (t *TerminalPanelState) openTab(th *store.ThreadMeta) {
 			}
 			return
 		}
-		idx := len(t.tabsByThread[key]) + 1
+		prev := t.tabsByThread[key]
+		idx := len(prev) + 1
 		delete(t.errByThread, key)
-		t.tabsByThread[key] = append(t.tabsByThread[key], &termTabEntry{
+		next := make([]*termTabEntry, len(prev)+1)
+		copy(next, prev)
+		next[len(prev)] = &termTabEntry{
 			id:       store.NewID("term"),
 			title:    fmt.Sprintf("终端 %d", idx),
 			injected: effectiveInject,
 			view:     view,
-		})
-		t.activeByThread[key] = len(t.tabsByThread[key]) - 1
+		}
+		t.tabsByThread[key] = next
+		t.activeByThread[key] = len(next) - 1
 		t.mu.Unlock()
 		if onDirty != nil {
 			onDirty()
@@ -168,7 +251,7 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 	}
 
 	t.mu.Lock()
-	tabs := t.tabsByThread[key]
+	tabs := append([]*termTabEntry(nil), t.tabsByThread[key]...)
 	active := t.activeByThread[key]
 	inject := t.injectSessionEnv
 	errText := t.errByThread[key]
@@ -187,6 +270,7 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 	if active < 0 {
 		active = 0
 	}
+	prevActive := active
 
 	sp := BuildStudioPalette(pal)
 
@@ -207,15 +291,10 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 					}).FillWidth()
 				})
 				if closedIdx, ok := t.strip.Closed(); ok && closedIdx >= 0 && closedIdx < len(tabs) {
-					closing := tabs[closedIdx]
-					t.mu.Lock()
-					list := t.tabsByThread[key]
-					if closedIdx < len(list) {
-						t.tabsByThread[key] = append(list[:closedIdx], list[closedIdx+1:]...)
-					}
-					t.activeByThread[key] = maxInt(0, active-1)
-					t.mu.Unlock()
-					if closing.view != nil {
+					var closing *termTabEntry
+					tabs, active, closing = t.closeTabAt(key, closedIdx, active)
+					prevActive = active
+					if closing != nil && closing.view != nil {
 						_ = closing.view.Close()
 					}
 				}
@@ -252,9 +331,11 @@ func (t *TerminalPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta,
 				})
 			})
 
-		t.mu.Lock()
-		t.activeByThread[key] = active
-		t.mu.Unlock()
+		if active != prevActive {
+			t.mu.Lock()
+			t.activeByThread[key] = active
+			t.mu.Unlock()
+		}
 
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 

@@ -155,11 +155,22 @@ func (f *fakeBridge) SetRoutingPolicy(string, string, bool) error               
 func (f *fakeBridge) SetUnifiedRoutingPolicy(string, string, bool) error          { return nil }
 func (f *fakeBridge) SetProviderRoutingPolicy(string, string, string, bool) error { return nil }
 func (f *fakeBridge) ClearProviderRoutingPolicy(string) error                     { return nil }
-func (f *fakeBridge) PatchHostPolicy(emapp.HostPolicyPatch) error                 { return nil }
-func (f *fakeBridge) KillBorrowedStreams() (int, error)                           { return 0, nil }
-func (f *fakeBridge) SetPeerBlocked(string, bool) error                           { return nil }
-func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error          { return nil }
-func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                    { return "", nil }
+func (f *fakeBridge) PatchHostPolicy(patch emapp.HostPolicyPatch) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if patch.LendingMode != nil {
+		f.cfg.LendingMode = config.LendingMode(*patch.LendingMode)
+	}
+	if patch.ReservePrimaryPct != nil {
+		f.cfg.ReservePrimaryPct = *patch.ReservePrimaryPct
+	}
+	f.cfg.Normalize()
+	return nil
+}
+func (f *fakeBridge) KillBorrowedStreams() (int, error)                  { return 0, nil }
+func (f *fakeBridge) SetPeerBlocked(string, bool) error                  { return nil }
+func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error { return nil }
+func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)           { return "", nil }
 func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -432,12 +443,15 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 		t.Fatalf("expected Draft BaseBranch=feat/workbench, got %q", ctrl.State().Draft.BaseBranch)
 	}
 
-	// Add a new local project via "+ 项目" dialog and verify immediate sync to sidebar & draft selector.
+	// Add a new local project via "+ 项目" dialog and verify async sync to sidebar & draft selector.
 	newProjDir := t.TempDir()
 	studioClickHit(t, driver, "新建项目")
 	ctrl.State().NewProjName = "second-repo"
 	ctrl.State().NewProjPath = newProjDir
 	studioClickHit(t, driver, "确认添加")
+	waitStudio(t, driver, func() bool {
+		return !ctrl.State().NewProjBusy && !ctrl.State().ShowNewProjectDlg
+	}, "async project creation completed")
 	if !studioHasText(driver, "second-repo") {
 		t.Fatal("expected newly added project second-repo visible in sidebar")
 	}
@@ -1349,7 +1363,7 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 	if ok, err := driver.Drop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: 400, Y: 400, Paths: []string{droppedFile, nestedDir}}); err != nil || !ok {
 		t.Fatalf("expected FileDropDrop accepted, ok=%v err=%v", ok, err)
 	}
-	_ = driver.Pump()
+	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 1 }, "dropped file attached")
 	if len(ctrl.State().ComposerAttachments) != 1 || ctrl.State().ComposerAttachments[0].Name != "design.txt" {
 		t.Fatalf("expected only design.txt attached (subdir skipped), got %+v", ctrl.State().ComposerAttachments)
 	}
@@ -1363,7 +1377,7 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 	if handled, err := driver.Shortcut('v'); err != nil || !handled {
 		t.Fatalf("paste screenshot shortcut: handled=%v err=%v", handled, err)
 	}
-	_ = driver.Pump()
+	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 2 }, "pasted screenshot attached")
 	if len(ctrl.State().ComposerAttachments) != 2 || ctrl.State().ComposerAttachments[1].Kind != "image" {
 		t.Fatalf("expected pasted screenshot attached, got %+v", ctrl.State().ComposerAttachments)
 	}
@@ -1816,5 +1830,104 @@ func TestStudioHeadlessPerAgentAccentColorDialogAndPersistence(t *testing.T) {
 	}
 	if _, ok := ParseHexColor("not-a-color"); ok {
 		t.Fatal("expected invalid hex rejected")
+	}
+}
+
+func TestStudioHeadlessLendingReserveBoundsAlignedWithConfig(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	br.mu.Lock()
+	br.cfg.ReservePrimaryPct = 5
+	br.mu.Unlock()
+
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+	ctrl.PostUI(func() {
+		ctrl.State().ShowLendingDrawer = true
+	})
+	_ = driver.Pump()
+
+	// Step down from 5% -> 0% (config.MinReservePct), then ensure another click stays at 0%.
+	studioClickHit(t, driver, "降低保留余量")
+	waitStudio(t, driver, func() bool {
+		return ctrl.State().Config.ReservePrimaryPct == config.MinReservePct
+	}, "reserve stepped down to 0%")
+	studioClickHit(t, driver, "降低保留余量")
+	_ = driver.Pump()
+	if br.GetConfig().ReservePrimaryPct != config.MinReservePct {
+		t.Fatalf("expected reserve clamped at %.0f%%, got %.0f%%", config.MinReservePct, br.GetConfig().ReservePrimaryPct)
+	}
+
+	// Jump to 90% and step up -> 95% (config.MaxReservePct), then ensure another click stays at 95%.
+	br.mu.Lock()
+	br.cfg.ReservePrimaryPct = 90
+	br.mu.Unlock()
+	ctrl.PostUI(func() {
+		ctrl.State().Config.ReservePrimaryPct = 90
+	})
+	_ = driver.Pump()
+
+	studioClickHit(t, driver, "提高保留余量")
+	waitStudio(t, driver, func() bool {
+		return ctrl.State().Config.ReservePrimaryPct == config.MaxReservePct
+	}, "reserve stepped up to 95%")
+	studioClickHit(t, driver, "提高保留余量")
+	_ = driver.Pump()
+	if br.GetConfig().ReservePrimaryPct != config.MaxReservePct {
+		t.Fatalf("expected reserve clamped at %.0f%%, got %.0f%%", config.MaxReservePct, br.GetConfig().ReservePrimaryPct)
+	}
+}
+
+func TestStudioHeadlessOnThreadMetaUpdatedAndAsyncPermissionModePreservesNativeSessionID(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := st.UpsertThread(store.ThreadMeta{
+		ID:            "thr_meta_sync",
+		AgentKind:     "claude",
+		Title:         "原生会话同步测试",
+		WorkspaceMode: store.WorkspaceModeDirect,
+		Model:         "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.UpdatePreferences(func(p *store.StudioPreferences) {
+		p.ActiveAgentKind = "claude"
+		p.ActiveThreadID = th.ID
+	})
+
+	ctrl, driver := openHeadlessStudio(t, newFakeBridge(), st, StudioHooks{})
+
+	// Simulate EventSessionReady persisting NativeSessionID in store and notifying sink.
+	updated := th
+	updated.NativeSessionID = "native_sess_abc123"
+	updated.Title = "已更新标题"
+	updated.TitleSource = "native"
+	updated.UpdatedAtUnix = time.Now().Unix()
+	if _, err := st.UpsertThread(updated); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.OnThreadMetaUpdated(updated)
+	waitStudio(t, driver, func() bool {
+		cur := ctrl.ActiveThreadMeta()
+		return cur != nil && cur.NativeSessionID == "native_sess_abc123" && cur.Title == "已更新标题"
+	}, "OnThreadMetaUpdated applied to StudioState.Threads")
+
+	// Switching permission mode via UI pill persists asynchronously without clobbering NativeSessionID.
+	studioClickHit(t, driver, "切换工具审批模式")
+	studioClickHit(t, driver, "审批策略 auto")
+	waitStudio(t, driver, func() bool {
+		saved, ok := st.GetThread(th.ID)
+		return ok && saved.PermissionMode == "auto"
+	}, "permission mode persisted asynchronously")
+	saved, ok := st.GetThread(th.ID)
+	if !ok || saved.NativeSessionID != "native_sess_abc123" || saved.PermissionMode != "auto" {
+		t.Fatalf("expected NativeSessionID preserved alongside PermissionMode=auto, got %+v", saved)
 	}
 }

@@ -90,8 +90,11 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 							Hit(ui.ID(), "降低保留余量").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						decBtn.Children(func() { ui.Text("-").FontSize(13).Color(sp.Ink1) })
-						if decBtn.Clicked() && cfg.ReservePrimaryPct > 5 {
+						if decBtn.Clicked() && cfg.ReservePrimaryPct > config.MinReservePct {
 							next := cfg.ReservePrimaryPct - 5
+							if next < config.MinReservePct {
+								next = config.MinReservePct
+							}
 							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
 						}
 
@@ -102,8 +105,11 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 							Hit(ui.ID(), "提高保留余量").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						incBtn.Children(func() { ui.Text("+").FontSize(13).Color(sp.Ink1) })
-						if incBtn.Clicked() && cfg.ReservePrimaryPct < 60 {
+						if incBtn.Clicked() && cfg.ReservePrimaryPct < config.MaxReservePct {
 							next := cfg.ReservePrimaryPct + 5
+							if next > config.MaxReservePct {
+								next = config.MaxReservePct
+							}
 							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
 						}
 					})
@@ -270,10 +276,14 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 				}
 
 				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
-					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
+					if emui.SmallActionBtn(pal, "取消", false, false, c.state.NewProjBusy).Clicked() {
 						c.state.ShowNewProjectDlg = false
 					}
-					if emui.SmallActionBtn(pal, "确认添加", true, false, false).Clicked() {
+					confirmLbl := "确认添加"
+					if c.state.NewProjBusy {
+						confirmLbl = "添加中…"
+					}
+					if emui.SmallActionBtn(pal, confirmLbl, true, false, c.state.NewProjBusy).Clicked() {
 						c.submitNewProject()
 					}
 				})

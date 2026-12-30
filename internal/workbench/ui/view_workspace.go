@@ -904,6 +904,10 @@ func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 		c.hooks.RenderDiffPane(pal, c.state.activeThread())
 		return
 	}
+	if c.diffPanel != nil {
+		c.diffPanel.Render(pal, c.state.activeThread(), c.InvalidateUI)
+		return
+	}
 	sp := c.studioPalette()
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
@@ -920,6 +924,13 @@ func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 	if c.hooks.RenderTerminalPane != nil {
 		c.hooks.RenderTerminalPane(pal, c.state.activeThread())
+		return
+	}
+	if c.termPanel != nil {
+		c.termPanel.Render(pal, c.state.activeThread(), func() {
+			c.state.TerminalOpen = false
+			c.persistLayoutPrefs()
+		})
 		return
 	}
 	sp := c.studioPalette()
