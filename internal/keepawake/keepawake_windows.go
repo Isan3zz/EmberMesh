@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 )
 
@@ -26,24 +27,27 @@ type winCmd struct {
 }
 
 // windowsDriver runs SetThreadExecutionState on a dedicated OS-locked thread because
-// Windows execution state flags are scoped per OS thread.
+// Windows execution state flags are scoped per OS thread. The worker goroutine is
+// started lazily on Enable() and released on Disable()/Close() so KeepAwake == false
+// never pins an OS thread.
 type windowsDriver struct {
-	cmdCh chan winCmd
+	mu      sync.Mutex
+	cmdCh   chan winCmd
+	done    chan struct{}
+	started bool
+	closed  bool
 }
 
 func newPlatformDriver() platformDriver {
-	d := &windowsDriver{
-		cmdCh: make(chan winCmd),
-	}
-	go d.loop()
-	return d
+	return &windowsDriver{}
 }
 
-func (d *windowsDriver) loop() {
+func (d *windowsDriver) loop(cmdCh chan winCmd, done chan struct{}) {
+	defer close(done)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	for cmd := range d.cmdCh {
+	for cmd := range cmdCh {
 		var err error
 		if cmd.flags != 0 {
 			r1, _, callErr := procSetThreadExecutionState.Call(cmd.flags)
@@ -64,20 +68,54 @@ func (d *windowsDriver) loop() {
 	}
 }
 
-func (d *windowsDriver) send(flags uintptr, quit bool) error {
+func (d *windowsDriver) sendLocked(flags uintptr, quit bool) error {
 	reply := make(chan error, 1)
 	d.cmdCh <- winCmd{flags: flags, quit: quit, reply: reply}
 	return <-reply
 }
 
+func (d *windowsDriver) stopLocked() error {
+	if !d.started {
+		return nil
+	}
+	err := d.sendLocked(esContinuous, true)
+	<-d.done
+	d.started = false
+	d.cmdCh = nil
+	d.done = nil
+	return err
+}
+
 func (d *windowsDriver) Enable() error {
-	return d.send(esContinuous|esSystemRequired, false)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	if !d.started {
+		d.cmdCh = make(chan winCmd)
+		d.done = make(chan struct{})
+		d.started = true
+		go d.loop(d.cmdCh, d.done)
+	}
+	return d.sendLocked(esContinuous|esSystemRequired, false)
 }
 
 func (d *windowsDriver) Disable() error {
-	return d.send(esContinuous, false)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || !d.started {
+		return nil
+	}
+	return d.stopLocked()
 }
 
 func (d *windowsDriver) Close() error {
-	return d.send(esContinuous, true)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	d.closed = true
+	return d.stopLocked()
 }
