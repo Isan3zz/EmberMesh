@@ -26,13 +26,19 @@ import (
 )
 
 type fakeBridge struct {
-	mu          sync.Mutex
-	cfg         config.Config
-	snap        *emapp.MeshSnapshot
-	approvedIDs []string
-	aliases     map[string]string
-	sessions    map[string]gateway.SessionRoutePolicy
-	subs        []bridge.EventCallbacks
+	mu            sync.Mutex
+	cfg           config.Config
+	snap          *emapp.MeshSnapshot
+	approvedIDs   []string
+	aliases       map[string]string
+	sessions      map[string]gateway.SessionRoutePolicy
+	subs          []bridge.EventCallbacks
+	localCreds    []cpa.CredentialSummary
+	detectedAuths []cpa.DetectedLocalAuth
+	syncLocalFn   func(provider string) ([]string, error)
+	startOAuthFn  func(provider string, openBrowser bool) (*cpa.OAuthStartResult, error)
+	pollOAuthFn   func(state string) (*cpa.OAuthStatusResult, error)
+	submitOAuthFn func(provider, state, callbackURL string) error
 }
 
 func newFakeBridge() *fakeBridge {
@@ -144,25 +150,65 @@ func (f *fakeBridge) GetMeshSnapshot() (*emapp.MeshSnapshot, error) {
 	cp := *f.snap
 	return &cp, nil
 }
-func (f *fakeBridge) RefreshMesh() (*emapp.MeshSnapshot, error)                      { return f.GetMeshSnapshot() }
-func (f *fakeBridge) SetRoutingPolicy(string, string, bool) error                    { return nil }
-func (f *fakeBridge) SetUnifiedRoutingPolicy(string, string, bool) error             { return nil }
-func (f *fakeBridge) SetProviderRoutingPolicy(string, string, string, bool) error    { return nil }
-func (f *fakeBridge) ClearProviderRoutingPolicy(string) error                        { return nil }
-func (f *fakeBridge) PatchHostPolicy(emapp.HostPolicyPatch) error                    { return nil }
-func (f *fakeBridge) KillBorrowedStreams() (int, error)                              { return 0, nil }
-func (f *fakeBridge) SetPeerBlocked(string, bool) error                              { return nil }
-func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error             { return nil }
-func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                       { return "", nil }
-func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error)         { return nil, nil }
-func (f *fakeBridge) DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error)       { return nil, nil }
-func (f *fakeBridge) SyncLocalCredentials(string) ([]string, error)                  { return nil, nil }
-func (f *fakeBridge) RemoveLocalCredential(string) error                             { return nil }
-func (f *fakeBridge) StartProviderOAuth(string, bool) (*cpa.OAuthStartResult, error) { return nil, nil }
-func (f *fakeBridge) PollProviderOAuth(string) (*cpa.OAuthStatusResult, error)       { return nil, nil }
-func (f *fakeBridge) SubmitProviderOAuthCallback(string, string, string) error       { return nil }
-func (f *fakeBridge) GetAgentConfigSnippets() ([]agentcfg.AgentSnippet, error)       { return nil, nil }
-func (f *fakeBridge) ApplyAgentConfig(string) (*agentcfg.ApplyResult, error)         { return nil, nil }
+func (f *fakeBridge) RefreshMesh() (*emapp.MeshSnapshot, error)                   { return f.GetMeshSnapshot() }
+func (f *fakeBridge) SetRoutingPolicy(string, string, bool) error                 { return nil }
+func (f *fakeBridge) SetUnifiedRoutingPolicy(string, string, bool) error          { return nil }
+func (f *fakeBridge) SetProviderRoutingPolicy(string, string, string, bool) error { return nil }
+func (f *fakeBridge) ClearProviderRoutingPolicy(string) error                     { return nil }
+func (f *fakeBridge) PatchHostPolicy(emapp.HostPolicyPatch) error                 { return nil }
+func (f *fakeBridge) KillBorrowedStreams() (int, error)                           { return 0, nil }
+func (f *fakeBridge) SetPeerBlocked(string, bool) error                           { return nil }
+func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error          { return nil }
+func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                    { return "", nil }
+func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]cpa.CredentialSummary(nil), f.localCreds...), nil
+}
+func (f *fakeBridge) DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]cpa.DetectedLocalAuth(nil), f.detectedAuths...), nil
+}
+func (f *fakeBridge) SyncLocalCredentials(provider string) ([]string, error) {
+	f.mu.Lock()
+	fn := f.syncLocalFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(provider)
+	}
+	return nil, nil
+}
+func (f *fakeBridge) RemoveLocalCredential(string) error { return nil }
+func (f *fakeBridge) StartProviderOAuth(provider string, openBrowser bool) (*cpa.OAuthStartResult, error) {
+	f.mu.Lock()
+	fn := f.startOAuthFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(provider, openBrowser)
+	}
+	return nil, nil
+}
+func (f *fakeBridge) PollProviderOAuth(state string) (*cpa.OAuthStatusResult, error) {
+	f.mu.Lock()
+	fn := f.pollOAuthFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(state)
+	}
+	return nil, nil
+}
+func (f *fakeBridge) SubmitProviderOAuthCallback(provider, state, callbackURL string) error {
+	f.mu.Lock()
+	fn := f.submitOAuthFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(provider, state, callbackURL)
+	}
+	return nil
+}
+func (f *fakeBridge) GetAgentConfigSnippets() ([]agentcfg.AgentSnippet, error) { return nil, nil }
+func (f *fakeBridge) ApplyAgentConfig(string) (*agentcfg.ApplyResult, error)   { return nil, nil }
 func (f *fakeBridge) DeleteSessionRoute(id string) error {
 	f.mu.Lock()
 	delete(f.sessions, id)
@@ -225,7 +271,7 @@ func (f *fakeBridge) Subscribe(cb bridge.EventCallbacks) func() {
 	return func() {}
 }
 
-func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks StudioHooks) (*StudioController, *vapp.Driver) {
+func openHeadlessStudioRaw(t *testing.T, br *fakeBridge, st *store.Store, hooks StudioHooks) (*StudioController, *vapp.Driver) {
 	t.Helper()
 	ctrl := NewStudioController(br, st, hooks)
 	if ctrl.settingsHost != nil {
@@ -245,6 +291,17 @@ func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks Stu
 	t.Cleanup(driver.Close)
 	_ = driver.Pump()
 	return ctrl, driver
+}
+
+func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks StudioHooks) (*StudioController, *vapp.Driver) {
+	t.Helper()
+	if st != nil && !st.Preferences().AgentRailInitialized && len(st.ListThreads("")) == 0 && len(st.ListCustomAgents()) == 0 {
+		_ = st.UpdatePreferences(func(p *store.StudioPreferences) {
+			p.AgentRailInitialized = true
+			p.EnabledAgentKinds = []string{"claude", "codex", "antigravity"}
+		})
+	}
+	return openHeadlessStudioRaw(t, br, st, hooks)
 }
 
 func studioHasText(driver *vapp.Driver, sub string) bool {
@@ -1376,5 +1433,388 @@ func TestStudioHeadlessRemoteConnectPillAndComputePopoverEntry(t *testing.T) {
 	}
 	if !studioHasText(driver, "远程设备连接") || !studioHasText(driver, "一键浏览器登录") {
 		t.Fatal("expected Remote Connection view rendered inside Studio settings modal")
+	}
+}
+
+func studioHasHit(driver *vapp.Driver, substr string) bool {
+	_ = driver.Pump()
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestStudioHeadlessFreshEmptyRailOnboardingScanSyncLoginAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	br.snap.Peers = nil // Ensure codex isn't marked ready by a remote peer.
+	br.localCreds = []cpa.CredentialSummary{
+		{ID: "cred_claude", Provider: "claude", Email: "alice@anthropic.com"},
+	}
+	br.detectedAuths = []cpa.DetectedLocalAuth{
+		{Provider: "codex", ClientName: "Codex CLI", AccountHint: "bob@openai.com"},
+	}
+	br.syncLocalFn = func(provider string) ([]string, error) {
+		if config.NormalizeProviderKey(provider) != "codex" {
+			return nil, nil
+		}
+		br.mu.Lock()
+		br.localCreds = append(br.localCreds, cpa.CredentialSummary{
+			ID: "cred_codex", Provider: "codex", Email: "bob@openai.com",
+		})
+		br.detectedAuths = nil
+		br.mu.Unlock()
+		return []string{"Codex"}, nil
+	}
+
+	detectHook := func() map[string]harness.BinaryStatus {
+		return map[string]harness.BinaryStatus{
+			"claude":      {Kind: harness.KindClaudeCode, Available: true, Version: "1.0.24"},
+			"codex":       {Kind: harness.KindCodex, Available: true, Version: "0.9.1"},
+			"antigravity": {Kind: harness.KindAntigravity, Available: false},
+		}
+	}
+
+	ctrl, driver := openHeadlessStudioRaw(t, br, st, StudioHooks{DetectAgents: detectHook})
+
+	// 1. Fresh install starts with 0 enabled agents, empty rail (+ only), and centered empty stage.
+	if len(ctrl.State().EnabledAgentKinds) != 0 {
+		t.Fatalf("expected 0 enabled agents on fresh install, got %v", ctrl.State().EnabledAgentKinds)
+	}
+	if studioHasHit(driver, "Agent Claude Code") || studioHasHit(driver, "Agent Codex") || studioHasHit(driver, "Agent Antigravity") {
+		t.Fatal("fresh install rail must render 0 agent icons")
+	}
+	if !studioHasText(driver, "未启用 Agent") || !studioHasText(driver, "尚未启用任何编程 Agent") {
+		t.Fatal("expected empty-stage card and '未启用 Agent' breadcrumb")
+	}
+	if studioHasHit(driver, "对话输入框") {
+		t.Fatal("composer must stay hidden when 0 agents are enabled")
+	}
+
+	// 2. Click left rail '+' -> opens modal and runs async scan.
+	studioClickHit(t, driver, "添加自定义 ACP Agent")
+	waitStudio(t, driver, func() bool {
+		return !ctrl.State().AgentMgr.Scanning && ctrl.State().AgentMgr.SelectionInited
+	}, "agent scan completion")
+
+	// Auto-checks installed built-ins (claude & codex) and leaves uninstalled antigravity unchecked.
+	if !*ctrl.agentMgrSelectedPtr("claude") || !*ctrl.agentMgrSelectedPtr("codex") || *ctrl.agentMgrSelectedPtr("antigravity") {
+		t.Fatalf("unexpected auto-selection: claude=%v codex=%v agy=%v",
+			*ctrl.agentMgrSelectedPtr("claude"), *ctrl.agentMgrSelectedPtr("codex"), *ctrl.agentMgrSelectedPtr("antigravity"))
+	}
+
+	// Verify strict right-column alignment across all 3 agent rows (78x32 color button + 92x32 action slot).
+	bColClaude := studioHitBounds(t, driver, "设置标识色 claude")
+	bColCodex := studioHitBounds(t, driver, "设置标识色 codex")
+	bColAgy := studioHitBounds(t, driver, "设置标识色 antigravity")
+	bActCodex := studioHitBounds(t, driver, "同步账号 codex")
+	bActAgy := studioHitBounds(t, driver, "重新扫描本机 Agent")
+	if bColClaude.Width != 78 || bColCodex.Width != 78 || bColAgy.Width != 78 ||
+		bColClaude.X != bColCodex.X || bColClaude.X != bColAgy.X {
+		t.Fatalf("color buttons misaligned: claude=%+v codex=%+v agy=%+v", bColClaude, bColCodex, bColAgy)
+	}
+	if bActCodex.Width != 92 || bActAgy.Width != 92 || bActCodex.X != bActAgy.X {
+		t.Fatalf("action slots misaligned: codex=%+v agy=%+v", bActCodex, bActAgy)
+	}
+
+	// 3. Attempting to enable before syncing Codex is blocked with clear inline error.
+	studioClickHit(t, driver, "确认启用选中 Agent")
+	if !ctrl.State().ShowAddAgentDlg {
+		t.Fatal("expected modal to stay open when Codex is not account-ready")
+	}
+	if !studioHasText(driver, "请先完成「Codex」的账号同步或登录再启用") {
+		t.Fatalf("expected inline auth-required error, got %q", ctrl.State().AgentMgr.ErrorText)
+	}
+
+	// 4. Click '同步账号' for Codex -> flips to 已就绪 -> confirm enables ONLY claude & codex.
+	studioClickHit(t, driver, "同步账号 codex")
+	waitStudio(t, driver, func() bool {
+		st, _ := ctrl.agentAccountStatusInManager(BuiltinAgents()[1])
+		return st == agentAcctReady
+	}, "codex account sync ready")
+
+	studioClickHit(t, driver, "确认启用选中 Agent")
+	if ctrl.State().ShowAddAgentDlg {
+		t.Fatalf("expected modal closed after enabling, err=%q", ctrl.State().AgentMgr.ErrorText)
+	}
+	if !studioHasHit(driver, "Agent Claude Code") || !studioHasHit(driver, "Agent Codex") {
+		t.Fatal("expected Claude Code and Codex enabled on rail")
+	}
+	if studioHasHit(driver, "Agent Antigravity") {
+		t.Fatal("unselected Antigravity must NOT appear on rail")
+	}
+
+	// 5. Reload store from disk and verify EnabledAgentKinds persisted cleanly.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl2, driver2 := openHeadlessStudioRaw(t, br, st2, StudioHooks{DetectAgents: detectHook})
+	if len(ctrl2.State().EnabledAgentKinds) != 2 || ctrl2.State().EnabledAgentKinds[0] != "claude" || ctrl2.State().EnabledAgentKinds[1] != "codex" {
+		t.Fatalf("expected persisted [claude codex], got %v", ctrl2.State().EnabledAgentKinds)
+	}
+	if !studioHasHit(driver2, "Agent Claude Code") || !studioHasHit(driver2, "Agent Codex") || studioHasHit(driver2, "Agent Antigravity") {
+		t.Fatal("rail after reload did not match persisted enabled agents")
+	}
+}
+
+func TestStudioHeadlessAgentManagerOAuthLoginAndCustomACP(t *testing.T) {
+	prevInterval := agentMgrOAuthPollInterval
+	agentMgrOAuthPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { agentMgrOAuthPollInterval = prevInterval })
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	br.snap.Peers = nil
+
+	var pollCalls int
+	br.startOAuthFn = func(provider string, _ bool) (*cpa.OAuthStartResult, error) {
+		return &cpa.OAuthStartResult{
+			Provider: provider,
+			Status:   "pending",
+			URL:      "https://auth.example.com/codex",
+			State:    "state_codex_1",
+		}, nil
+	}
+	br.pollOAuthFn = func(state string) (*cpa.OAuthStatusResult, error) {
+		br.mu.Lock()
+		pollCalls++
+		done := pollCalls >= 2
+		if done {
+			br.localCreds = append(br.localCreds, cpa.CredentialSummary{
+				ID: "cred_codex_oauth", Provider: "codex", Email: "oauth@openai.com",
+			})
+		}
+		br.mu.Unlock()
+		if done {
+			return &cpa.OAuthStatusResult{Status: "ok"}, nil
+		}
+		return &cpa.OAuthStatusResult{Status: "pending"}, nil
+	}
+
+	ctrl, driver := openHeadlessStudioRaw(t, br, st, StudioHooks{
+		DetectAgents: func() map[string]harness.BinaryStatus {
+			return map[string]harness.BinaryStatus{
+				"claude":      {Kind: harness.KindClaudeCode, Available: false},
+				"codex":       {Kind: harness.KindCodex, Available: true, Version: "0.10.0"},
+				"antigravity": {Kind: harness.KindAntigravity, Available: false},
+			}
+		},
+	})
+
+	// Open modal via empty-stage CTA button.
+	studioClickHit(t, driver, "空态扫描启用 Agent")
+	waitStudio(t, driver, func() bool {
+		return !ctrl.State().AgentMgr.Scanning && ctrl.State().AgentMgr.SelectionInited
+	}, "scan done")
+
+	// Start OAuth login for Codex -> polls -> flips to ready automatically.
+	studioClickHit(t, driver, "登录账号 codex")
+	waitStudio(t, driver, func() bool {
+		st, _ := ctrl.agentAccountStatusInManager(BuiltinAgents()[1])
+		return st == agentAcctReady && ctrl.State().AgentMgr.OAuth == nil
+	}, "codex oauth completion")
+
+	// Expand custom ACP section and add OpenCode.
+	studioClickHit(t, driver, "展开自定义 ACP 命令")
+	ctrl.State().NewAgentName = "OpenCode"
+	ctrl.State().NewAgentCommand = "opencode"
+	ctrl.State().NewAgentArgs = "acp"
+	studioClickHit(t, driver, "添加至左侧栏")
+	if !studioHasText(driver, "OpenCode") {
+		t.Fatal("expected newly added OpenCode custom ACP agent visible in modal")
+	}
+
+	studioClickHit(t, driver, "确认启用选中 Agent")
+	if !studioHasHit(driver, "Agent Codex") || !studioHasHit(driver, "Agent OpenCode") {
+		t.Fatal("expected both Codex and OpenCode enabled on rail")
+	}
+}
+
+func TestStudioHeadlessLegacyUpgradeAutoMigration(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an existing user before AgentRailInitialized existed: has an Antigravity thread.
+	if _, err := st.UpsertThread(store.ThreadMeta{
+		ID:            "thr_legacy_agy",
+		AgentKind:     "antigravity",
+		Title:         "历史 Antigravity 会话",
+		WorkspaceMode: store.WorkspaceModeDirect,
+		Model:         "gemini-4-neon-high",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stReload, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stReload.Preferences().AgentRailInitialized {
+		t.Fatal("expected legacy store to start with AgentRailInitialized=false")
+	}
+
+	ctrl, driver := openHeadlessStudioRaw(t, newFakeBridge(), stReload, StudioHooks{})
+	if !ctrl.State().AgentRailInitialized || !ctrl.State().isAgentEnabled("antigravity") {
+		t.Fatalf("expected auto-migrated Antigravity enabled, init=%v kinds=%v",
+			ctrl.State().AgentRailInitialized, ctrl.State().EnabledAgentKinds)
+	}
+	if !studioHasHit(driver, "Agent Antigravity") {
+		t.Fatal("expected Antigravity icon on rail after legacy auto-migration")
+	}
+	if !studioHasText(driver, "历史 Antigravity 会话") {
+		t.Fatal("expected historical Antigravity thread preserved and visible in sidebar")
+	}
+	if !stReload.Preferences().AgentRailInitialized {
+		t.Fatal("expected legacy upgrade auto-migration persisted AgentRailInitialized=true to disk immediately")
+	}
+
+	// Simulate Codex also enabled earlier, then Codex CLI gets uninstalled later:
+	// user must still be able to uncheck Codex and hide its threads cleanly without losing disk records.
+	if _, err := stReload.UpsertThread(store.ThreadMeta{
+		ID: "thr_codex_old", AgentKind: "codex", Title: "旧版 Codex 会话", WorkspaceMode: store.WorkspaceModeDirect,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = stReload.UpdatePreferences(func(p *store.StudioPreferences) {
+		p.EnabledAgentKinds = []string{"antigravity", "codex"}
+		p.ActiveThreadID = "thr_codex_old"
+	})
+
+	br := newFakeBridge()
+	br.localCreds = []cpa.CredentialSummary{{ID: "c_agy", Provider: "gemini", Email: "dev@google.com"}}
+	st3, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl3, driver3 := openHeadlessStudioRaw(t, br, st3, StudioHooks{
+		DetectAgents: func() map[string]harness.BinaryStatus {
+			return map[string]harness.BinaryStatus{
+				"codex":       {Kind: harness.KindCodex, Available: false},
+				"antigravity": {Kind: harness.KindAntigravity, Available: true, Version: "1.4.0"},
+			}
+		},
+	})
+	if !studioHasText(driver3, "旧版 Codex 会话") {
+		t.Fatal("expected enabled Codex thread visible before disabling Codex")
+	}
+
+	studioClickHit(t, driver3, "添加自定义 ACP Agent")
+	waitStudio(t, driver3, func() bool { return !ctrl3.State().AgentMgr.Scanning }, "scan done")
+	// Uncheck uninstalled Codex via its checkbox label and save.
+	studioClickHit(t, driver3, "勾选 Agent codex")
+	studioClickHit(t, driver3, "确认启用选中 Agent")
+
+	if ctrl3.State().ShowAddAgentDlg {
+		t.Fatalf("expected modal closed cleanly after unchecking uninstalled codex, err=%q", ctrl3.State().AgentMgr.ErrorText)
+	}
+	if ctrl3.State().isAgentEnabled("codex") || ctrl3.State().ActiveThreadID != "" {
+		t.Fatalf("expected codex disabled and active codex thread detached, kinds=%v activeThr=%q",
+			ctrl3.State().EnabledAgentKinds, ctrl3.State().ActiveThreadID)
+	}
+	if studioHasText(driver3, "旧版 Codex 会话") {
+		t.Fatal("disabled Agent's historical thread must be hidden from sidebar")
+	}
+}
+
+func TestStudioHeadlessPerAgentAccentColorDialogAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{
+		DetectAgents: func() map[string]harness.BinaryStatus {
+			return map[string]harness.BinaryStatus{
+				"claude":      {Kind: harness.KindClaudeCode, Available: true},
+				"codex":       {Kind: harness.KindCodex, Available: true},
+				"antigravity": {Kind: harness.KindAntigravity, Available: true},
+			}
+		},
+	})
+
+	// Defaults match preset colors.
+	if ctrl.agentAccentHex("claude") != "#D97757" || ctrl.agentAccentHex("codex") != "#10A37F" || ctrl.agentAccentHex("antigravity") != "#3B82F6" {
+		t.Fatalf("unexpected default accent colors: claude=%s codex=%s agy=%s",
+			ctrl.agentAccentHex("claude"), ctrl.agentAccentHex("codex"), ctrl.agentAccentHex("antigravity"))
+	}
+
+	// Open '+' modal -> open Claude color dialog -> select custom swatch #EC4899 -> save.
+	studioClickHit(t, driver, "添加自定义 ACP Agent")
+	waitStudio(t, driver, func() bool { return !ctrl.State().AgentMgr.Scanning }, "scan done")
+	studioClickHit(t, driver, "设置标识色 claude")
+	if !studioHasText(driver, "示例会话 · 代码架构审查") {
+		t.Fatal("expected live preview thread card inside color dialog")
+	}
+	studioClickHit(t, driver, "选择标识色 #EC4899")
+	studioClickHit(t, driver, "保存会话标识色")
+
+	if ctrl.State().AgentMgr.ColorDlgOpen {
+		t.Fatal("expected color dialog closed after saving")
+	}
+	if ctrl.agentAccentHex("claude") != "#EC4899" {
+		t.Fatalf("expected claude accent=#EC4899, got %s", ctrl.agentAccentHex("claude"))
+	}
+	if ctrl.agentAccentHex("codex") != "#10A37F" {
+		t.Fatalf("changing claude color must not affect codex, got %s", ctrl.agentAccentHex("codex"))
+	}
+
+	// Reload store from disk and verify persistence.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl2, driver2 := openHeadlessStudioRaw(t, br, st2, StudioHooks{
+		DetectAgents: func() map[string]harness.BinaryStatus {
+			return map[string]harness.BinaryStatus{
+				"claude": {Kind: harness.KindClaudeCode, Available: true},
+				"codex":  {Kind: harness.KindCodex, Available: true},
+			}
+		},
+	})
+	if ctrl2.agentAccentHex("claude") != "#EC4899" || ctrl2.agentAccentHex("codex") != "#10A37F" {
+		t.Fatalf("persisted colors mismatch after reload: claude=%s codex=%s",
+			ctrl2.agentAccentHex("claude"), ctrl2.agentAccentHex("codex"))
+	}
+
+	// Reset Claude color back to default #D97757 via '恢复默认标识色'.
+	studioClickHit(t, driver2, "添加自定义 ACP Agent")
+	waitStudio(t, driver2, func() bool { return !ctrl2.State().AgentMgr.Scanning }, "scan done after reload")
+	studioClickHit(t, driver2, "设置标识色 claude")
+	studioClickHit(t, driver2, "恢复默认标识色")
+	studioClickHit(t, driver2, "保存会话标识色")
+
+	if ctrl2.agentAccentHex("claude") != "#D97757" {
+		t.Fatalf("expected claude restored to #D97757, got %s", ctrl2.agentAccentHex("claude"))
+	}
+	if _, exists := st2.Preferences().AgentAccentColors["claude"]; exists {
+		t.Fatal("expected restored default color omitted from persisted AgentAccentColors")
+	}
+
+	// Verify ParseHexColor / FormatHexColor helpers and custom ACP default.
+	if DefaultAgentAccentHex("acp:opencode") != "#8B5CF6" {
+		t.Fatalf("expected custom ACP default #8B5CF6, got %s", DefaultAgentAccentHex("acp:opencode"))
+	}
+	if col, ok := ParseHexColor("#d97757"); !ok || FormatHexColor(col) != "#D97757" {
+		t.Fatalf("round-trip ParseHexColor/FormatHexColor failed: ok=%v hex=%s", ok, FormatHexColor(col))
+	}
+	if col, ok := ParseHexColor("0af"); !ok || FormatHexColor(col) != "#00AAFF" {
+		t.Fatalf("3-digit ParseHexColor failed: ok=%v hex=%s", ok, FormatHexColor(col))
+	}
+	if _, ok := ParseHexColor("not-a-color"); ok {
+		t.Fatal("expected invalid hex rejected")
 	}
 }

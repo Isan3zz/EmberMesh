@@ -30,9 +30,12 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 		c.renderNewProjectDialog(pal)
 	}
 
-	// 4. Add Custom ACP Agent Dialog
+	// 4. Local Agent Scan, Login/Sync & Enablement Modal (+ Standalone Per-Agent Color Dialog above it)
 	if c.state.ShowAddAgentDlg {
-		c.renderAddCustomAgentDialog(pal)
+		c.renderAgentManagerModal(pal)
+	}
+	if c.state.AgentMgr.ColorDlgOpen {
+		c.renderAgentColorDialog(pal)
 	}
 
 	// 5. Compliance Confirmation Modal (single external node or upgrade batch migration)
@@ -272,42 +275,6 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 					}
 					if emui.SmallActionBtn(pal, "确认添加", true, false, false).Clicked() {
 						c.submitNewProject()
-					}
-				})
-			})
-	})
-}
-
-func (c *StudioController) renderAddCustomAgentDialog(pal emui.EmberPalette) {
-	backdrop := ui.Column().Fill().Pad(24).Center().Background(pal.ModalBackdrop).
-		Hit(ui.ID(), "自定义Agent弹窗遮罩")
-	backdrop.Children(func() {
-		ui.Column().Width(420).Pad(16).Gap(10).Radius(12).
-			Background(pal.BgModal).Border(1, pal.BorderActive).Shadow(gfx.ShadowLG).
-			Hit(ui.ID(), "接入自定义 ACP Agent").
-			Children(func() {
-				ui.Text("接入自定义 ACP Agent").FontSize(13.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
-				if c.state.NewAgentError != "" {
-					emui.FeedbackBanner(pal, false, c.state.NewAgentError, func() { c.state.NewAgentError = "" })
-				}
-				ui.Column().FillWidth().Gap(4).Children(func() {
-					ui.Text("显示名称").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NewAgentName, "ACP名称输入", "例如：OpenCode / Goose").FillWidth().FontSize(11.5)
-				})
-				ui.Column().FillWidth().Gap(4).Children(func() {
-					ui.Text("可执行命令").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NewAgentCommand, "ACP命令输入", "例如：opencode").FillWidth().FontSize(11.5)
-				})
-				ui.Column().FillWidth().Gap(4).Children(func() {
-					ui.Text("启动参数（空格分隔）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NewAgentArgs, "ACP参数输入", "例如：acp").FillWidth().FontSize(11.5)
-				})
-				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
-					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
-						c.state.ShowAddAgentDlg = false
-					}
-					if emui.SmallActionBtn(pal, "添加至左侧栏", true, false, false).Clicked() {
-						c.submitNewCustomAgent()
 					}
 				})
 			})

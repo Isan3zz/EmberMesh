@@ -187,6 +187,7 @@ func (s *StudioService) Hooks() wbui.StudioHooks {
 			return worktree.ListBranches(s.ctx, projectPath)
 		},
 		CreateOrImportProject: worktree.CreateOrImportProject,
+		DetectAgents:          s.detectAgents,
 		HighlightCode:         highlight.MarkdownHighlighter(),
 		MaterializeAndSend:    s.materializeAndSend,
 		SendPrompt:            s.sendPrompt,
@@ -219,6 +220,52 @@ func (s *StudioService) Hooks() wbui.StudioHooks {
 // DiffPanel returns the DiffPanelState for attaching Phase 4 hunk-revert and git callbacks.
 func (s *StudioService) DiffPanel() *wbui.DiffPanelState {
 	return s.diff
+}
+
+func (s *StudioService) detectAgents() map[string]harness.BinaryStatus {
+	kinds := []harness.HarnessKind{
+		harness.KindClaudeCode,
+		harness.KindCodex,
+		harness.KindAntigravity,
+	}
+	s.mu.Lock()
+	drvs := make(map[harness.HarnessKind]harness.Driver, len(kinds))
+	for _, k := range kinds {
+		if d := s.drivers[k]; d != nil {
+			drvs[k] = d
+		}
+	}
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+
+	out := make(map[string]harness.BinaryStatus, len(kinds))
+	var outMu sync.Mutex
+	var wg sync.WaitGroup
+	for _, k := range kinds {
+		kind := k
+		drv := drvs[kind]
+		if drv == nil {
+			outMu.Lock()
+			out[string(kind)] = harness.BinaryStatus{Kind: kind, Available: false}
+			outMu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st := drv.Detect(ctx)
+			if st.Kind == "" {
+				st.Kind = kind
+			}
+			outMu.Lock()
+			out[string(kind)] = st
+			outMu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // Close shuts down all running agent subprocess trees, watchers, PTYs, and unsubscribes from bridge events.

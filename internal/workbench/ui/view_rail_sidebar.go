@@ -21,24 +21,26 @@ func (c *StudioController) renderAgentRail() {
 	ui.Column().Width(StudioAgentRailW).FillHeight().PadY(12).Items(ui.Center).Justify(ui.Between).
 		Background(sp.BgRail).
 		Children(func() {
-			// Top: Official brand Agent icons + divider + Add Custom ACP button
+			// Top: Enabled Agent icons + optional divider + Add / Manage Agent button
 			ui.Column().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-				for _, ag := range c.state.allAgents() {
+				enabled := c.state.enabledAgents()
+				for _, ag := range enabled {
 					c.renderRailAgentButton(sp, ag)
 				}
 
-				ui.Row().Width(20).Height(1).Background(sp.LineDefault)
+				if len(enabled) > 0 {
+					ui.Row().Width(20).Height(1).Background(sp.LineDefault)
+				}
 
 				addBtn := ui.Row().Size(36, 36).Center().Radius(10).
 					Hit(ui.ID(), "添加自定义 ACP Agent").
-					Tooltip("接入自定义 ACP Agent（OpenCode / Goose / Gemini CLI 等）").
+					Tooltip("扫描、登录与管理本地编程 Agent（含自定义 ACP）").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				addBtn.Children(func() {
 					ui.Icon(IconPlus).Size(16, 16).Color(sp.Ink3)
 				})
 				if addBtn.Clicked() {
-					c.state.NewAgentError = ""
-					c.state.ShowAddAgentDlg = true
+					c.openAgentManagerModal()
 				}
 			})
 
@@ -89,8 +91,8 @@ func (c *StudioController) renderRailAgentButton(sp StudioPalette, desc AgentDes
 	}
 
 	fg := sp.Ink3
-	if isActive && desc.StudioAccent != nil {
-		fg = desc.StudioAccent(sp)
+	if isActive {
+		fg = c.agentAccentColor(sp, desc.Kind)
 	}
 
 	ui.Row().FillWidth().Height(36).Items(ui.Center).Children(func() {
@@ -312,8 +314,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 	})
 }
 
-func renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) {
-	accent := studioAgentAccentColor(sp, agentKind)
+func renderThreadAgentEdgeWashWithColor(sp StudioPalette, accent gfx.Color, active bool) {
 	barCol := studioWithAlpha(accent, 0.72)
 	washStart := studioWithAlpha(accent, 0.11)
 	washMid := studioWithAlpha(accent, 0.035)
@@ -346,6 +347,10 @@ func renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) 
 			ui.Row().Width(2.5).FillHeight().Radius(2).Background(barCol)
 		})
 	})
+}
+
+func (c *StudioController) renderThreadAgentEdgeWash(sp StudioPalette, agentKind string, active bool) {
+	renderThreadAgentEdgeWashWithColor(sp, c.agentAccentColor(sp, agentKind), active)
 }
 
 var iconMoreHorizontal = gfx.Icon{
@@ -497,7 +502,7 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 		row.Background(sp.BgActive)
 	}
 	row.Children(func() {
-		renderThreadAgentEdgeWash(sp, th.AgentKind, isSelected)
+		c.renderThreadAgentEdgeWash(sp, th.AgentKind, isSelected)
 
 		ui.Column().FillWidth().PadLeft(12).PadRight(10).PadY(8).Gap(5).Children(func() {
 			if isRenaming {
@@ -553,9 +558,13 @@ func (c *StudioController) renderSidebarFooter(sp StudioPalette) {
 	}
 	totalThreads := 0
 	for _, th := range c.state.Threads {
-		if !th.Archived {
-			totalThreads++
+		if th.Archived {
+			continue
 		}
+		if c.state.AgentRailInitialized && th.AgentKind != "" && !c.state.isAgentEnabled(th.AgentKind) {
+			continue
+		}
+		totalThreads++
 	}
 
 	ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
