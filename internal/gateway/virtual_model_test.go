@@ -177,3 +177,65 @@ func TestVirtualModelDualCarrierRewriteAndRouting(t *testing.T) {
 		t.Fatalf("case 5 expected 503 target_node_unavailable, got %d body=%s", recOff.Code, recOff.Body.String())
 	}
 }
+
+func TestSplitVirtualModelSelectorUpstreamVersionGuard(t *testing.T) {
+	tests := []struct {
+		raw       string
+		wantClean string
+		wantSel   string
+	}{
+		// Upstream date/version suffixes must NOT be split as peer selectors.
+		{"claude-3-5-sonnet@20240620", "claude-3-5-sonnet@20240620", ""},
+		{"claude-3-5-sonnet-v2@20241022", "claude-3-5-sonnet-v2@20241022", ""},
+		{"claude-sonnet-4@2025-05-14", "claude-sonnet-4@2025-05-14", ""},
+		{"gemini-1.5-pro@001", "gemini-1.5-pro@001", ""},
+		{"claude-3-5-sonnet@v1", "claude-3-5-sonnet@v1", ""},
+		{"claude-3-5-sonnet@v1.0", "claude-3-5-sonnet@v1.0", ""},
+		// Combined upstream version + trailing EmberMesh selector splits ONLY the EmberMesh selector.
+		{"claude-3-5-sonnet@20240620@em-home", "claude-3-5-sonnet@20240620", "em-home"},
+		// Normal EmberMesh peer selectors still split cleanly.
+		{"gpt-5.3-codex@em-home", "gpt-5.3-codex", "em-home"},
+		{"gpt-5.3-codex@smart-burn", "gpt-5.3-codex", "smart-burn"},
+		{"gpt-5.3-codex@self", "gpt-5.3-codex", "self"},
+		{"gpt-5.3-codex@v1-box", "gpt-5.3-codex", "v1-box"},
+	}
+
+	for _, tc := range tests {
+		gotClean, gotSel := splitVirtualModelSelector(tc.raw)
+		if gotClean != tc.wantClean || gotSel != tc.wantSel {
+			t.Errorf("splitVirtualModelSelector(%q) = (%q, %q), want (%q, %q)",
+				tc.raw, gotClean, gotSel, tc.wantClean, tc.wantSel)
+		}
+	}
+
+	// End-to-end check: upstream date-versioned model passes through untouched to self without triggering compliance 403.
+	var gotBody string
+	selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer selfSrv.Close()
+
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeManual
+	cfg.TargetNodeID = "self"
+	gw := NewLocalServer(LocalGatewayDeps{
+		GetConfig:      cfg.Clone,
+		GetSelfStatus:  func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self", Hostname: "em-local"} },
+		GetPeers:       func() []quota.PeerNode { return nil },
+		CPABaseURL:     func() string { return selfSrv.URL },
+		CPAInternalKey: func() string { return "cpa" },
+	})
+
+	payload := `{"model":"claude-3-5-sonnet@20240620","messages":[]}`
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/messages", strings.NewReader(payload))
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for upstream date-versioned model, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotBody != payload {
+		t.Fatalf("upstream date-versioned model was corrupted: got %q want %q", gotBody, payload)
+	}
+}

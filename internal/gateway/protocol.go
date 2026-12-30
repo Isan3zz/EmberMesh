@@ -114,13 +114,73 @@ func extractGeminiPathModel(rawPath string) string {
 }
 
 // splitVirtualModelSelector separates "<cleanModel>@<selector>" if a trailing @selector is present.
+// Upstream version/date suffixes such as "@20240620", "@2024-06-20", "@001", or "@v1" are preserved
+// untouched and never misinterpreted as EmberMesh peer selectors.
 func splitVirtualModelSelector(rawModel string) (cleanModel, selector string) {
 	trimmed := strings.TrimSpace(rawModel)
 	at := strings.LastIndexByte(trimmed, '@')
 	if at <= 0 || at >= len(trimmed)-1 {
 		return trimmed, ""
 	}
-	return strings.TrimSpace(trimmed[:at]), strings.TrimSpace(trimmed[at+1:])
+	clean := strings.TrimSpace(trimmed[:at])
+	sel := strings.TrimSpace(trimmed[at+1:])
+	if clean == "" || sel == "" || isUpstreamModelVersionSuffix(sel) {
+		return trimmed, ""
+	}
+	return clean, sel
+}
+
+// isUpstreamModelVersionSuffix returns true for upstream model version/date suffixes
+// (e.g. "20240620", "001", "2024-06-20", "v1", "v1.0") that must not be treated as peer selectors.
+func isUpstreamModelVersionSuffix(sel string) bool {
+	if sel == "" {
+		return false
+	}
+	// Pure ASCII digits (e.g. YYYYMMDD like 20240620, or numeric revision like 001).
+	allDigits := true
+	for i := 0; i < len(sel); i++ {
+		if sel[i] < '0' || sel[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	// ISO date suffix YYYY-MM-DD.
+	if len(sel) == 10 && sel[4] == '-' && sel[7] == '-' {
+		isDate := true
+		for i := 0; i < len(sel); i++ {
+			if i == 4 || i == 7 {
+				continue
+			}
+			if sel[i] < '0' || sel[i] > '9' {
+				isDate = false
+				break
+			}
+		}
+		if isDate {
+			return true
+		}
+	}
+	// Version tag v<digits>[.<digits>...] (e.g. v1, v2, v1.0, V2.1).
+	if (sel[0] == 'v' || sel[0] == 'V') && len(sel) >= 2 && sel[1] >= '0' && sel[1] <= '9' {
+		prevDot := false
+		for i := 1; i < len(sel); i++ {
+			c := sel[i]
+			if c >= '0' && c <= '9' {
+				prevDot = false
+				continue
+			}
+			if c == '.' && !prevDot && i < len(sel)-1 {
+				prevDot = true
+				continue
+			}
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 func inferProviderFromModel(model string) string {

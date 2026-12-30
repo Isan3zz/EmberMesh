@@ -138,26 +138,30 @@ func (e *EmbeddedEngine) ImportLocalClaudeAuth(ctx context.Context, customPath s
 func isLocalAuthImported(managed []CredentialSummary, canonicalProv, email string) bool {
 	targetEmail := strings.ToLower(strings.TrimSpace(email))
 	hasProvider := false
+	hasManagedEmail := false
+	hasManagedEmptyEmail := false
 	for _, c := range managed {
 		if canonicalManagedProvider(c.Provider) != canonicalProv {
 			continue
 		}
 		hasProvider = true
-		if targetEmail != "" && strings.EqualFold(strings.TrimSpace(c.Email), targetEmail) {
-			return true
+		managedEmail := strings.TrimSpace(c.Email)
+		if managedEmail != "" {
+			hasManagedEmail = true
+			if targetEmail != "" && strings.EqualFold(managedEmail, targetEmail) {
+				return true
+			}
+		} else {
+			hasManagedEmptyEmail = true
 		}
 	}
 	// If the local source did not carry an email claim, treat provider presence as imported.
 	if targetEmail == "" {
 		return hasProvider
 	}
-	// Also treat provider presence with missing stored email as imported to avoid duplicate nagging.
-	for _, c := range managed {
-		if canonicalManagedProvider(c.Provider) == canonicalProv && strings.TrimSpace(c.Email) == "" {
-			return true
-		}
-	}
-	return false
+	// Only fall back to an email-less managed credential when NO managed credential for this
+	// provider carries an email (e.g. a single legacy import without an email claim).
+	return !hasManagedEmail && hasManagedEmptyEmail
 }
 
 func canonicalManagedProvider(raw string) string {
@@ -527,7 +531,6 @@ func walkProtobufForTokens(data []byte, depth int, accessToken, refreshToken *st
 
 	// Attempt Protobuf wire-format traversal.
 	b := data
-	parsedAny := false
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 || num <= 0 || num > 10000 {
@@ -538,7 +541,6 @@ func walkProtobufForTokens(data []byte, depth int, accessToken, refreshToken *st
 		if m < 0 {
 			break
 		}
-		parsedAny = true
 		if typ == protowire.BytesType {
 			val, vn := protowire.ConsumeBytes(b)
 			if vn > 0 && len(val) > 0 {
@@ -550,7 +552,6 @@ func walkProtobufForTokens(data []byte, depth int, accessToken, refreshToken *st
 		}
 		b = b[m:]
 	}
-	_ = parsedAny
 }
 
 func isLikelyGoogleAccessToken(s string) bool {

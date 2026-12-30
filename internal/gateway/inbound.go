@@ -45,8 +45,9 @@ type InboundHandler struct {
 	transport *http.Transport
 	seq       atomic.Uint64
 
-	mu      sync.RWMutex
-	streams map[string]*activeStreamEntry
+	notifyMu sync.Mutex
+	mu       sync.RWMutex
+	streams  map[string]*activeStreamEntry
 }
 
 func NewInboundHandler(deps InboundDeps) *InboundHandler {
@@ -199,12 +200,9 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		cancel: cancel,
 	}
 	h.streams[streamID] = entry
-	snapshot := h.snapshotActiveLocked()
 	h.mu.Unlock()
 
-	if h.deps.OnActiveChanged != nil {
-		h.deps.OnActiveChanged(snapshot)
-	}
+	h.notifyActiveChanged()
 
 	var upstreamStatus atomic.Int32
 	startedAt := time.Now()
@@ -212,11 +210,8 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		h.mu.Lock()
 		delete(h.streams, streamID)
-		afterSnap := h.snapshotActiveLocked()
 		h.mu.Unlock()
-		if h.deps.OnActiveChanged != nil {
-			h.deps.OnActiveChanged(afterSnap)
-		}
+		h.notifyActiveChanged()
 		st := int(upstreamStatus.Load())
 		if h.deps.OnRequestServed != nil && st >= http.StatusOK && st < http.StatusMultipleChoices && !entry.killed.Load() {
 			h.deps.OnRequestServed(time.Since(startedAt).Milliseconds())
@@ -253,6 +248,9 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 			// Piggyback latest passive quota snapshot in response headers (PRD Q-03).
 			if latest := h.lookupLatestProvider(resolvedProvider, resolvedPoolID, provStatus); latest != nil {
 				resp.Header.Set(mesh.HeaderServedProvider, latest.Provider)
+				if resolvedPoolID != "" {
+					resp.Header.Set(mesh.HeaderServedPool, resolvedPoolID)
+				}
 				if rem, resetAt, hasWin := quota.PrimaryWindowSummary(latest); hasWin {
 					resp.Header.Set(mesh.HeaderPrimaryRemaining, strconv.FormatFloat(rem, 'f', 1, 64))
 					if resetAt > 0 {
@@ -269,6 +267,18 @@ func (h *InboundHandler) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxy.ServeHTTP(w, r.WithContext(streamCtx))
+}
+
+func (h *InboundHandler) notifyActiveChanged() {
+	if h.deps.OnActiveChanged == nil {
+		return
+	}
+	h.notifyMu.Lock()
+	defer h.notifyMu.Unlock()
+	h.mu.RLock()
+	snap := h.snapshotActiveLocked()
+	h.mu.RUnlock()
+	h.deps.OnActiveChanged(snap)
 }
 
 func (h *InboundHandler) snapshotActiveLocked() []quota.ActiveStreamInfo {
@@ -349,41 +359,26 @@ func resolveInboundProvider(selfSt quota.NodeStatus, upstreamPath string, meta R
 }
 
 func selectInboundPoolView(p *quota.ProviderStatus, meta RequestMeta) (*quota.ProviderStatus, string) {
-	if p == nil {
-		return nil, ""
-	}
-	if len(p.Pools) == 0 {
-		return p, ""
-	}
-	poolID := "claude_gpt"
-	if meta.IsModelsList || meta.Protocol == "" || meta.Protocol == quota.ProtocolGemini {
-		poolID = "gemini"
-	}
-	if view, ok := quota.PoolAsProviderStatus(p, poolID); ok {
-		return view, poolID
-	}
-	if meta.IsModelsList {
-		if view, ok := quota.PoolAsProviderStatus(p, p.Pools[0].ID); ok {
-			return view, p.Pools[0].ID
-		}
-	}
-	return nil, ""
+	return selectProviderPoolView(p, meta)
 }
 
 func (h *InboundHandler) lookupLatestProvider(provider, poolID string, fallback *quota.ProviderStatus) *quota.ProviderStatus {
 	if provider == "" {
 		return nil
 	}
-	if poolID != "" && h.deps.GetSelfStatus != nil {
-		latestSt := h.deps.GetSelfStatus(h.ActiveStreamCount())
-		canon := quota.CanonicalProvider(provider)
-		for i := range latestSt.Providers {
-			if quota.CanonicalProvider(latestSt.Providers[i].Provider) == canon {
-				if view, ok := quota.PoolAsProviderStatus(&latestSt.Providers[i], poolID); ok {
-					return view
+	if poolID != "" {
+		if h.deps.GetSelfStatus != nil {
+			latestSt := h.deps.GetSelfStatus(h.ActiveStreamCount())
+			canon := quota.CanonicalProvider(provider)
+			for i := range latestSt.Providers {
+				if quota.CanonicalProvider(latestSt.Providers[i].Provider) == canon {
+					if view, ok := quota.PoolAsProviderStatus(&latestSt.Providers[i], poolID); ok {
+						return view
+					}
 				}
 			}
 		}
+		return fallback
 	}
 	if h.deps.FindProvider != nil {
 		if latest, ok := h.deps.FindProvider(provider); ok {

@@ -27,19 +27,20 @@ const (
 )
 
 type LocalGatewayDeps struct {
-	GetConfig            func() config.Config
-	GetSelfStatus        func() quota.NodeStatus
-	GetPeers             func() []quota.PeerNode
-	CPABaseURL           func() string
-	CPAInternalKey       func() string
-	MeshTransport        func() http.RoundTripper
-	PeerBaseURL          func(c RouteCandidate) string // optional override for tests; default http://<TailscaleIP>:80
-	OnPiggybackTelemetry func(nodeID, provider string, remainingPct float64, resetUnix int64)
-	OnFailover           func(ev quota.FailoverEvent)
-	OnOutboundStart      func(cand RouteCandidate, meta RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64)
-	StatusHandler        http.HandlerFunc
-	ControlHandler       http.Handler
-	SessionStore         *SessionRouteStore
+	GetConfig                func() config.Config
+	GetSelfStatus            func() quota.NodeStatus
+	GetPeers                 func() []quota.PeerNode
+	CPABaseURL               func() string
+	CPAInternalKey           func() string
+	MeshTransport            func() http.RoundTripper
+	PeerBaseURL              func(c RouteCandidate) string // optional override for tests; default http://<TailscaleIP>:80
+	OnPiggybackTelemetry     func(nodeID, provider string, remainingPct float64, resetUnix int64)
+	OnPiggybackPoolTelemetry func(nodeID, provider, poolID string, remainingPct float64, resetUnix int64)
+	OnFailover               func(ev quota.FailoverEvent)
+	OnOutboundStart          func(cand RouteCandidate, meta RequestMeta, wasFailover bool) func(statusCode int, servedProvider string, remainingPct float64)
+	StatusHandler            http.HandlerFunc
+	ControlHandler           http.Handler
+	SessionStore             *SessionRouteStore
 }
 
 // LocalServer listens strictly on 127.0.0.1:<port> and provides universal multi-Agent
@@ -414,15 +415,15 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				shouldRetry = true
 				failReason = "transport_error"
 				if !cand.IsSelf {
-					s.markPeerCooldown(cand.NodeID, time.Now())
+					s.markPeerCooldown(cand.NodeID, cand.TargetProvider, time.Now())
 				}
 			}
 		} else {
 			if !cand.IsSelf && reqCtx.Err() == nil {
 				if isPeerCooldownStatus(resp.StatusCode) {
-					s.markPeerCooldown(cand.NodeID, time.Now())
+					s.markPeerCooldown(cand.NodeID, cand.TargetProvider, time.Now())
 				} else if resp.StatusCode < http.StatusInternalServerError {
-					s.clearPeerCooldown(cand.NodeID)
+					s.clearPeerCooldown(cand.NodeID, cand.TargetProvider)
 				}
 			}
 			if reqCtx.Err() == nil && isRetryableStatus(resp.StatusCode) {
@@ -479,14 +480,16 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	servedProv := lastCandidate.TargetProvider
 	piggyRem := -1.0
 	if !lastCandidate.IsSelf {
-		p, rem, ok := parsePiggyback(lastResp.Header)
+		p, poolID, rem, ok := parsePiggyback(lastResp.Header)
 		if ok {
 			if p != "" {
 				servedProv = p
 			}
 			piggyRem = rem
-			if s.deps.OnPiggybackTelemetry != nil {
-				resetAt, _ := strconv.ParseInt(strings.TrimSpace(lastResp.Header.Get(mesh.HeaderPrimaryReset)), 10, 64)
+			resetAt, _ := strconv.ParseInt(strings.TrimSpace(lastResp.Header.Get(mesh.HeaderPrimaryReset)), 10, 64)
+			if s.deps.OnPiggybackPoolTelemetry != nil {
+				s.deps.OnPiggybackPoolTelemetry(lastCandidate.NodeID, p, poolID, rem, resetAt)
+			} else if s.deps.OnPiggybackTelemetry != nil {
 				s.deps.OnPiggybackTelemetry(lastCandidate.NodeID, p, rem, resetAt)
 			}
 		}
@@ -655,6 +658,7 @@ func (s *LocalServer) dispatchCandidate(
 		}
 		ScrubAndInjectCPAHeaders(outReq.Header, internalKey)
 	} else {
+		ScrubForRemotePeer(outReq.Header)
 		if cand.TargetProvider != "" {
 			outReq.Header.Set(mesh.HeaderTargetProvider, cand.TargetProvider)
 		}
@@ -666,17 +670,18 @@ func (s *LocalServer) dispatchCandidate(
 	return client.Do(outReq)
 }
 
-func parsePiggyback(h http.Header) (provider string, remainingPct float64, ok bool) {
+func parsePiggyback(h http.Header) (provider, poolID string, remainingPct float64, ok bool) {
 	prov := strings.TrimSpace(h.Get(mesh.HeaderServedProvider))
 	remStr := strings.TrimSpace(h.Get(mesh.HeaderPrimaryRemaining))
 	if prov == "" || remStr == "" {
-		return "", -1, false
+		return "", "", -1, false
 	}
 	rem, err := strconv.ParseFloat(remStr, 64)
 	if err != nil {
-		return "", -1, false
+		return "", "", -1, false
 	}
-	return prov, rem, true
+	pool := strings.TrimSpace(h.Get(mesh.HeaderServedPool))
+	return prov, pool, rem, true
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
@@ -702,22 +707,31 @@ func isRetryableStatus(code int) bool {
 
 func isPeerCooldownStatus(code int) bool {
 	switch code {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *LocalServer) markPeerCooldown(nodeID string, now time.Time) {
-	if nodeID == "" {
+func peerCooldownKey(nodeID, provider string) string {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return ""
+	}
+	return id + "|" + quota.CanonicalProvider(provider)
+}
+
+func (s *LocalServer) markPeerCooldown(nodeID, provider string, now time.Time) {
+	key := peerCooldownKey(nodeID, provider)
+	if key == "" {
 		return
 	}
 	s.cooldownMu.Lock()
 	if s.peerCooldown == nil {
 		s.peerCooldown = make(map[string]time.Time)
 	}
-	s.peerCooldown[nodeID] = now.Add(peerCooldownDuration)
+	s.peerCooldown[key] = now.Add(peerCooldownDuration)
 	for id, exp := range s.peerCooldown {
 		if !now.Before(exp) {
 			delete(s.peerCooldown, id)
@@ -726,18 +740,19 @@ func (s *LocalServer) markPeerCooldown(nodeID string, now time.Time) {
 	s.cooldownMu.Unlock()
 }
 
-func (s *LocalServer) clearPeerCooldown(nodeID string) {
-	if nodeID == "" {
+func (s *LocalServer) clearPeerCooldown(nodeID, provider string) {
+	key := peerCooldownKey(nodeID, provider)
+	if key == "" {
 		return
 	}
 	s.cooldownMu.RLock()
-	_, exists := s.peerCooldown[nodeID]
+	_, exists := s.peerCooldown[key]
 	s.cooldownMu.RUnlock()
 	if !exists {
 		return
 	}
 	s.cooldownMu.Lock()
-	delete(s.peerCooldown, nodeID)
+	delete(s.peerCooldown, key)
 	s.cooldownMu.Unlock()
 }
 
@@ -753,7 +768,7 @@ func (s *LocalServer) applyPeerCooldownOrder(candidates []RouteCandidate, now ti
 	var healthy, cooled []RouteCandidate
 	for _, c := range candidates {
 		if !c.IsSelf {
-			if exp, ok := s.peerCooldown[c.NodeID]; ok && now.Before(exp) {
+			if exp, ok := s.peerCooldown[peerCooldownKey(c.NodeID, c.TargetProvider)]; ok && now.Before(exp) {
 				cooled = append(cooled, c)
 				continue
 			}

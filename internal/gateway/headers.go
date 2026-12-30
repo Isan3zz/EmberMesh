@@ -13,10 +13,10 @@ func ScrubAndInjectCPAHeaders(h http.Header, internalAPIKey string) {
 	if h == nil {
 		return
 	}
+	StripEmberMeshHeaders(h)
 	for k := range h {
-		lower := strings.ToLower(k)
-		if strings.HasPrefix(lower, "x-em-") || lower == "accept-encoding" {
-			h.Del(k)
+		if strings.ToLower(k) == "accept-encoding" {
+			delete(h, k)
 		}
 	}
 	if internalAPIKey != "" {
@@ -30,14 +30,30 @@ func ScrubAndInjectCPAHeaders(h http.Header, internalAPIKey string) {
 	}
 }
 
-// StripEmberMeshHeaders removes all internal X-EM-* headers before returning a response to local Agents.
+// ScrubForRemotePeer removes caller credentials (LocalGatewayAPIKey / SessionToken)
+// and any client-smuggled X-EM-* headers before forwarding to a remote peer over the mesh,
+// while preserving downstream Agent fingerprint headers untouched.
+func ScrubForRemotePeer(h http.Header) {
+	if h == nil {
+		return
+	}
+	StripEmberMeshHeaders(h)
+	for k := range h {
+		switch strings.ToLower(k) {
+		case "authorization", "x-api-key", "x-goog-api-key", "accept-encoding":
+			delete(h, k)
+		}
+	}
+}
+
+// StripEmberMeshHeaders removes all internal X-EM-* headers.
 func StripEmberMeshHeaders(h http.Header) {
 	if h == nil {
 		return
 	}
 	for k := range h {
 		if strings.HasPrefix(strings.ToLower(k), "x-em-") {
-			h.Del(k)
+			delete(h, k)
 		}
 	}
 }

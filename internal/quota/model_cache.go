@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+var modelCatalogSaveMu sync.Mutex
 
 type cachedPoolCatalog struct {
 	ProviderKey string   `json:"provider_key"`
@@ -63,11 +66,14 @@ func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
 }
 
 // SaveModelCatalogCache atomically persists discovered official models and pool skeletons
-// (never persisting credentials or stale quota percentages).
+// (never persisting credentials or stale quota percentages). When cache has no accounts,
+// it atomically writes an empty accounts map so deleted accounts do not resurrect on restart.
 func SaveModelCatalogCache(path string, cache map[string]*ActiveUsageSnapshot) error {
-	if strings.TrimSpace(path) == "" || len(cache) == 0 {
+	if strings.TrimSpace(path) == "" {
 		return nil
 	}
+	modelCatalogSaveMu.Lock()
+	defer modelCatalogSaveMu.Unlock()
 	doc := modelCatalogCacheFile{
 		Version:  1,
 		Accounts: make(map[string]cachedAccountCatalog, len(cache)),
@@ -92,19 +98,42 @@ func SaveModelCatalogCache(path string, cache map[string]*ActiveUsageSnapshot) e
 		}
 		doc.Accounts[authID] = entry
 	}
-	if len(doc.Accounts) == 0 {
-		return nil
-	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, "model-cache-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

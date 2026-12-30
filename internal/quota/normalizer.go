@@ -9,6 +9,8 @@ import (
 	"time"
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+
+	"embermesh/internal/config"
 )
 
 // AntigravityGroupQuota represents one independent quota pool returned by
@@ -86,18 +88,7 @@ func isAntigravityAuth(auth *coreauth.Auth) bool {
 
 // CanonicalProvider maps raw CPA provider identifiers to EmberMesh display/routing provider names.
 func CanonicalProvider(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "codex", "openai":
-		return "codex"
-	case "claude", "anthropic":
-		return "claude"
-	case "antigravity", "gemini", "gemini-cli":
-		return "gemini"
-	case "copilot", "github-copilot":
-		return "copilot"
-	default:
-		return strings.ToLower(strings.TrimSpace(raw))
-	}
+	return config.NormalizeProviderKey(raw)
 }
 
 func SupportedProtocolsForProvider(provider string) []string {
@@ -1048,6 +1039,7 @@ func classifyAntigravityQuotaGroup(displayName, bucketFamily string) (poolID, la
 		return "gemini_argon", "Gemini Argon", []string{ProtocolGemini, ProtocolOpenAIChat}
 	case strings.Contains(combined, "claude") ||
 		strings.Contains(combined, "gpt") ||
+		strings.Contains(combined, "codex") ||
 		strings.Contains(combined, "3p") ||
 		strings.Contains(combined, "third") ||
 		strings.Contains(combined, "perplexity"):
@@ -1199,9 +1191,37 @@ func AggregateProvidersWithModels(
 	return out
 }
 
-func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
-	lower := strings.ToLower(strings.TrimSpace(modelID))
+// ClassifyAntigravityModelPool maps a model ID to its canonical Antigravity quota pool
+// ("gemini_argon", "claude_gpt", or "gemini"), returning "" when the model family is unrecognized.
+func ClassifyAntigravityModelPool(model string) string {
+	lower := strings.ToLower(strings.TrimSpace(model))
 	if lower == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(lower, "argon"):
+		return "gemini_argon"
+	case strings.Contains(lower, "claude") ||
+		strings.Contains(lower, "gpt") ||
+		strings.Contains(lower, "codex") ||
+		strings.HasPrefix(lower, "o1") ||
+		strings.HasPrefix(lower, "o3") ||
+		strings.HasPrefix(lower, "o4") ||
+		strings.HasPrefix(lower, "anthropic/") ||
+		strings.HasPrefix(lower, "openai/") ||
+		strings.Contains(lower, "3p") ||
+		strings.Contains(lower, "third") ||
+		strings.Contains(lower, "perplexity"):
+		return "claude_gpt"
+	case strings.Contains(lower, "gemini") || strings.HasPrefix(lower, "google/"):
+		return "gemini"
+	default:
+		return ""
+	}
+}
+
+func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
+	if strings.TrimSpace(modelID) == "" || len(pools) == 0 {
 		return ""
 	}
 	hasPool := func(id string) bool {
@@ -1212,30 +1232,13 @@ func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
 		}
 		return false
 	}
-	switch {
-	case strings.Contains(lower, "argon"):
-		if hasPool("gemini_argon") {
-			return "gemini_argon"
-		}
-	case strings.Contains(lower, "claude") ||
-		strings.Contains(lower, "gpt") ||
-		strings.Contains(lower, "codex") ||
-		strings.HasPrefix(lower, "o1") ||
-		strings.HasPrefix(lower, "o3") ||
-		strings.HasPrefix(lower, "o4") ||
-		strings.HasPrefix(lower, "anthropic/") ||
-		strings.HasPrefix(lower, "openai/"):
-		if hasPool("claude_gpt") {
-			return "claude_gpt"
-		}
+	if poolID := ClassifyAntigravityModelPool(modelID); poolID != "" && hasPool(poolID) {
+		return poolID
 	}
 	if hasPool("gemini") {
 		return "gemini"
 	}
-	if len(pools) > 0 {
-		return pools[0].ID
-	}
-	return ""
+	return pools[0].ID
 }
 
 // isNonCodingModel returns true for image/audio/video/embedding/realtime/moderation models

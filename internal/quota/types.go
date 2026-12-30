@@ -29,6 +29,7 @@ const (
 	RejectMaxConcurrencyExceeded  = "max_concurrency_exceeded"
 	RejectCallerBlocked           = "caller_blocked"
 	RejectUpstreamRateLimited     = "upstream_rate_limited"
+	RejectProviderUnavailable     = "provider_unavailable"
 )
 
 type QuotaWindow struct {

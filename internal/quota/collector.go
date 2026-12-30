@@ -32,6 +32,7 @@ type Collector struct {
 	appVersion  string
 	modelLookup func(clientID string) []string
 
+	pollMu           sync.Mutex
 	mu               sync.RWMutex
 	activeCache      map[string]*ActiveUsageSnapshot
 	nextPollAt       map[string]time.Time
@@ -147,11 +148,51 @@ func (c *Collector) RefreshActiveNow(ctx context.Context) {
 }
 
 func (c *Collector) pollDue(ctx context.Context, force bool) {
-	if c == nil || c.engine == nil || c.engine.CoreManager == nil {
+	if c == nil || c.engine == nil || c.engine.CoreManager == nil || ctx.Err() != nil {
 		return
 	}
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+
 	auths := c.engine.CoreManager.List()
+	liveIDs := make(map[string]struct{}, len(auths))
+	for _, a := range auths {
+		if a != nil && a.ID != "" {
+			liveIDs[a.ID] = struct{}{}
+		}
+	}
+
+	// Evict stale auth.ID keys removed from CoreManager.List().
+	c.mu.Lock()
+	evicted := false
+	for id := range c.activeCache {
+		if _, alive := liveIDs[id]; !alive {
+			delete(c.activeCache, id)
+			evicted = true
+		}
+	}
+	for id := range c.nextPollAt {
+		if _, alive := liveIDs[id]; !alive {
+			delete(c.nextPollAt, id)
+		}
+	}
+	c.mu.Unlock()
+
 	if len(auths) == 0 {
+		if evicted {
+			c.mu.RLock()
+			cachePath := c.catalogCachePath
+			c.mu.RUnlock()
+			if cachePath != "" {
+				_ = SaveModelCatalogCache(cachePath, nil)
+			}
+			if c.onChanged != nil {
+				c.onChanged()
+			}
+		}
 		return
 	}
 
@@ -176,11 +217,14 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	}
 
 	var (
-		wg          sync.WaitGroup
-		changeMu    sync.Mutex
-		changed     bool
-		cacheToSave map[string]*ActiveUsageSnapshot
-		cachePath   string
+		wg           sync.WaitGroup
+		passMu       sync.Mutex
+		changed      bool
+		anyAttempted bool
+		anySucceeded bool
+		anyFailed    bool
+		cacheToSave  map[string]*ActiveUsageSnapshot
+		cachePath    string
 	)
 	for _, tgt := range targets {
 		t := tgt
@@ -202,10 +246,6 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 					}
 				}
 				c.activeCache[t.auth.ID] = snap
-				c.healthy = true
-				changeMu.Lock()
-				changed = true
-				changeMu.Unlock()
 				if len(snap.RecommendedModels) > 0 {
 					c.nextPollAt[t.auth.ID] = nextJitteredPollTime(now)
 				} else {
@@ -213,19 +253,31 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 				}
 			} else {
 				c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
-				if err != nil {
-					c.healthy = false
-				}
 			}
 			c.mu.Unlock()
+
+			passMu.Lock()
+			anyAttempted = true
+			if err == nil && snap != nil {
+				anySucceeded = true
+				changed = true
+			} else if err != nil {
+				anyFailed = true
+			}
+			passMu.Unlock()
 		}()
 	}
 	wg.Wait()
 
 	c.mu.Lock()
+	if anySucceeded {
+		c.healthy = true
+	} else if anyAttempted && anyFailed {
+		c.healthy = false
+	}
 	firstDoneChanged := !c.initialPollDone
 	c.initialPollDone = true
-	if changed && c.catalogCachePath != "" {
+	if (changed || evicted) && c.catalogCachePath != "" {
 		cachePath = c.catalogCachePath
 		cacheToSave = make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
 		for k, v := range c.activeCache {
@@ -237,7 +289,7 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	if cachePath != "" {
 		_ = SaveModelCatalogCache(cachePath, cacheToSave)
 	}
-	if (changed || firstDoneChanged) && c.onChanged != nil {
+	if (changed || evicted || firstDoneChanged) && c.onChanged != nil {
 		c.onChanged()
 	}
 }
@@ -653,12 +705,15 @@ func PoolAsProviderStatus(p *ProviderStatus, poolID string) (*ProviderStatus, bo
 
 // FindProviderStatus returns the current normalized ProviderStatus for a canonical provider name.
 func (c *Collector) FindProviderStatus(provider string, now time.Time) (*ProviderStatus, bool) {
+	if c == nil {
+		return nil, false
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	target := CanonicalProvider(provider)
 	var auths []*coreauth.Auth
-	if c != nil && c.engine != nil && c.engine.CoreManager != nil {
+	if c.engine != nil && c.engine.CoreManager != nil {
 		auths = c.engine.CoreManager.List()
 	}
 
@@ -667,9 +722,10 @@ func (c *Collector) FindProviderStatus(provider string, now time.Time) (*Provide
 	for k, v := range c.activeCache {
 		cacheCopy[k] = v
 	}
+	lookup := c.modelLookup
 	c.mu.RUnlock()
 
-	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, lookup, now)
 	for i := range providers {
 		if providers[i].Provider == target {
 			if target == "gemini" {
