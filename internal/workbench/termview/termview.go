@@ -5,7 +5,6 @@ import (
 	"image/color"
 	"io"
 	"math"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -128,13 +127,11 @@ func Start(ctx context.Context, opts pty.Options, onDirty func()) (*View, error)
 	}()
 
 	// Watch natural shell exit: on Windows ConPTY the output pipe stays open until
-	// ClosePseudoConsole is called, so close the PTY after a brief drain window to let
-	// trailing bytes reach the emulator without leaking the read/drain goroutines.
+	// ClosePseudoConsole is called, and on Unix go-pty keeps the slave FD open inside
+	// ptmx until Close() is called. Wait briefly so trailing output drains into the
+	// emulator, then close the PTY to unblock sess.Read and close emu without leaking.
 	go func() {
 		_ = sess.Wait()
-		if runtime.GOOS != "windows" {
-			return
-		}
 		timer := time.NewTimer(150 * time.Millisecond)
 		defer timer.Stop()
 		select {
