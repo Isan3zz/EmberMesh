@@ -30,6 +30,7 @@ type PendingConfirmState struct {
 type UIState struct {
 	Snapshot *app.MeshSnapshot
 	Config   config.Config
+	MiniMode bool
 
 	Drawer           DrawerKind
 	SelectedProvider string // "" = all providers; otherwise canonical key ("claude" | "codex" | "gemini" | "copilot")
@@ -56,7 +57,6 @@ type UIState struct {
 	PolicyDirtyExpiring bool
 	PolicyDirtyMax      bool
 	PolicyTunerError    string
-	PolicyInputsSynced  bool
 
 	// Accounts drawer state
 	AccountsCreds       []cpa.CredentialSummary
@@ -100,8 +100,11 @@ func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {
 		Config:             cfg,
 		CollapsedProviders: make(map[string]bool),
 	}
-	if snap != nil && snap.MeshAuthURL != "" {
-		st.LoginURL = snap.MeshAuthURL
+	if snap != nil {
+		st.MiniMode = snap.MiniMode
+		if snap.MeshAuthURL != "" {
+			st.LoginURL = snap.MeshAuthURL
+		}
 	}
 	st.syncPolicyInputsFromConfig(cfg)
 	st.syncNetworkFormFromConfig(cfg)
@@ -116,7 +119,6 @@ func (st *UIState) syncPolicyInputsFromConfig(cfg config.Config) {
 	st.PolicyDirtyExpiring = false
 	st.PolicyDirtyMax = false
 	st.PolicyTunerError = ""
-	st.PolicyInputsSynced = true
 }
 
 func (st *UIState) syncNetworkFormFromConfig(cfg config.Config) {

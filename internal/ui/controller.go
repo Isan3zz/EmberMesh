@@ -4,6 +4,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -56,6 +57,7 @@ type Controller struct {
 
 	customPostUI          func(func())
 	onExternalThemeChange func(config.ThemeMode)
+	embedded              bool
 	embeddedClose         func()
 	openURL               func(string) error
 	shellHooks            ShellHooks
@@ -70,6 +72,11 @@ type Controller struct {
 	stopThemeWatch    func()
 	failoverTimerStop func()
 	policyTimerStop   func()
+
+	timersMu    sync.Mutex
+	timerNextID uint64
+	timerGen    uint64
+	timers      map[uint64]func()
 
 	// Cross-platform pointer drag state
 	dragPending     bool
@@ -113,6 +120,10 @@ func (c *Controller) bindAppDelivery(d *vapp.Delivery) {
 	c.activeDelivery = d
 	c.snapSlot = d.NewLatest()
 	c.traySlot = d.NewLatest()
+}
+
+func (c *Controller) isEmbedded() bool {
+	return c.embedded || c.embeddedClose != nil
 }
 
 // SetShellHooks wires unified single-process dual-shell callbacks onto this controller.
@@ -201,6 +212,7 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 				c.failoverTimerStop()
 			}
 			c.failoverTimerStop = c.postAfter(6*time.Second, func() {
+				c.failoverTimerStop = nil
 				c.state.FailoverToast = nil
 				c.wake.Invalidate()
 			})
@@ -240,6 +252,7 @@ func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
 		prevErr = c.state.Snapshot.RuntimeError
 	}
 	c.state.Snapshot = snap
+	c.state.MiniMode = snap.MiniMode
 	if snap.RuntimeError != "" && snap.RuntimeError != prevErr {
 		c.state.ErrorToast = "内嵌代理引擎异常退出：" + snap.RuntimeError
 	}
@@ -249,6 +262,12 @@ func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
 	cfg := c.svc.GetConfig()
 	prevTheme := c.state.Config.ThemeMode
 	c.state.Config = cfg
+	if c.state.SelectedProvider != "" {
+		effCfg := effectiveRoutingConfig(snap, cfg)
+		if !slices.Contains(collectMeshProviders(snap, effCfg), c.state.SelectedProvider) {
+			c.state.SelectedProvider = ""
+		}
+	}
 	if !c.state.ShowPolicyTuner {
 		c.state.syncPolicyInputsFromConfig(cfg)
 	}
@@ -309,12 +328,10 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 		OnPointer:   c.handleWindowPointer,
 		OnDeactivate: func() gfx.EventResult {
 			pinned := true
-			mini := false
 			if c.state.Snapshot != nil {
 				pinned = c.state.Snapshot.WindowPinned
-				mini = c.state.Snapshot.MiniMode
 			}
-			if !pinned && !mini {
+			if !pinned && !c.state.MiniMode {
 				c.hidePanel(true)
 			}
 			return gfx.EventResult{}
@@ -326,6 +343,8 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 		OnClosed: func() {
 			c.stopAccountsOAuthPoll()
 			c.stopPolicyTunerTimer()
+			c.stopAllTimers()
+			c.failoverTimerStop = nil
 			if c.stopThemeWatch != nil {
 				c.stopThemeWatch()
 				c.stopThemeWatch = nil
@@ -533,7 +552,7 @@ func (c *Controller) ShowPanel(resetPos bool) {
 	c.posMu.Unlock()
 
 	w, h := FullWindowWidth, FullWindowHeight
-	if c.state.Snapshot != nil && c.state.Snapshot.MiniMode {
+	if c.state.MiniMode {
 		w, h = MiniWindowWidth, MiniWindowHeight
 	}
 	if needPos {
@@ -558,11 +577,10 @@ func (c *Controller) hidePanel(fromAutoDeactivate bool) {
 }
 
 func (c *Controller) applyWindowMiniMode(mini bool) {
-	// Sync MiniMode before resizing so the synchronous WM_SIZE/OnResize repaint draws
-	// the full-bleed pal.BgCanvas target layout in the first resized swap-chain frame.
-	if c.state.Snapshot != nil {
-		c.state.Snapshot.MiniMode = mini
-	}
+	// Sync local MiniMode before resizing so the synchronous WM_SIZE/OnResize repaint draws
+	// the full-bleed pal.BgCanvas target layout in the first resized swap-chain frame,
+	// without mutating the shared read-only *emapp.MeshSnapshot.
+	c.state.MiniMode = mini
 	if c.window == nil {
 		c.wake.Invalidate()
 		return
@@ -590,7 +608,7 @@ func (c *Controller) applyWindowMiniMode(mini bool) {
 
 // handleWindowPointer enables smooth native window dragging from empty areas of the top header or Mini HUD.
 func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
-	mini := c.state.Snapshot != nil && c.state.Snapshot.MiniMode
+	mini := c.state.MiniMode
 	inDragZone := mini || ev.Y <= 42
 
 	switch ev.Kind {
@@ -644,6 +662,8 @@ func (c *Controller) Quit() {
 func (c *Controller) QuitWithCleanup(beforeShutdown func()) {
 	c.stopAccountsOAuthPoll()
 	c.stopPolicyTunerTimer()
+	c.stopAllTimers()
+	c.failoverTimerStop = nil
 	if c.tray != nil {
 		c.tray.Remove()
 	}
@@ -696,6 +716,10 @@ func (c *Controller) postUI(fn func()) {
 }
 
 func (c *Controller) postLatestSnapshot(fn func()) {
+	if c.customPostUI != nil {
+		c.customPostUI(fn)
+		return
+	}
 	c.deliveryMu.Lock()
 	d, slot := c.activeDelivery, c.snapSlot
 	c.deliveryMu.Unlock()
@@ -719,13 +743,120 @@ func (c *Controller) postLatestTray(fn func()) {
 }
 
 func (c *Controller) postAfter(d time.Duration, fn func()) func() {
-	if c.vivaApp != nil {
-		return c.vivaApp.PostAfter(d, fn)
+	if fn == nil {
+		return func() {}
 	}
-	t := time.AfterFunc(d, func() {
-		c.postUI(fn)
-	})
-	return func() { t.Stop() }
+
+	var (
+		id      uint64
+		gen     uint64
+		rawStop func()
+		stopped bool
+	)
+
+	c.timersMu.Lock()
+	c.timerNextID++
+	id = c.timerNextID
+	gen = c.timerGen
+	if c.timers == nil {
+		c.timers = make(map[uint64]func())
+	}
+	c.timers[id] = func() {}
+	c.timersMu.Unlock()
+
+	cancel := func() {
+		c.timersMu.Lock()
+		if stopped {
+			c.timersMu.Unlock()
+			return
+		}
+		stopped = true
+		stopFn := rawStop
+		delete(c.timers, id)
+		c.timersMu.Unlock()
+		if stopFn != nil {
+			stopFn()
+		}
+	}
+
+	shouldRun := func() bool {
+		c.timersMu.Lock()
+		defer c.timersMu.Unlock()
+		if stopped || c.timerGen != gen {
+			delete(c.timers, id)
+			return false
+		}
+		stopped = true
+		delete(c.timers, id)
+		return true
+	}
+
+	var createdStop func()
+	if c.vivaApp != nil {
+		createdStop = c.vivaApp.PostAfter(d, func() {
+			if !shouldRun() {
+				return
+			}
+			fn()
+		})
+	} else {
+		t := time.AfterFunc(d, func() {
+			c.timersMu.Lock()
+			cancelled := stopped || c.timerGen != gen
+			if cancelled {
+				delete(c.timers, id)
+			}
+			c.timersMu.Unlock()
+			if cancelled {
+				return
+			}
+			c.postUI(func() {
+				if !shouldRun() {
+					return
+				}
+				fn()
+			})
+		})
+		createdStop = func() { t.Stop() }
+	}
+
+	c.timersMu.Lock()
+	if stopped || c.timerGen != gen {
+		delete(c.timers, id)
+		c.timersMu.Unlock()
+		if createdStop != nil {
+			createdStop()
+		}
+		return func() {}
+	}
+	rawStop = createdStop
+	c.timers[id] = cancel
+	c.timersMu.Unlock()
+
+	return cancel
+}
+
+func (c *Controller) stopAllTimers() {
+	c.timersMu.Lock()
+	c.timerGen++
+	stops := make([]func(), 0, len(c.timers))
+	for id, stop := range c.timers {
+		if stop != nil {
+			stops = append(stops, stop)
+		}
+		delete(c.timers, id)
+	}
+	c.timersMu.Unlock()
+
+	for _, stop := range stops {
+		stop()
+	}
+}
+
+func (c *Controller) activeTimerCount() int {
+	c.timersMu.Lock()
+	defer c.timersMu.Unlock()
+	return len(c.timers)
 }
 
 func (c *Controller) setThemeAsync(mode config.ThemeMode) {
@@ -763,7 +894,7 @@ func (c *Controller) cycleThemeAsync() {
 // renderRoot dispatches to Mini HUD, secondary drawers, or main dashboard + compliance modal.
 func (c *Controller) renderRoot() {
 	pal := c.palette
-	if c.state.Snapshot != nil && c.state.Snapshot.MiniMode {
+	if c.state.MiniMode {
 		c.renderMiniHUD(pal)
 		return
 	}
