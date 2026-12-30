@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"embermesh/internal/config"
+	"embermesh/internal/provider"
 	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
 )
@@ -51,16 +51,7 @@ func BuiltinAgentsMeta() []BuiltinAgentMeta {
 // DefaultModelsForProvider supplies conservative fallback model options when a remote peer
 // does not publish ProviderStatus.AvailableModels.
 func DefaultModelsForProvider(providerKey string) []string {
-	switch config.NormalizeProviderKey(providerKey) {
-	case "claude":
-		return []string{"claude-opus-4-7", "claude-sonnet-4-6"}
-	case "codex":
-		return []string{"gpt-5.4", "gpt-5.3-codex"}
-	case "gemini":
-		return []string{"gemini-4-neon-high", "gemini-4-carbon", "gemini-2.5-pro"}
-	default:
-		return []string{"default"}
-	}
+	return provider.DefaultModels(providerKey)
 }
 
 // DraftChatSpec holds the pure-Go configuration for materializing a new Agent thread from a draft page.

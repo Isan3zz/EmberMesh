@@ -527,3 +527,125 @@ func TestSaveWithFssecProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalContributionStatsCountersAndRollover(t *testing.T) {
+	var stats LocalContributionStats
+	if !stats.IsZero() {
+		t.Fatalf("expected zero stats to report IsZero=true, got %+v", stats)
+	}
+
+	day1 := time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 12, 29, 8, 30, 0, 0, time.UTC)
+
+	stats.RecordServed(120, day1)
+	stats.RecordServedRequest(-50, day1) // negative durations must not reduce total
+	stats.RecordFailover(day1)
+	stats.RecordFailoverSaved(day1)
+
+	if stats.IsZero() {
+		t.Fatalf("expected non-zero stats to report IsZero=false, got %+v", stats)
+	}
+	if stats.StatsDate != "2026-12-28" ||
+		stats.TodayServedCount != 2 ||
+		stats.TotalServedCount != 2 ||
+		stats.TotalFailoverSavedCount != 2 ||
+		stats.TotalServedDurationMs != 120 {
+		t.Fatalf("unexpected day1 stats: %+v", stats)
+	}
+
+	stats.RolloverStatsIfNeeded(day2)
+	if stats.StatsDate != "2026-12-29" || stats.TodayServedCount != 0 || stats.TotalServedCount != 2 {
+		t.Fatalf("unexpected stats after explicit rollover: %+v", stats)
+	}
+
+	stats.RecordServed(80, day2)
+	if stats.TodayServedCount != 1 || stats.TotalServedCount != 3 || stats.TotalServedDurationMs != 200 {
+		t.Fatalf("unexpected day2 stats after RecordServed: %+v", stats)
+	}
+}
+
+func TestLoadSaveStatsRoundTripAndCorruptBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, StatsFilename)
+
+	// Missing file returns (zero, false, nil).
+	zero, exists, err := LoadStats(path)
+	if err != nil || exists || !zero.IsZero() {
+		t.Fatalf("LoadStats(missing) = (%+v, %v, %v), want (zero, false, nil)", zero, exists, err)
+	}
+
+	want := LocalContributionStats{
+		StatsDate:               "2026-12-30",
+		TodayServedCount:        5,
+		TotalServedCount:        42,
+		TotalFailoverSavedCount: 7,
+		TotalServedDurationMs:   9876,
+	}
+	if err := SaveStats(path, want); err != nil {
+		t.Fatalf("SaveStats failed: %v", err)
+	}
+
+	got, exists, err := LoadStats(path)
+	if err != nil || !exists || got != want {
+		t.Fatalf("LoadStats round-trip = (%+v, %v, %v), want (%+v, true, nil)", got, exists, err, want)
+	}
+
+	// Verify atomic save leaves no temp files behind.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "stats-") && strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file found after SaveStats: %s", entry.Name())
+		}
+	}
+
+	// Corrupt JSON creates .corrupt.bak and returns (zero, true, err).
+	corruptRaw := `{"total_served_count":`
+	if err := os.WriteFile(path, []byte(corruptRaw), 0o600); err != nil {
+		t.Fatalf("WriteFile corrupt stats failed: %v", err)
+	}
+	gotCorrupt, existsCorrupt, errCorrupt := LoadStats(path)
+	if errCorrupt == nil || !existsCorrupt || !gotCorrupt.IsZero() {
+		t.Fatalf("LoadStats(corrupt) = (%+v, %v, %v), want (zero, true, non-nil err)", gotCorrupt, existsCorrupt, errCorrupt)
+	}
+	bakBytes, err := os.ReadFile(path + ".corrupt.bak")
+	if err != nil || string(bakBytes) != corruptRaw {
+		t.Fatalf("corrupt backup mismatch: err=%v got=%q want=%q", err, string(bakBytes), corruptRaw)
+	}
+}
+
+func TestLoadOrMigrateStatsOneTimeMigration(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. No stats.json and zero legacy stats -> no file created, migrated=false.
+	got, migrated, err := LoadOrMigrateStats(dir, LocalContributionStats{})
+	if err != nil || migrated || !got.IsZero() {
+		t.Fatalf("empty LoadOrMigrateStats = (%+v, %v, %v), want (zero, false, nil)", got, migrated, err)
+	}
+	statsPath := filepath.Join(dir, StatsFilename)
+	if _, statErr := os.Stat(statsPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stats.json not created for zero legacy stats, statErr=%v", statErr)
+	}
+
+	// 2. No stats.json and non-zero legacy stats -> writes stats.json and returns migrated=true.
+	legacy := LocalContributionStats{
+		StatsDate:               "2026-12-29",
+		TodayServedCount:        3,
+		TotalServedCount:        19,
+		TotalFailoverSavedCount: 4,
+		TotalServedDurationMs:   4200,
+	}
+	got, migrated, err = LoadOrMigrateStats(dir, legacy)
+	if err != nil || !migrated || got != legacy {
+		t.Fatalf("migration LoadOrMigrateStats = (%+v, %v, %v), want (%+v, true, nil)", got, migrated, err, legacy)
+	}
+
+	// 3. Subsequent call loads existing stats.json and does NOT re-migrate or overwrite with legacyStats.
+	staleLegacy := LocalContributionStats{TotalServedCount: 999}
+	got2, migrated2, err2 := LoadOrMigrateStats(dir, staleLegacy)
+	if err2 != nil || migrated2 || got2 != legacy {
+		t.Fatalf("second LoadOrMigrateStats = (%+v, %v, %v), want (%+v, false, nil)", got2, migrated2, err2, legacy)
+	}
+}
