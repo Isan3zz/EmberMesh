@@ -56,15 +56,15 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 						c.hooks.OnSwitchToDashboard()
 					}
 				}
-				if studioGhostIconBtn(sp, IconPanelLeft, 15, "切换会话栏 (Ctrl+B)", c.state.SidebarOpen).Clicked() {
-					c.state.SidebarOpen = !c.state.SidebarOpen
+				if studioGhostIconBtn(sp, emui.IconPanelLeft, 15, "切换会话栏 (Ctrl+B)", c.state.Panels.SidebarOpen).Clicked() {
+					c.state.Panels.SidebarOpen = !c.state.Panels.SidebarOpen
 				}
-				if studioGhostIconBtn(sp, IconPanelBottom, 15, "切换终端 (Ctrl+`)", c.state.TerminalOpen).Clicked() {
-					c.state.TerminalOpen = !c.state.TerminalOpen
+				if studioGhostIconBtn(sp, emui.IconPanelBottom, 15, "切换终端 (Ctrl+`)", c.state.Panels.TerminalOpen).Clicked() {
+					c.state.Panels.TerminalOpen = !c.state.Panels.TerminalOpen
 					c.persistLayoutPrefs()
 				}
-				if studioGhostIconBtn(sp, IconPanelRight, 15, "切换变更审查面板", c.state.DiffOpen).Clicked() {
-					c.state.DiffOpen = !c.state.DiffOpen
+				if studioGhostIconBtn(sp, emui.IconPanelRight, 15, "切换变更审查面板", c.state.Panels.DiffOpen).Clicked() {
+					c.state.Panels.DiffOpen = !c.state.Panels.DiffOpen
 					c.persistLayoutPrefs()
 				}
 			})
@@ -131,7 +131,7 @@ func (c *StudioController) renderPendingCompliancePill(sp StudioPalette, ids []s
 		ui.Text(fmt.Sprintf("%d 台远端待确认", len(ids))).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.AccAmber)
 	})
 	if btn.Clicked() {
-		c.state.PendingCompliance = &ComplianceRequest{
+		c.state.Overlays.PendingCompliance = &ComplianceRequest{
 			IsBatch: true,
 			NodeIDs: append([]string(nil), ids...),
 		}
@@ -180,7 +180,7 @@ func (c *StudioController) renderLendingCapsule(sp StudioPalette) {
 		}
 	})
 	if btn.Clicked() {
-		c.state.ShowLendingDrawer = !c.state.ShowLendingDrawer
+		c.state.Overlays.ShowLendingDrawer = !c.state.Overlays.ShowLendingDrawer
 	}
 }
 

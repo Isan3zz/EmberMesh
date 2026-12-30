@@ -69,20 +69,46 @@ type StudioPalette struct {
 	AgentCustom      gfx.Color
 }
 
-// BuildStudioPalette builds the Studio 5-tier tonal surface palette aligned
-// 1:1 with docs/embermesh-studio-prototype.html (Dark & Light).
-func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
+var (
+	studioPaletteDark  = buildDefaultStudioPalette(true)
+	studioPaletteLight = buildDefaultStudioPalette(false)
+)
+
+func buildDefaultStudioPalette(isDark bool) StudioPalette {
+	_, pal := emui.BuildTheme(isDark)
+	return BuildStudioPalette(pal)
+}
+
+// StudioPaletteFor returns the cached StudioPalette for the standard dark or light EmberPalette.
+func StudioPaletteFor(pal emui.EmberPalette) StudioPalette {
 	if pal.IsDark {
+		return studioPaletteDark
+	}
+	return studioPaletteLight
+}
+
+// BuildStudioPalette builds the Studio 5-tier tonal surface palette aligned
+// with docs/embermesh-studio-prototype.html (Dark & Light) while deriving shared
+// surface, ink, primary-button, and semantic accent tokens directly from EmberPalette.
+func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
+	if pal.TextPrimary.Alpha == 0 {
+		_, pal = emui.BuildTheme(pal.IsDark)
+	}
+	if pal.IsDark {
+		accEmerald := pal.EmeraldText
+		accSky := pal.SkyDot
+		accViolet := pal.VioletDot
+		accRose := pal.RoseBar
 		return StudioPalette{
-			IsDark:           true,
+			IsDark:           pal.IsDark,
 			BgRail:           gfx.RGB(16, 15, 16), // #100F10
-			BgApp:            gfx.RGB(20, 19, 20), // #141314
+			BgApp:            pal.BgCanvas,        // #141314
 			BgSidebar:        gfx.RGB(23, 22, 24), // #171618
 			BgCanvas:         gfx.RGB(28, 27, 29), // #1C1B1D
 			BgElevated:       gfx.RGB(36, 34, 37), // #242225
 			BgPopover:        gfx.RGB(35, 33, 36), // #232124
 			BgComposer:       gfx.RGB(37, 35, 38), // #252326
-			BgCode:           gfx.RGB(19, 18, 20), // #131214
+			BgCode:           pal.CodeBlockBg,     // #131214
 			BgTerminal:       gfx.RGB(17, 16, 18), // #111012
 			BgHover:          gfx.RGBA(255, 240, 236, 0.048),
 			BgActive:         gfx.RGBA(255, 240, 236, 0.088),
@@ -91,23 +117,23 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 			LineSubtle:       gfx.RGBA(255, 240, 236, 0.062),
 			LineDefault:      gfx.RGBA(255, 240, 236, 0.105),
 			LineStrong:       gfx.RGBA(255, 240, 236, 0.17),
-			Ink1:             gfx.RGB(245, 241, 240), // #F5F1F0
+			Ink1:             pal.TextPrimary,        // #F5F1F0
 			Ink2:             gfx.RGB(169, 161, 160), // #A9A1A0
-			Ink3:             gfx.RGB(120, 112, 112), // #787070
+			Ink3:             pal.TextMuted,          // #787070
 			Ink4:             gfx.RGB(82, 76, 77),    // #524C4D
-			BtnPrimaryBg:     gfx.RGB(245, 241, 240), // #F5F1F0
-			BtnPrimaryFg:     gfx.RGB(20, 19, 20),    // #141314
-			AccEmerald:       gfx.RGB(74, 222, 128),  // #4ADE80
-			AccAmber:         gfx.RGB(232, 164, 76),  // #E8A44C
-			AccOrange:        gfx.RGB(224, 123, 83),  // #E07B53
-			AccViolet:        gfx.RGB(182, 157, 248), // #B69DF8
-			AccSky:           gfx.RGB(108, 182, 232), // #6CB6E8
-			AccRose:          gfx.RGB(232, 122, 130), // #E87A82
-			TintEmerald:      gfx.RGBA(74, 222, 128, 0.10),
+			BtnPrimaryBg:     pal.PrimaryBtnBg,       // #F5F1F0
+			BtnPrimaryFg:     pal.PrimaryBtnFg,       // #141314
+			AccEmerald:       accEmerald,
+			AccAmber:         gfx.RGB(232, 164, 76), // #E8A44C
+			AccOrange:        gfx.RGB(224, 123, 83), // #E07B53
+			AccViolet:        accViolet,
+			AccSky:           accSky,
+			AccRose:          accRose,
+			TintEmerald:      studioWithAlpha(accEmerald, 0.10),
 			TintAmber:        gfx.RGBA(232, 164, 76, 0.12),
 			TintOrange:       gfx.RGBA(224, 123, 83, 0.12),
-			TintRose:         gfx.RGBA(232, 122, 130, 0.12),
-			TintSky:          gfx.RGBA(108, 182, 232, 0.11),
+			TintRose:         studioWithAlpha(accRose, 0.12),
+			TintSky:          studioWithAlpha(accSky, 0.11),
 			BrandSquircleBg:  gfx.RGB(38, 35, 39),
 			BrandSquircleBd:  gfx.RGBA(255, 240, 236, 0.11),
 			AgentClaude:      gfx.RGB(217, 119, 87), // #D97757
@@ -116,16 +142,20 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 			AgentCustom:      gfx.RGB(139, 92, 246), // #8B5CF6
 		}
 	}
+	accEmerald := pal.EmeraldText
+	accSky := pal.SkyDot
+	accViolet := pal.VioletDot
+	accRose := pal.RoseText
 	return StudioPalette{
-		IsDark:           false,
+		IsDark:           pal.IsDark,
 		BgRail:           gfx.RGB(240, 239, 233), // #F0EFE9
-		BgApp:            gfx.RGB(245, 244, 239), // #F5F4EF
+		BgApp:            pal.BgCanvas,           // #FAFAFA
 		BgSidebar:        gfx.RGB(246, 245, 240), // #F6F5F0
 		BgCanvas:         gfx.RGB(255, 255, 255), // #FFFFFF
 		BgElevated:       gfx.RGB(250, 249, 246), // #FAF9F6
 		BgPopover:        gfx.RGB(255, 255, 255), // #FFFFFF
 		BgComposer:       gfx.RGB(255, 255, 255), // #FFFFFF
-		BgCode:           gfx.RGB(250, 249, 246), // #FAF9F6
+		BgCode:           pal.CodeBlockBg,        // #F4F4F5
 		BgTerminal:       gfx.RGB(17, 16, 18),    // #111012
 		BgHover:          gfx.RGBA(28, 25, 23, 0.045),
 		BgActive:         gfx.RGBA(28, 25, 23, 0.075),
@@ -134,23 +164,23 @@ func BuildStudioPalette(pal emui.EmberPalette) StudioPalette {
 		LineSubtle:       gfx.RGBA(28, 25, 23, 0.07),
 		LineDefault:      gfx.RGBA(28, 25, 23, 0.105),
 		LineStrong:       gfx.RGBA(28, 25, 23, 0.17),
-		Ink1:             gfx.RGB(24, 24, 27),    // #18181B
+		Ink1:             pal.TextPrimary,        // #09090B
 		Ink2:             gfx.RGB(87, 83, 78),    // #57534E
 		Ink3:             gfx.RGB(140, 135, 127), // #8C877F
 		Ink4:             gfx.RGB(184, 179, 171), // #B8B3AB
-		BtnPrimaryBg:     gfx.RGB(24, 24, 27),    // #18181B
-		BtnPrimaryFg:     gfx.RGB(255, 255, 255), // #FFFFFF
-		AccEmerald:       gfx.RGB(5, 150, 105),   // #059669
-		AccAmber:         gfx.RGB(217, 119, 6),   // #D97706
-		AccOrange:        gfx.RGB(234, 88, 12),   // #EA580C
-		AccViolet:        gfx.RGB(124, 58, 237),  // #7C3AED
-		AccSky:           gfx.RGB(2, 132, 199),   // #0284C7
-		AccRose:          gfx.RGB(225, 29, 72),   // #E11D48
-		TintEmerald:      gfx.RGBA(5, 150, 105, 0.08),
+		BtnPrimaryBg:     pal.PrimaryBtnBg,       // #18181B
+		BtnPrimaryFg:     pal.PrimaryBtnFg,       // #FAFAFA
+		AccEmerald:       accEmerald,
+		AccAmber:         gfx.RGB(217, 119, 6), // #D97706
+		AccOrange:        gfx.RGB(234, 88, 12), // #EA580C
+		AccViolet:        accViolet,
+		AccSky:           accSky,
+		AccRose:          accRose,
+		TintEmerald:      studioWithAlpha(accEmerald, 0.08),
 		TintAmber:        gfx.RGBA(217, 119, 6, 0.09),
 		TintOrange:       gfx.RGBA(234, 88, 12, 0.09),
-		TintRose:         gfx.RGBA(225, 29, 72, 0.08),
-		TintSky:          gfx.RGBA(2, 132, 199, 0.08),
+		TintRose:         studioWithAlpha(accRose, 0.08),
+		TintSky:          studioWithAlpha(accSky, 0.08),
 		BrandSquircleBg:  gfx.RGB(250, 249, 246),
 		BrandSquircleBd:  gfx.RGBA(28, 25, 23, 0.10),
 		AgentClaude:      gfx.RGB(217, 119, 87), // #D97757
@@ -187,7 +217,7 @@ func tuneVivaThemeForStudio(t *gfx.Theme, sp StudioPalette) {
 
 func (c *StudioController) studioPalette() StudioPalette {
 	if c.studio.Ink1.Alpha == 0 {
-		return BuildStudioPalette(c.palette)
+		return StudioPaletteFor(c.palette)
 	}
 	return c.studio
 }
@@ -313,43 +343,6 @@ func studioMarkdownLook(sp StudioPalette) markdown.Look {
 	look.Code[components.CodeAdded] = sp.AccEmerald
 	look.Code[components.CodeRemoved] = sp.AccRose
 	return look
-}
-
-func formatResetCountdown(resetUnix int64) string {
-	if resetUnix <= 0 {
-		return ""
-	}
-	rem := time.Until(time.Unix(resetUnix, 0))
-	if rem <= 0 {
-		return "即将重置"
-	}
-	mins := int(rem.Minutes())
-	if mins < 60 {
-		if mins < 1 {
-			mins = 1
-		}
-		return fmt.Sprintf("%dm", mins)
-	}
-	if mins >= 24*60 {
-		d := mins / (24 * 60)
-		remMins := mins % (24 * 60)
-		h := remMins / 60
-		m := remMins % 60
-		switch {
-		case h == 0 && m == 0:
-			return fmt.Sprintf("%dd", d)
-		case m == 0:
-			return fmt.Sprintf("%dd%dh", d, h)
-		default:
-			return fmt.Sprintf("%dd%dh%dm", d, h, m)
-		}
-	}
-	h := mins / 60
-	m := mins % 60
-	if m == 0 {
-		return fmt.Sprintf("%dh", h)
-	}
-	return fmt.Sprintf("%dh%02dm", h, m)
 }
 
 func formatThreadRelativeTime(unixSec int64, now time.Time) string {

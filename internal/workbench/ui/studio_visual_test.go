@@ -73,8 +73,8 @@ func TestStudioVisualLayoutAndOptionalScreenshots(t *testing.T) {
 			diffState.Render(pal, th, nil)
 		},
 	})
-	ctrl.State().DiffOpen = true
-	ctrl.State().TerminalOpen = false
+	ctrl.State().Panels.DiffOpen = true
+	ctrl.State().Panels.TerminalOpen = false
 	ctrl.State().MessagesByThread[th1.ID] = buildDemoAuditMessages()
 
 	outDir := os.Getenv("EMBERMESH_VISUAL_AUDIT_DIR")
@@ -137,9 +137,9 @@ func runVisualScenes(t *testing.T, ctrl *StudioController, threadID, outDir stri
 	snap("01_dark_chat")
 
 	// Scene 2: Dark Unified Compute Selector Popover
-	ctrl.State().ShowComputePopover = true
+	ctrl.State().Overlays.ShowComputePopover = true
 	snap("02_dark_popover")
-	ctrl.State().ShowComputePopover = false
+	ctrl.State().Overlays.ShowComputePopover = false
 
 	// Scene 3: Dark Direct New Chat Welcome Page
 	ctrl.State().ActiveThreadID = ""
@@ -154,7 +154,7 @@ func runVisualScenes(t *testing.T, ctrl *StudioController, threadID, outDir stri
 	// Scene 5: Dark Theme Sovereign Lending Drawer
 	ctrl.State().Config.ThemeMode = config.ThemeModeDark
 	ctrl.recomputeTheme()
-	ctrl.State().ShowLendingDrawer = true
+	ctrl.State().Overlays.ShowLendingDrawer = true
 	snap("05_dark_lending_drawer")
-	ctrl.State().ShowLendingDrawer = false
+	ctrl.State().Overlays.ShowLendingDrawer = false
 }

@@ -47,16 +47,16 @@ func BuiltinAgents() []AgentDescriptor {
 		}
 		switch m.Kind {
 		case "claude":
-			desc.Icon = IconBrandClaude
+			desc.Icon = emui.IconBrandClaude
 			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentClaude }
 		case "codex":
-			desc.Icon = IconBrandOpenai
+			desc.Icon = emui.IconBrandOpenai
 			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentCodex }
 		case "antigravity":
-			desc.Icon = IconBrandAntigravity
+			desc.Icon = emui.IconBrandAntigravity
 			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentAntigravity }
 		default:
-			desc.Icon = IconBrandAcp
+			desc.Icon = emui.IconBrandAcp
 			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentCustom }
 		}
 		out = append(out, desc)
@@ -184,11 +184,21 @@ type ComplianceRequest struct {
 	Scope       string
 }
 
+// CustomACPFormState holds input fields for registering a custom ACP agent inside Agent Manager.
+type CustomACPFormState struct {
+	Name         string
+	Command      string
+	Args         string
+	ProviderHint string
+	Error        string
+}
+
 // AgentManagerState holds ephemeral UI state for the '+' local Agent scan, login/sync,
 // enablement modal, and its standalone per-agent session accent color popup dialog.
 type AgentManagerState struct {
 	Scanning        bool
 	ScanSeq         uint64
+	oauthScanSeq    uint64
 	BinaryStatuses  map[string]harness.BinaryStatus // agentKind -> latest probe status
 	LocalCreds      []cpa.CredentialSummary
 	DetectedAuths   []cpa.DetectedLocalAuth
@@ -199,15 +209,12 @@ type AgentManagerState struct {
 	NoticeText      string
 	NoticeOK        bool
 
-	// Active inline OAuth flow inside Agent Manager modal
-	OAuth            *cpa.OAuthStartResult
-	OAuthStatus      string
-	OAuthCallbackURL string
-	OAuthCopiedURL   bool
-	OAuthCopiedCode  bool
+	// Shared OAuth flow controller (browser / device-code flow, polling, callback, copy timers)
+	OAuth *emui.OAuthFlowController
 
 	// Collapsible custom ACP registration section inside the Agent Manager modal
 	ShowCustomACPForm bool
+	CustomForm        CustomACPFormState
 
 	// Standalone per-agent session accent color popup dialog
 	ColorDlgOpen      bool
@@ -216,6 +223,111 @@ type AgentManagerState struct {
 	ColorDlgHexInput  string
 	ColorDlgLastHex   string
 	ColorDlgPicker    ui.ColorPickerState
+}
+
+func (m *AgentManagerState) isBusy() bool {
+	return m.BusyAction || (m.OAuth != nil && m.OAuth.Busy)
+}
+
+// ComposerState holds draft prompt text, pending attachments, and branch picker filter state.
+type ComposerState struct {
+	Text         string
+	Attachments  []harness.Attachment
+	PickingFiles bool
+	BranchSearch string
+}
+
+// PanelLayoutState holds visibility toggles for Studio's resizable workspace panes.
+type PanelLayoutState struct {
+	SidebarOpen  bool
+	DiffOpen     bool
+	TerminalOpen bool
+}
+
+// OverlayState groups all popover, drawer, modal, inline-editor, and thread-menu state
+// while preserving native Viva *bool bindings on each field.
+type OverlayState struct {
+	ShowProjectMenu       bool
+	ShowBranchMenu        bool
+	ShowComputePopover    bool
+	ComputeEffortSubOpen  bool
+	ComputeEffortNodeKey  string
+	ComputeEffortFamily   *ModelFamilyOption
+	ShowPermissionPopover bool
+	ShowLendingDrawer     bool
+	ShowSettingsModal     bool
+	SettingsTab           SettingsTab
+	ShowNewProjectDlg     bool
+	ShowAddAgentDlg       bool
+	ShowCloseConfirm      bool
+	PendingCompliance     *ComplianceRequest
+
+	// Inline node alias editor inside Compute Popover
+	EditingAliasNodeID string
+	EditingAliasInput  string
+
+	ThreadMenuID      string
+	ThreadMenuOpen    bool
+	RenamingThreadID  string
+	RenameThreadInput string
+}
+
+// CloseComputePopover closes the compute selector popover, its effort sub-pane, and any inline alias edit.
+func (o *OverlayState) CloseComputePopover() {
+	o.ShowComputePopover = false
+	o.ComputeEffortSubOpen = false
+	o.ComputeEffortNodeKey = ""
+	o.ComputeEffortFamily = nil
+	o.EditingAliasNodeID = ""
+	o.EditingAliasInput = ""
+}
+
+// CloseThreadMenu closes the sidebar thread overflow menu.
+func (o *OverlayState) CloseThreadMenu() {
+	o.ThreadMenuID = ""
+	o.ThreadMenuOpen = false
+}
+
+// CloseAllPopovers dismisses all transient popovers, dropdown menus, and inline editors.
+func (o *OverlayState) CloseAllPopovers() {
+	o.CloseComputePopover()
+	o.ShowPermissionPopover = false
+	o.ShowProjectMenu = false
+	o.ShowBranchMenu = false
+	o.CloseThreadMenu()
+	o.RenamingThreadID = ""
+}
+
+// HasOpenPopover reports whether any transient popover, menu, or inline thread rename is open.
+func (o *OverlayState) HasOpenPopover() bool {
+	return o.ShowComputePopover ||
+		o.ShowPermissionPopover ||
+		o.ShowProjectMenu ||
+		o.ShowBranchMenu ||
+		o.ThreadMenuID != "" ||
+		o.ThreadMenuOpen ||
+		o.RenamingThreadID != ""
+}
+
+// HasBlockingModal reports whether any blocking modal dialog is currently presented.
+func (o *OverlayState) HasBlockingModal() bool {
+	return o.ShowSettingsModal ||
+		o.ShowNewProjectDlg ||
+		o.ShowAddAgentDlg ||
+		o.ShowCloseConfirm ||
+		o.PendingCompliance != nil
+}
+
+// NewProjectFormState holds form fields and async status for the Create / Import Project modal.
+type NewProjectFormState struct {
+	ModeCreate bool // false = import existing, true = create new folder
+	Name       string
+	Path       string
+	InitGit    bool
+	Branch     string
+	Picking    bool
+	Busy       bool
+	Error      string
 }
 
 // StudioHooks connects Phase 2 (Harness), Phase 3 (Worktree/Diff/Terminal), and Phase 4 (ACP/Hunk)
@@ -266,56 +378,10 @@ type StudioState struct {
 	LoadedThreads         map[string]bool
 	MessagesByThread      map[string][]*ChatMessage
 
-	ComposerText         string
-	ComposerAttachments  []harness.Attachment
-	ComposerPickingFiles bool
-	BranchSearch         string
-
-	SidebarOpen  bool
-	DiffOpen     bool
-	TerminalOpen bool
-
-	// Popovers & Drawers
-	ShowProjectMenu       bool
-	ShowBranchMenu        bool
-	ShowComputePopover    bool
-	ComputeEffortSubOpen  bool
-	ComputeEffortNodeKey  string
-	ComputeEffortFamily   *ModelFamilyOption
-	ShowPermissionPopover bool
-	ShowLendingDrawer     bool
-	ShowSettingsModal     bool
-	SettingsTab           SettingsTab
-	ShowNewProjectDlg     bool
-	ShowAddAgentDlg       bool
-	ShowCloseConfirm      bool
-	PendingCompliance     *ComplianceRequest
-
-	// Inline node alias editor inside Compute Popover
-	EditingAliasNodeID string
-	EditingAliasInput  string
-
-	ThreadMenuID      string
-	ThreadMenuOpen    bool
-	RenamingThreadID  string
-	RenameThreadInput string
-
-	// New / Import project modal form state
-	NewProjModeCreate bool // false = import existing, true = create new folder
-	NewProjName       string
-	NewProjPath       string
-	NewProjInitGit    bool
-	NewProjBranch     string
-	NewProjPicking    bool
-	NewProjBusy       bool
-	NewProjError      string
-
-	// Add Custom ACP Agent modal form state
-	NewAgentName         string
-	NewAgentCommand      string
-	NewAgentArgs         string
-	NewAgentProviderHint string
-	NewAgentError        string
+	Composer ComposerState
+	Panels   PanelLayoutState
+	Overlays OverlayState
+	NewProj  NewProjectFormState
 
 	// Feedback / status banners
 	ToastText string
@@ -341,7 +407,7 @@ func (s *StudioState) allAgents() []AgentDescriptor {
 			Name:         ag.Name,
 			ShortName:    ag.Name,
 			ShortGlyph:   glyph,
-			Icon:         IconBrandAcp,
+			Icon:         emui.IconBrandAcp,
 			ProviderKey:  prov,
 			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCustom },
 			IsCustom:     true,
@@ -518,32 +584,12 @@ func (s *StudioState) currentEffort() string {
 	return emb
 }
 
-func nodeDisplayName(node quota.PeerNode, aliases map[string]string) string {
-	if node.IsSelf {
-		if a := strings.TrimSpace(aliases["self"]); a != "" {
-			return a
-		}
-		if a := strings.TrimSpace(node.Alias); a != "" {
-			return a
-		}
-		if node.Status != nil && strings.TrimSpace(node.Status.OwnerLabel) != "" {
-			return strings.TrimSpace(node.Status.OwnerLabel)
-		}
-		return "本机"
+func (s *StudioState) nodeDisplayName(node quota.PeerNode) string {
+	var snapAliases map[string]string
+	if s.Snapshot != nil {
+		snapAliases = s.Snapshot.NodeAliases
 	}
-	if a := strings.TrimSpace(node.Alias); a != "" {
-		return a
-	}
-	if a := strings.TrimSpace(aliases[node.NodeID]); a != "" {
-		return a
-	}
-	if node.Status != nil && strings.TrimSpace(node.Status.OwnerLabel) != "" {
-		return strings.TrimSpace(node.Status.OwnerLabel)
-	}
-	if strings.TrimSpace(node.Hostname) != "" {
-		return node.Hostname
-	}
-	return node.NodeID
+	return emui.ResolveNodeDisplayName(node, snapAliases, s.Config.NodeAliases)
 }
 
 // nodeModelPool represents one quota pool (e.g. Antigravity's Gemini vs Claude & GPT)
@@ -563,19 +609,20 @@ type nodeModelPool struct {
 func extractWindowMeta(windows []quota.QuotaWindow) (pct5h, pctWeek float64, resetStr, weekResetStr string, expiring bool, winState string) {
 	pct5h, pctWeek = -1, -1
 	winState = string(quota.WindowStateIdleUnstarted)
+	now := time.Now()
 	ps := &quota.ProviderStatus{Windows: windows}
 	if w, ok := quota.FindShortWindow(ps); ok {
 		pct5h = w.RemainingPct
 		winState = string(w.State)
-		resetStr = formatResetCountdown(w.ResetAtUnix)
-		if w.ResetAtUnix > 0 && time.Until(time.Unix(w.ResetAtUnix, 0)) <= time.Hour {
+		resetStr = emui.FormatResetCountdownShort(w.ResetAtUnix, now)
+		if w.ResetAtUnix > 0 && time.Unix(w.ResetAtUnix, 0).Sub(now) <= time.Hour {
 			expiring = true
 		}
 	}
 	for _, w := range windows {
 		if w.ID != quota.WindowID5h {
 			pctWeek = w.RemainingPct
-			weekResetStr = formatResetCountdown(w.ResetAtUnix)
+			weekResetStr = emui.FormatResetCountdownShort(w.ResetAtUnix, now)
 			break
 		}
 	}

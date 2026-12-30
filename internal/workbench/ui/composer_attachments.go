@@ -16,34 +16,6 @@ import (
 	"embermesh/internal/workbench/store"
 )
 
-// IconImage is a minimal Lucide-style picture icon for image attachment chips.
-var IconImage = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.75,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
-	Commands: []gfx.PathCommand{
-		gfx.MoveTo(5.0, 3.0),
-		gfx.LineTo(19.0, 3.0),
-		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
-		gfx.LineTo(21.0, 19.0),
-		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
-		gfx.LineTo(5.0, 21.0),
-		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
-		gfx.LineTo(3.0, 5.0),
-		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
-		gfx.ClosePath(),
-		gfx.MoveTo(9.0, 8.5),
-		gfx.LineTo(9.01, 8.5),
-		gfx.MoveTo(21.0, 15.0),
-		gfx.LineTo(16.0, 10.0),
-		gfx.LineTo(5.0, 21.0),
-	},
-}
-
-// IconX aliases the shared close cross icon for removing attachment chips.
-var IconX = emui.IconClose
-
 func formatAttachmentSize(size int64) string {
 	if size <= 0 {
 		return "0 B"
@@ -58,12 +30,12 @@ func formatAttachmentSize(size int64) string {
 }
 
 func (c *StudioController) browseComposerAttachments() {
-	if c.state.ComposerPickingFiles {
+	if c.state.Composer.PickingFiles {
 		return
 	}
-	c.state.ComposerPickingFiles = true
+	c.state.Composer.PickingFiles = true
 	existing := c.existingAttachmentPaths()
-	curCount := len(c.state.ComposerAttachments)
+	curCount := len(c.state.Composer.Attachments)
 	picker := c.hooks.PickFiles
 	if picker == nil {
 		picker = func(title string) ([]string, error) {
@@ -78,7 +50,7 @@ func (c *StudioController) browseComposerAttachments() {
 		paths, err := picker("选择要上传的文件或图片")
 		if err != nil {
 			c.postUI(func() {
-				c.state.ComposerPickingFiles = false
+				c.state.Composer.PickingFiles = false
 				if errors.Is(err, vapp.ErrCanceled) {
 					return
 				}
@@ -89,29 +61,29 @@ func (c *StudioController) browseComposerAttachments() {
 		}
 		added, skippedDir, lastErr := inspectAttachmentPaths(paths, existing, curCount, false)
 		c.postUI(func() {
-			c.state.ComposerPickingFiles = false
+			c.state.Composer.PickingFiles = false
 			c.appendComposerAttachments(added, skippedDir, lastErr)
 		})
 	}()
 }
 
 func (c *StudioController) removeComposerAttachment(path string) {
-	if len(c.state.ComposerAttachments) == 0 {
+	if len(c.state.Composer.Attachments) == 0 {
 		return
 	}
-	out := c.state.ComposerAttachments[:0]
-	for _, att := range c.state.ComposerAttachments {
+	out := c.state.Composer.Attachments[:0]
+	for _, att := range c.state.Composer.Attachments {
 		if att.Path == path {
 			continue
 		}
 		out = append(out, att)
 	}
-	c.state.ComposerAttachments = out
+	c.state.Composer.Attachments = out
 }
 
 func (c *StudioController) existingAttachmentPaths() map[string]struct{} {
-	existing := make(map[string]struct{}, len(c.state.ComposerAttachments))
-	for _, att := range c.state.ComposerAttachments {
+	existing := make(map[string]struct{}, len(c.state.Composer.Attachments))
+	for _, att := range c.state.Composer.Attachments {
 		existing[filepath.Clean(att.Path)] = struct{}{}
 	}
 	return existing
@@ -168,7 +140,7 @@ func (c *StudioController) appendComposerAttachments(added []harness.Attachment,
 	existing := c.existingAttachmentPaths()
 	appended := 0
 	for _, att := range added {
-		if len(c.state.ComposerAttachments) >= harness.MaxAttachmentsPerMessage {
+		if len(c.state.Composer.Attachments) >= harness.MaxAttachmentsPerMessage {
 			if lastErr == "" {
 				lastErr = fmt.Sprintf("单条消息最多上传 %d 个附件", harness.MaxAttachmentsPerMessage)
 			}
@@ -179,7 +151,7 @@ func (c *StudioController) appendComposerAttachments(added []harness.Attachment,
 			continue
 		}
 		existing[clean] = struct{}{}
-		c.state.ComposerAttachments = append(c.state.ComposerAttachments, att)
+		c.state.Composer.Attachments = append(c.state.Composer.Attachments, att)
 		appended++
 	}
 	if lastErr != "" {
@@ -202,7 +174,7 @@ func (c *StudioController) addComposerAttachmentsAsync(paths []string, skipDirs,
 	}
 	pathsCopy := append([]string(nil), paths...)
 	existing := c.existingAttachmentPaths()
-	curCount := len(c.state.ComposerAttachments)
+	curCount := len(c.state.Composer.Attachments)
 	go func() {
 		added, skippedDir, lastErr := inspectAttachmentPaths(pathsCopy, existing, curCount, skipDirs)
 		c.postUI(func() {
@@ -289,12 +261,7 @@ func (c *StudioController) tryPasteClipboardAttachments() bool {
 }
 
 func (c *StudioController) hasBlockingModal() bool {
-	return c.state.ShowSettingsModal ||
-		c.state.ShowNewProjectDlg ||
-		c.state.ShowAddAgentDlg ||
-		c.state.AgentMgr.ColorDlgOpen ||
-		c.state.ShowCloseConfirm ||
-		c.state.PendingCompliance != nil
+	return c.state.Overlays.HasBlockingModal() || c.state.AgentMgr.ColorDlgOpen
 }
 
 func (c *StudioController) handleFileDrop(ev gfx.FileDropEvent) gfx.EventResult {
@@ -322,17 +289,17 @@ func (c *StudioController) handleFileDrop(ev gfx.FileDropEvent) gfx.EventResult 
 }
 
 func (c *StudioController) renderComposerAttachments(sp StudioPalette) {
-	if len(c.state.ComposerAttachments) == 0 {
+	if len(c.state.Composer.Attachments) == 0 {
 		return
 	}
 	var removePath string
 	ui.Flow().FillWidth().PadX(12).PadTop(10).PadBottom(2).Gap(6).Children(func() {
-		for _, item := range c.state.ComposerAttachments {
+		for _, item := range c.state.Composer.Attachments {
 			att := item
-			icon := IconFileText
+			icon := emui.IconFileText
 			iconCol := sp.Ink3
 			if att.Kind == "image" {
-				icon = IconImage
+				icon = emui.IconImage
 				iconCol = sp.AccSky
 			}
 			ui.Row().Height(26).MaxWidth(250).PadX(8).Radius(8).Items(ui.Center).Gap(5).
@@ -348,7 +315,7 @@ func (c *StudioController) renderComposerAttachments(sp StudioPalette) {
 						Tooltip("移除附件").
 						Hover(ui.Look{}.Background(sp.BgHover))
 					rmBtn.Children(func() {
-						ui.Icon(IconX).Size(10, 10).Color(sp.Ink3)
+						ui.Icon(emui.IconClose).Size(10, 10).Color(sp.Ink3)
 					})
 					if rmBtn.Clicked() {
 						removePath = att.Path
@@ -367,10 +334,10 @@ func (c *StudioController) renderMessageAttachments(sp StudioPalette, atts []har
 	}
 	ui.Flow().Gap(6).Children(func() {
 		for _, att := range atts {
-			icon := IconFileText
+			icon := emui.IconFileText
 			iconCol := sp.Ink3
 			if att.Kind == "image" {
-				icon = IconImage
+				icon = emui.IconImage
 				iconCol = sp.AccSky
 			}
 			name := att.Name

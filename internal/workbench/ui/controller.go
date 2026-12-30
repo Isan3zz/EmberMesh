@@ -94,15 +94,11 @@ type StudioController struct {
 
 	state StudioState
 
-	unsubBridge        func()
-	stopThemeWatch     func()
-	pendingAllow       func()
-	oauthMu            sync.Mutex
-	oauthStop          context.CancelFunc
-	oauthCopyURLTimer  *time.Timer
-	oauthCopyCodeTimer *time.Timer
-	closeMu            sync.Mutex
-	closed             bool
+	unsubBridge    func()
+	stopThemeWatch func()
+	pendingAllow   func()
+	closeMu        sync.Mutex
+	closed         bool
 }
 
 // NewStudioController constructs a StudioController wired to the given bridge and local store.
@@ -236,11 +232,19 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 			UnreadThreads:         make(map[string]bool),
 			LoadedThreads:         make(map[string]bool),
 			MessagesByThread:      make(map[string][]*ChatMessage),
-			SidebarOpen:           true,
-			DiffOpen:              prefs.DiffOpen,
-			TerminalOpen:          prefs.TerminalOpen,
-			NewProjBranch:         "main",
-			NewAgentProviderHint:  "gemini",
+			AgentMgr: AgentManagerState{
+				CustomForm: CustomACPFormState{
+					ProviderHint: "gemini",
+				},
+			},
+			Panels: PanelLayoutState{
+				SidebarOpen:  true,
+				DiffOpen:     prefs.DiffOpen,
+				TerminalOpen: prefs.TerminalOpen,
+			},
+			NewProj: NewProjectFormState{
+				Branch: "main",
+			},
 			Draft: DraftChatState{
 				WorkspaceMode:   store.WorkspaceModeWorktree,
 				RouteScope:      "failover",
@@ -304,6 +308,28 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	// Default draft project & model.
 	c.initDraftDefaults()
 	c.recomputeTheme()
+
+	oauthCtrl := emui.NewOAuthFlowController(br, c.postUI)
+	oauthCtrl.PollInterval = agentMgrOAuthPollInterval
+	oauthCtrl.OnChange = func() {
+		c.wake.Invalidate()
+	}
+	oauthCtrl.OnSuccess = func(_ string, msg string) {
+		m := &c.state.AgentMgr
+		if !c.state.Overlays.ShowAddAgentDlg || (m.oauthScanSeq != 0 && m.ScanSeq != m.oauthScanSeq) {
+			return
+		}
+		m.ErrorText = ""
+		c.refreshAgentManagerAccountsAsync(msg, true)
+	}
+	oauthCtrl.OnError = func(msg string) {
+		m := &c.state.AgentMgr
+		if !c.state.Overlays.ShowAddAgentDlg || (m.oauthScanSeq != 0 && m.ScanSeq != m.oauthScanSeq) {
+			return
+		}
+		m.ErrorText = msg
+	}
+	c.state.AgentMgr.OAuth = oauthCtrl
 
 	if br != nil {
 		c.settingsHost = emui.NewSettingsHost(br, c.postUI, func(tm config.ThemeMode) {
@@ -458,10 +484,10 @@ func (c *StudioController) ConfigurePage(page *ui.Page, cfg vapp.Config) vapp.Co
 			if ev.Kind == vapp.TextCommandEvent && ev.Command == vapp.TextInsertNewline && ev.CompositionPhase == 0 {
 				if _, composing := ed.Composition(); !composing && !ed.TentativeCompositionActive() {
 					th := c.state.activeThread()
-					if (th != nil && c.state.RunningThreads[th.ID]) || (strings.TrimSpace(ed.String()) == "" && len(c.state.ComposerAttachments) == 0) {
+					if (th != nil && c.state.RunningThreads[th.ID]) || (strings.TrimSpace(ed.String()) == "" && len(c.state.Composer.Attachments) == 0) {
 						return vapp.TextStateOf(ed), nil
 					}
-					c.state.ComposerText = ed.String()
+					c.state.Composer.Text = ed.String()
 					ed.SetSelection(text.Range{Start: 0, End: ed.RuneCount()})
 					ed.Insert("")
 					c.sendComposerMessage()
@@ -471,7 +497,7 @@ func (c *StudioController) ConfigurePage(page *ui.Page, cfg vapp.Config) vapp.Co
 				}
 			}
 			ev.Apply(ed)
-			c.state.ComposerText = ed.String()
+			c.state.Composer.Text = ed.String()
 			return vapp.TextStateOf(ed), nil
 		}
 		return &wrapped
@@ -620,7 +646,7 @@ func (c *StudioController) recomputeTheme() {
 	vapp.SetNativeAppearance(emui.NativeAppearanceFor(mode))
 	isDark := emui.ResolveIsDark(mode, vapp.SystemAppearance())
 	c.theme, c.palette = emui.BuildTheme(isDark)
-	c.studio = BuildStudioPalette(c.palette)
+	c.studio = StudioPaletteFor(c.palette)
 	tuneVivaThemeForStudio(&c.theme, c.studio)
 }
 
@@ -799,7 +825,7 @@ func (c *StudioController) RequestQuit(doQuit func()) {
 	c.postUI(func() {
 		if c.br != nil && c.br.HasActiveBorrowedStreams() {
 			c.pendingAllow = doQuit
-			c.state.ShowCloseConfirm = true
+			c.state.Overlays.ShowCloseConfirm = true
 			if c.window != nil {
 				c.window.Show()
 				emui.FocusPlatformWindow(StudioWindowTitle)
@@ -838,8 +864,8 @@ func (c *StudioController) persistLayoutPrefs() {
 		p.SidebarWidth = c.sidebarSplit.Pos
 		p.DiffWidth = diffW
 		p.TerminalHeight = termH
-		p.DiffOpen = c.state.DiffOpen
-		p.TerminalOpen = c.state.TerminalOpen
+		p.DiffOpen = c.state.Panels.DiffOpen
+		p.TerminalOpen = c.state.Panels.TerminalOpen
 		p.AgentRailInitialized = c.state.AgentRailInitialized
 		p.EnabledAgentKinds = enabledCopy
 		p.AgentAccentColors = colorsCopy
@@ -856,8 +882,9 @@ func (c *StudioController) Close() {
 	c.closed = true
 	c.closeMu.Unlock()
 
-	c.stopAgentManagerOAuthPoll()
-	c.stopAgentManagerCopyTimers()
+	if c.state.AgentMgr.OAuth != nil {
+		c.state.AgentMgr.OAuth.Stop()
+	}
 	if c.termPanel != nil {
 		c.termPanel.CloseAll()
 	}
@@ -886,47 +913,42 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		cmdOrCtrl = (ev.Modifiers & gfx.ModifierMeta) != 0
 	}
 	if cmdOrCtrl && (ev.Key == gfx.Key('b') || ev.Key == gfx.Key('B')) {
-		c.state.SidebarOpen = !c.state.SidebarOpen
+		c.state.Panels.SidebarOpen = !c.state.Panels.SidebarOpen
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if cmdOrCtrl && ev.Key == gfx.Key('`') {
-		c.state.TerminalOpen = !c.state.TerminalOpen
+		c.state.Panels.TerminalOpen = !c.state.Panels.TerminalOpen
 		c.persistLayoutPrefs()
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if ev.Key == gfx.KeyEnter && c.state.RenamingThreadID != "" && !c.hasBlockingModal() {
-		c.commitRenameThread(c.state.RenamingThreadID)
+	if ev.Key == gfx.KeyEnter && c.state.Overlays.RenamingThreadID != "" && !c.hasBlockingModal() {
+		c.commitRenameThread(c.state.Overlays.RenamingThreadID)
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if ev.Key == gfx.KeyEscape {
 		if c.state.AgentMgr.ColorDlgOpen {
 			if !c.state.AgentMgr.ColorDlgPicker.Open() {
-				c.state.AgentMgr.ColorDlgOpen = false
+				c.closeAgentColorDialog()
 				c.wake.Invalidate()
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
 			return gfx.EventResult{}
 		}
-		if c.state.ShowAddAgentDlg {
+		if c.state.Overlays.ShowAddAgentDlg {
 			c.closeAgentManagerModal()
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		if c.state.ShowSettingsModal {
+		if c.state.Overlays.ShowSettingsModal {
 			c.closeSettingsModal()
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		if c.state.ShowComputePopover || c.state.ShowPermissionPopover || c.state.ShowProjectMenu || c.state.ShowBranchMenu || c.state.ThreadMenuID != "" || c.state.ThreadMenuOpen || c.state.RenamingThreadID != "" {
-			c.closeComputePopover()
-			c.state.ShowPermissionPopover = false
-			c.state.ShowProjectMenu = false
-			c.state.ShowBranchMenu = false
-			c.closeThreadMenu()
-			c.state.RenamingThreadID = ""
+		if c.state.Overlays.HasOpenPopover() {
+			c.state.Overlays.CloseAllPopovers()
 			c.wake.Invalidate()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -973,10 +995,7 @@ func (c *StudioController) switchAgent(agentKind string) {
 	}
 	c.state.ActiveAgentKind = agentKind
 	c.state.ActiveThreadID = ""
-	c.closeComputePopover()
-	c.closeThreadMenu()
-	c.state.RenamingThreadID = ""
-	c.state.ShowPermissionPopover = false
+	c.state.Overlays.CloseAllPopovers()
 	ag := c.state.activeAgent()
 	if fams := GroupModelsByEffort(c.state.activeNodeModelsForProvider(ag.ProviderKey), ag.ProviderKey); len(fams) > 0 {
 		c.state.Draft.Model = fams[0].DefaultModel
@@ -1000,8 +1019,7 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 		c.selectDraftProject(c.state.Projects[0].ID)
 	}
 	c.state.ActiveThreadID = ""
-	c.closeThreadMenu()
-	c.state.RenamingThreadID = ""
+	c.state.Overlays.CloseAllPopovers()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -1014,10 +1032,7 @@ func (c *StudioController) selectThread(threadID string) {
 		c.state.ActiveAgentKind = th.AgentKind
 	}
 	c.ensureThreadMessagesLoaded(threadID)
-	c.closeComputePopover()
-	c.closeThreadMenu()
-	c.state.RenamingThreadID = ""
-	c.state.ShowPermissionPopover = false
+	c.state.Overlays.CloseAllPopovers()
 	c.persistLayoutPrefs()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())
@@ -1067,23 +1082,16 @@ func (c *StudioController) cycleThemeAsync() {
 	}
 }
 
-func (c *StudioController) closeComputePopover() {
-	c.state.ShowComputePopover = false
-	c.state.ComputeEffortSubOpen = false
-	c.state.ComputeEffortNodeKey = ""
-	c.state.ComputeEffortFamily = nil
-}
-
 func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFamilyOption) {
 	nodeKey := node.NodeID
 	if node.IsSelf {
 		nodeKey = "self"
 	}
-	if len(fam.Efforts) > 0 && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil &&
-		c.state.ComputeEffortNodeKey == nodeKey && strings.EqualFold(c.state.ComputeEffortFamily.BaseID, fam.BaseID) {
-		c.state.ComputeEffortSubOpen = false
-		c.state.ComputeEffortNodeKey = ""
-		c.state.ComputeEffortFamily = nil
+	if len(fam.Efforts) > 0 && c.state.Overlays.ComputeEffortSubOpen && c.state.Overlays.ComputeEffortFamily != nil &&
+		c.state.Overlays.ComputeEffortNodeKey == nodeKey && strings.EqualFold(c.state.Overlays.ComputeEffortFamily.BaseID, fam.BaseID) {
+		c.state.Overlays.ComputeEffortSubOpen = false
+		c.state.Overlays.ComputeEffortNodeKey = ""
+		c.state.Overlays.ComputeEffortFamily = nil
 		return
 	}
 	eff, concrete := fam.ResolveEffort(c.state.currentEffort())
@@ -1096,11 +1104,11 @@ func (c *StudioController) selectNodeAndFamily(node quota.PeerNode, fam ModelFam
 	}
 	if keepOpen {
 		famCopy := fam
-		c.state.ComputeEffortNodeKey = nodeKey
-		c.state.ComputeEffortFamily = &famCopy
-		c.state.ComputeEffortSubOpen = true
+		c.state.Overlays.ComputeEffortNodeKey = nodeKey
+		c.state.Overlays.ComputeEffortFamily = &famCopy
+		c.state.Overlays.ComputeEffortSubOpen = true
 	} else {
-		c.closeComputePopover()
+		c.state.Overlays.CloseComputePopover()
 	}
 }
 
@@ -1113,7 +1121,7 @@ func (c *StudioController) setPendingEffort(effort string) {
 }
 
 func (c *StudioController) selectEffort(effort, concreteModel string) {
-	c.closeComputePopover()
+	c.state.Overlays.CloseComputePopover()
 	eff := strings.TrimSpace(effort)
 	if th := c.state.activeThread(); th != nil {
 		prevModel := th.Model
@@ -1155,8 +1163,8 @@ func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string,
 
 	// Enforce corporate confidentiality approval on first switch to an unapproved external node.
 	if !node.IsSelf && !node.IsApproved {
-		c.closeComputePopover()
-		c.state.PendingCompliance = &ComplianceRequest{
+		c.state.Overlays.CloseComputePopover()
+		c.state.Overlays.PendingCompliance = &ComplianceRequest{
 			IsBatch:     false,
 			SingleNode:  node,
 			TargetModel: model,
@@ -1171,7 +1179,7 @@ func (c *StudioController) selectNodeAndModel(node quota.PeerNode, model string,
 	}
 	c.applyComputeSelection(scope, targetID, model)
 	if !keepPopoverOpen {
-		c.closeComputePopover()
+		c.state.Overlays.CloseComputePopover()
 	}
 	return true
 }
@@ -1268,8 +1276,8 @@ func (c *StudioController) applyComputeSelection(scope, targetNodeID, model stri
 }
 
 func (c *StudioController) saveNodeAliasAsync(nodeID, alias string) {
-	c.state.EditingAliasNodeID = ""
-	c.state.EditingAliasInput = ""
+	c.state.Overlays.EditingAliasNodeID = ""
+	c.state.Overlays.EditingAliasInput = ""
 	if c.br == nil {
 		return
 	}
@@ -1288,7 +1296,7 @@ func (c *StudioController) saveNodeAliasAsync(nodeID, alias string) {
 }
 
 func (c *StudioController) approveComplianceAsync(req ComplianceRequest) {
-	c.state.PendingCompliance = nil
+	c.state.Overlays.PendingCompliance = nil
 	if c.br == nil {
 		return
 	}
@@ -1322,22 +1330,22 @@ func (c *StudioController) approveComplianceAsync(req ComplianceRequest) {
 }
 
 func (c *StudioController) browseProjectDirectory() {
-	if c.state.NewProjPicking {
+	if c.state.NewProj.Picking {
 		return
 	}
-	c.state.NewProjPicking = true
-	c.state.NewProjError = ""
+	c.state.NewProj.Picking = true
+	c.state.NewProj.Error = ""
 	title := "选择本地项目目录"
-	if c.state.NewProjModeCreate {
+	if c.state.NewProj.ModeCreate {
 		title = "选择新项目所在父目录"
 	}
-	initialDir := strings.TrimSpace(c.state.NewProjPath)
+	initialDir := strings.TrimSpace(c.state.NewProj.Path)
 	if initialDir != "" {
 		if info, err := os.Stat(initialDir); err != nil || !info.IsDir() {
 			initialDir = ""
 		}
 	}
-	isCreate := c.state.NewProjModeCreate
+	isCreate := c.state.NewProj.ModeCreate
 	picker := c.hooks.PickDirectory
 	if picker == nil {
 		picker = func(dlgTitle, startDir string) (string, error) {
@@ -1351,24 +1359,24 @@ func (c *StudioController) browseProjectDirectory() {
 	go func() {
 		selected, err := picker(title, initialDir)
 		c.postUI(func() {
-			c.state.NewProjPicking = false
+			c.state.NewProj.Picking = false
 			if err != nil {
 				if errors.Is(err, vapp.ErrCanceled) {
 					return
 				}
-				c.state.NewProjError = "打开目录选择框失败：" + err.Error()
+				c.state.NewProj.Error = "打开目录选择框失败：" + err.Error()
 				return
 			}
 			clean := strings.TrimSpace(selected)
 			if clean == "" {
 				return
 			}
-			c.state.NewProjPath = clean
-			c.state.NewProjError = ""
-			if !isCreate && strings.TrimSpace(c.state.NewProjName) == "" {
+			c.state.NewProj.Path = clean
+			c.state.NewProj.Error = ""
+			if !isCreate && strings.TrimSpace(c.state.NewProj.Name) == "" {
 				base := filepath.Base(clean)
 				if base != "" && base != "." && base != string(filepath.Separator) {
-					c.state.NewProjName = base
+					c.state.NewProj.Name = base
 				}
 			}
 		})
@@ -1394,16 +1402,16 @@ func (c *StudioController) setThreadPermissionModeAsync(th store.ThreadMeta, mod
 }
 
 func (c *StudioController) submitNewProject() {
-	if c.state.NewProjBusy {
+	if c.state.NewProj.Busy {
 		return
 	}
-	rawPath := strings.TrimSpace(c.state.NewProjPath)
-	rawName := strings.TrimSpace(c.state.NewProjName)
+	rawPath := strings.TrimSpace(c.state.NewProj.Path)
+	rawName := strings.TrimSpace(c.state.NewProj.Name)
 	if rawPath == "" {
-		c.state.NewProjError = "请输入项目路径"
+		c.state.NewProj.Error = "请输入项目路径"
 		return
 	}
-	isCreate := c.state.NewProjModeCreate
+	isCreate := c.state.NewProj.ModeCreate
 	fullPath := rawPath
 	if isCreate && rawName != "" && filepath.Base(rawPath) != rawName {
 		fullPath = filepath.Join(rawPath, rawName)
@@ -1411,23 +1419,23 @@ func (c *StudioController) submitNewProject() {
 	if rawName == "" {
 		rawName = filepath.Base(fullPath)
 	}
-	initGit := c.state.NewProjInitGit
-	initBranch := strings.TrimSpace(c.state.NewProjBranch)
+	initGit := c.state.NewProj.InitGit
+	initBranch := strings.TrimSpace(c.state.NewProj.Branch)
 	createFn := c.hooks.CreateOrImportProject
 	if createFn == nil {
 		createFn = worktree.CreateOrImportProject
 	}
 	st := c.st
 
-	c.state.NewProjBusy = true
-	c.state.NewProjError = ""
+	c.state.NewProj.Busy = true
+	c.state.NewProj.Error = ""
 
 	go func() {
 		proj, err := createFn(isCreate, rawName, fullPath, initGit, initBranch)
 		if err != nil {
 			c.postUI(func() {
-				c.state.NewProjBusy = false
-				c.state.NewProjError = err.Error()
+				c.state.NewProj.Busy = false
+				c.state.NewProj.Error = err.Error()
 			})
 			return
 		}
@@ -1436,8 +1444,8 @@ func (c *StudioController) submitNewProject() {
 			saved, saveErr := st.UpsertProject(proj)
 			if saveErr != nil {
 				c.postUI(func() {
-					c.state.NewProjBusy = false
-					c.state.NewProjError = saveErr.Error()
+					c.state.NewProj.Busy = false
+					c.state.NewProj.Error = saveErr.Error()
 				})
 				return
 			}
@@ -1446,16 +1454,16 @@ func (c *StudioController) submitNewProject() {
 		}
 		branches := c.listProjectBranches(proj)
 		c.postUI(func() {
-			c.state.NewProjBusy = false
+			c.state.NewProj.Busy = false
 			if st != nil {
 				c.state.Projects = allProjects
 			} else {
 				c.state.Projects = append(c.state.Projects, proj)
 			}
-			c.state.ShowNewProjectDlg = false
-			c.state.NewProjError = ""
-			c.state.NewProjName = ""
-			c.state.NewProjPath = ""
+			c.state.Overlays.ShowNewProjectDlg = false
+			c.state.NewProj.Error = ""
+			c.state.NewProj.Name = ""
+			c.state.NewProj.Path = ""
 			c.applyDraftProjectWithBranches(proj, branches)
 			c.state.ToastText = fmt.Sprintf("已添加项目「%s」", proj.Name)
 			c.state.ToastOK = true
@@ -1467,13 +1475,13 @@ func (c *StudioController) sendComposerMessage() {
 	if th := c.state.activeThread(); th != nil && c.state.RunningThreads[th.ID] {
 		return
 	}
-	text := strings.TrimSpace(c.state.ComposerText)
-	attachments := append([]harness.Attachment(nil), c.state.ComposerAttachments...)
+	text := strings.TrimSpace(c.state.Composer.Text)
+	attachments := append([]harness.Attachment(nil), c.state.Composer.Attachments...)
 	if text == "" && len(attachments) == 0 {
 		return
 	}
-	c.state.ComposerText = ""
-	c.state.ComposerAttachments = nil
+	c.state.Composer.Text = ""
+	c.state.Composer.Attachments = nil
 
 	if th := c.state.activeThread(); th != nil {
 		c.ensureThreadMessagesLoaded(th.ID)
@@ -1526,8 +1534,8 @@ func (c *StudioController) sendComposerMessage() {
 				if err != nil {
 					c.state.ToastText = err.Error()
 					c.state.ToastOK = false
-					c.state.ComposerText = text
-					c.state.ComposerAttachments = attachments
+					c.state.Composer.Text = text
+					c.state.Composer.Attachments = attachments
 					return
 				}
 				if th != nil {
@@ -1620,11 +1628,11 @@ func (c *StudioController) deleteThread(threadID string) {
 	if c.state.ActiveThreadID == threadID {
 		c.state.ActiveThreadID = ""
 	}
-	if c.state.ThreadMenuID == threadID {
-		c.closeThreadMenu()
+	if c.state.Overlays.ThreadMenuID == threadID {
+		c.state.Overlays.CloseThreadMenu()
 	}
-	if c.state.RenamingThreadID == threadID {
-		c.state.RenamingThreadID = ""
+	if c.state.Overlays.RenamingThreadID == threadID {
+		c.state.Overlays.RenamingThreadID = ""
 	}
 	delete(c.state.MessagesByThread, threadID)
 	delete(c.state.RunningThreads, threadID)
@@ -1646,13 +1654,8 @@ func (c *StudioController) deleteThread(threadID string) {
 	}
 }
 
-func (c *StudioController) closeThreadMenu() {
-	c.state.ThreadMenuID = ""
-	c.state.ThreadMenuOpen = false
-}
-
 func (c *StudioController) togglePinThread(threadID string) {
-	c.closeThreadMenu()
+	c.state.Overlays.CloseThreadMenu()
 	for i := range c.state.Threads {
 		if c.state.Threads[i].ID == threadID {
 			nextPinned := !c.state.Threads[i].Pinned
@@ -1669,14 +1672,14 @@ func (c *StudioController) togglePinThread(threadID string) {
 }
 
 func (c *StudioController) startRenameThread(th store.ThreadMeta) {
-	c.closeThreadMenu()
-	c.state.RenamingThreadID = th.ID
-	c.state.RenameThreadInput = th.Title
+	c.state.Overlays.CloseThreadMenu()
+	c.state.Overlays.RenamingThreadID = th.ID
+	c.state.Overlays.RenameThreadInput = th.Title
 }
 
 func (c *StudioController) commitRenameThread(threadID string) {
-	title := strings.TrimSpace(c.state.RenameThreadInput)
-	c.state.RenamingThreadID = ""
+	title := strings.TrimSpace(c.state.Overlays.RenameThreadInput)
+	c.state.Overlays.RenamingThreadID = ""
 	if title == "" {
 		return
 	}
@@ -1700,7 +1703,7 @@ func (c *StudioController) commitRenameThread(threadID string) {
 }
 
 func (c *StudioController) forkThread(src store.ThreadMeta) {
-	c.closeThreadMenu()
+	c.state.Overlays.CloseThreadMenu()
 	if c.hooks.ForkThread != nil {
 		go func() {
 			forked, err := c.hooks.ForkThread(src)
@@ -1749,17 +1752,16 @@ func (c *StudioController) finishForkThread(srcID string, forked *store.ThreadMe
 }
 
 func (c *StudioController) closeSettingsModal() {
-	c.state.ShowSettingsModal = false
+	c.state.Overlays.ShowSettingsModal = false
 	if c.settingsHost != nil {
 		c.settingsHost.Stop()
 	}
 }
 
 func (c *StudioController) openSettingsModal(tab SettingsTab) {
-	c.closeThreadMenu()
-	c.state.RenamingThreadID = ""
-	c.state.SettingsTab = tab
-	c.state.ShowSettingsModal = true
+	c.state.Overlays.CloseAllPopovers()
+	c.state.Overlays.SettingsTab = tab
+	c.state.Overlays.ShowSettingsModal = true
 	if c.settingsHost != nil {
 		if tab == SettingsTabAccounts {
 			c.settingsHost.RefreshAccounts()
@@ -1795,7 +1797,7 @@ func (c *StudioController) renderRoot() {
 				}
 
 				ui.Row().Grow(1).FillHeight().Children(func() {
-					if c.state.SidebarOpen {
+					if c.state.Panels.SidebarOpen {
 						ui.Column().Width(c.sidebarSplit.Pos).FillHeight().Background(sp.BgSidebar).Children(func() {
 							c.renderThreadSidebar(pal)
 						})
@@ -1804,7 +1806,7 @@ func (c *StudioController) renderRoot() {
 
 					// Center (+ optional bottom terminal) + optional right Diff pane
 					ui.Row().Grow(1).FillHeight().Children(func() {
-						if c.state.DiffOpen {
+						if c.state.Panels.DiffOpen {
 							ui.Column().Width(c.diffSplit.Pos).FillHeight().Background(sp.BgCanvas).Children(func() {
 								c.renderCenterColumn(pal)
 							})
@@ -1845,14 +1847,14 @@ func clampFloat32(v, lo, hi float32) float32 {
 }
 
 func (c *StudioController) syncWorkspaceLayoutBounds(pageW, pageH float32) {
-	if c.workspaceTotalW > 0 && c.state.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
+	if c.workspaceTotalW > 0 && c.state.Panels.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
 		c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, c.workspaceTotalW)
 		c.lastSyncedDiffPos = c.diffSplit.Pos
 	} else if c.workspaceTotalW == 0 && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
 		c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, diffSplitRefTotalW)
 	}
 
-	if c.workspaceTotalH > 0 && c.state.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
+	if c.workspaceTotalH > 0 && c.state.Panels.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
 		c.desiredTermH = termHeightFromSplitPosIn(c.termSplit.Pos, c.workspaceTotalH)
 		c.lastSyncedTermPos = c.termSplit.Pos
 	} else if c.workspaceTotalH == 0 && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
@@ -1860,14 +1862,14 @@ func (c *StudioController) syncWorkspaceLayoutBounds(pageW, pageH float32) {
 	}
 
 	availW := pageW - StudioAgentRailW - 1
-	if c.state.SidebarOpen {
+	if c.state.Panels.SidebarOpen {
 		availW -= c.sidebarSplit.Pos + studioSplitterHandleSize
 	}
-	if c.state.DiffOpen {
+	if c.state.Panels.DiffOpen {
 		availW -= studioSplitterHandleSize
 	}
 	availH := pageH - StudioTitlebarH - 1
-	if c.state.TerminalOpen {
+	if c.state.Panels.TerminalOpen {
 		availH -= studioSplitterHandleSize
 	}
 	if availW < minCenterPaneWidth+minDiffPaneWidth {
@@ -1891,7 +1893,7 @@ func (c *StudioController) syncWorkspaceLayoutBounds(pageW, pageH float32) {
 
 func (c *StudioController) currentDiffWidth() float32 {
 	if c.workspaceTotalW > 0 {
-		if c.state.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
+		if c.state.Panels.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
 			c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, c.workspaceTotalW)
 			c.lastSyncedDiffPos = c.diffSplit.Pos
 		}
@@ -1902,7 +1904,7 @@ func (c *StudioController) currentDiffWidth() float32 {
 
 func (c *StudioController) currentTermHeight() float32 {
 	if c.workspaceTotalH > 0 {
-		if c.state.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
+		if c.state.Panels.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
 			c.desiredTermH = termHeightFromSplitPosIn(c.termSplit.Pos, c.workspaceTotalH)
 			c.lastSyncedTermPos = c.termSplit.Pos
 		}

@@ -446,11 +446,11 @@ func TestStudioHeadlessAgentRailProjectGroupingAndDraftBranchFlow(t *testing.T) 
 	// Add a new local project via "+ 项目" dialog and verify async sync to sidebar & draft selector.
 	newProjDir := t.TempDir()
 	studioClickHit(t, driver, "新建项目")
-	ctrl.State().NewProjName = "second-repo"
-	ctrl.State().NewProjPath = newProjDir
+	ctrl.State().NewProj.Name = "second-repo"
+	ctrl.State().NewProj.Path = newProjDir
 	studioClickHit(t, driver, "确认添加")
 	waitStudio(t, driver, func() bool {
-		return !ctrl.State().NewProjBusy && !ctrl.State().ShowNewProjectDlg
+		return !ctrl.State().NewProj.Busy && !ctrl.State().Overlays.ShowNewProjectDlg
 	}, "async project creation completed")
 	if !studioHasText(driver, "second-repo") {
 		t.Fatal("expected newly added project second-repo visible in sidebar")
@@ -480,7 +480,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 
 	// 2. Inline rename Home-PC -> Lab-Mac.
 	studioClickHit(t, driver, "重命名节点 peer-home")
-	ctrl.State().EditingAliasInput = "Lab-Mac"
+	ctrl.State().Overlays.EditingAliasInput = "Lab-Mac"
 	studioClickHit(t, driver, "保存")
 	waitStudio(t, driver, func() bool {
 		s, _ := br.GetMeshSnapshot()
@@ -496,7 +496,7 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 	if ctrl.State().Draft.RouteScope != "smart_burn" {
 		t.Fatalf("expected Draft.RouteScope=smart_burn, got %q", ctrl.State().Draft.RouteScope)
 	}
-	if !ctrl.State().ShowComputePopover {
+	if !ctrl.State().Overlays.ShowComputePopover {
 		t.Fatal("clicking Smart Burn must keep the compute popover open")
 	}
 	// Clicking failover while in Smart Burn switches cleanly to pinned-node failover (never dead/unclickable).
@@ -507,8 +507,8 @@ func TestStudioHeadlessUnifiedComputeSelectorRenameAndCompliance(t *testing.T) {
 
 	// 4. Selecting unapproved partner node (popover is still open) opens Compliance Confirmation modal.
 	studioClickHit(t, driver, "选择模型 peer-partner claude-opus-4-7")
-	if ctrl.State().PendingCompliance == nil || ctrl.State().PendingCompliance.SingleNode.NodeID != "peer-partner" {
-		t.Fatalf("expected compliance modal for peer-partner, got %+v", ctrl.State().PendingCompliance)
+	if ctrl.State().Overlays.PendingCompliance == nil || ctrl.State().Overlays.PendingCompliance.SingleNode.NodeID != "peer-partner" {
+		t.Fatalf("expected compliance modal for peer-partner, got %+v", ctrl.State().Overlays.PendingCompliance)
 	}
 	studioClickHit(t, driver, "确认并切换")
 	waitStudio(t, driver, func() bool {
@@ -542,7 +542,7 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 
 	// 1st click expands right-side Thinking Effort sub-list without shifting or widening the left pane.
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
-	if !ctrl.State().ShowComputePopover || !ctrl.State().ComputeEffortSubOpen {
+	if !ctrl.State().Overlays.ShowComputePopover || !ctrl.State().Overlays.ComputeEffortSubOpen {
 		t.Fatal("expected right-side effort sub-list expanded after 1st click")
 	}
 	if !studioHasText(driver, "思考强度") {
@@ -560,7 +560,7 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 
 	// 2nd click collapses right-side sub-list mid-frame without nil-pointer panic.
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
-	if !ctrl.State().ShowComputePopover || ctrl.State().ComputeEffortSubOpen {
+	if !ctrl.State().Overlays.ShowComputePopover || ctrl.State().Overlays.ComputeEffortSubOpen {
 		t.Fatal("expected right-side effort sub-list collapsed after 2nd click while popover remains open")
 	}
 	collapsed := studioHitBounds(t, driver, "选择模型 self claude-opus-4-7")
@@ -572,9 +572,9 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 	// 3rd click re-expands sub-list, collapsing the node card collapses both node and sub-list cleanly.
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
 	studioClickHit(t, driver, "折叠节点 self")
-	if !ctrl.State().CollapsedComputeNodes["self"] || ctrl.State().ComputeEffortSubOpen {
+	if !ctrl.State().CollapsedComputeNodes["self"] || ctrl.State().Overlays.ComputeEffortSubOpen {
 		t.Fatalf("expected self node collapsed and effort sub-list closed, got collapsed=%v subOpen=%v",
-			ctrl.State().CollapsedComputeNodes["self"], ctrl.State().ComputeEffortSubOpen)
+			ctrl.State().CollapsedComputeNodes["self"], ctrl.State().Overlays.ComputeEffortSubOpen)
 	}
 	// Expand self node back, expand effort sub-list, then selecting an effort closes the popover cleanly.
 	studioClickHit(t, driver, "折叠节点 self")
@@ -583,8 +583,8 @@ func TestStudioHeadlessComputeEffortSubPaneDoubleClickNoPanic(t *testing.T) {
 	}
 	studioClickHit(t, driver, "选择模型 self claude-opus-4-7")
 	studioClickHit(t, driver, "思考强度 max")
-	if ctrl.State().ShowComputePopover || ctrl.State().Draft.Effort != "max" {
-		t.Fatalf("expected popover closed with Effort=max, got open=%v effort=%q", ctrl.State().ShowComputePopover, ctrl.State().Draft.Effort)
+	if ctrl.State().Overlays.ShowComputePopover || ctrl.State().Draft.Effort != "max" {
+		t.Fatalf("expected popover closed with Effort=max, got open=%v effort=%q", ctrl.State().Overlays.ShowComputePopover, ctrl.State().Draft.Effort)
 	}
 }
 
@@ -600,7 +600,7 @@ func TestStudioHeadlessSendWithoutProjectCreatesGeneralChat(t *testing.T) {
 	if len(ctrl.State().Projects) != 0 || ctrl.State().Draft.ProjectID != "" {
 		t.Fatalf("expected clean state without projects, got projects=%d draftProj=%q", len(ctrl.State().Projects), ctrl.State().Draft.ProjectID)
 	}
-	ctrl.State().ComposerText = "你好"
+	ctrl.State().Composer.Text = "你好"
 	studioClickHit(t, driver, "发送消息")
 
 	if ctrl.State().ActiveThreadID == "" {
@@ -624,7 +624,7 @@ func TestStudioHeadlessStreamingAndThinkingIndicators(t *testing.T) {
 	br := newFakeBridge()
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 
-	ctrl.State().ComposerText = "你好呀"
+	ctrl.State().Composer.Text = "你好呀"
 	studioClickHit(t, driver, "发送消息")
 	tid := ctrl.State().ActiveThreadID
 	if tid == "" {
@@ -705,8 +705,8 @@ func TestStudioHeadlessTopBarMeshPillFixedAcrossAgents(t *testing.T) {
 
 	// Clicking the center Mesh pill opens the Network & Peer Pairing settings modal directly.
 	studioClickHit(t, driver, "打开网络与节点配对设置")
-	if !ctrl.State().ShowSettingsModal || ctrl.State().SettingsTab != SettingsTabNetwork {
-		t.Fatalf("expected Mesh pill click to open Network settings, got show=%v tab=%v", ctrl.State().ShowSettingsModal, ctrl.State().SettingsTab)
+	if !ctrl.State().Overlays.ShowSettingsModal || ctrl.State().Overlays.SettingsTab != SettingsTabNetwork {
+		t.Fatalf("expected Mesh pill click to open Network settings, got show=%v tab=%v", ctrl.State().Overlays.ShowSettingsModal, ctrl.State().Overlays.SettingsTab)
 	}
 }
 
@@ -810,7 +810,7 @@ func TestStudioHeadlessToolTimelineCleanSummaryAndExpand(t *testing.T) {
 	br := newFakeBridge()
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 
-	ctrl.State().ComposerText = "写个密码生成器并运行"
+	ctrl.State().Composer.Text = "写个密码生成器并运行"
 	studioClickHit(t, driver, "发送消息")
 	tid := ctrl.State().ActiveThreadID
 
@@ -875,15 +875,15 @@ func TestStudioHeadlessProjectDialogBrowseFolderPicker(t *testing.T) {
 	studioClickHit(t, driver, "新建项目")
 	// 1st browse: user cancels OS dialog -> no error shown, path stays empty.
 	studioClickHit(t, driver, "选择项目目录")
-	waitStudio(t, driver, func() bool { return !ctrl.State().NewProjPicking && pickCalls == 1 }, "first picker cancel")
-	if ctrl.State().NewProjError != "" || ctrl.State().NewProjPath != "" {
-		t.Fatalf("expected clean state after cancel, got err=%q path=%q", ctrl.State().NewProjError, ctrl.State().NewProjPath)
+	waitStudio(t, driver, func() bool { return !ctrl.State().NewProj.Picking && pickCalls == 1 }, "first picker cancel")
+	if ctrl.State().NewProj.Error != "" || ctrl.State().NewProj.Path != "" {
+		t.Fatalf("expected clean state after cancel, got err=%q path=%q", ctrl.State().NewProj.Error, ctrl.State().NewProj.Path)
 	}
 
 	// 2nd browse: user picks folder -> fills path and auto-fills project name.
 	studioClickHit(t, driver, "选择项目目录")
-	waitStudio(t, driver, func() bool { return ctrl.State().NewProjPath == pickedDir }, "picked folder populated")
-	if ctrl.State().NewProjName == "" {
+	waitStudio(t, driver, func() bool { return ctrl.State().NewProj.Path == pickedDir }, "picked folder populated")
+	if ctrl.State().NewProj.Name == "" {
 		t.Fatal("expected project name auto-filled from picked directory basename")
 	}
 }
@@ -936,7 +936,7 @@ func TestStudioHeadlessSidebarThreadHoverMenuRenamePinFork(t *testing.T) {
 	// Rename inline via menu + save check button.
 	ctrl.PostUI(func() {
 		ctrl.startRenameThread(ctrl.State().Threads[0])
-		ctrl.State().RenameThreadInput = "已改名会话"
+		ctrl.State().Overlays.RenameThreadInput = "已改名会话"
 	})
 	studioClickHit(t, driver, "保存会话重命名 "+older.ID)
 	if ctrl.State().Threads[0].Title != "已改名会话" {
@@ -960,7 +960,7 @@ func TestStudioHeadlessPermissionAllowDisappearsAndShowsProgress(t *testing.T) {
 	br := newFakeBridge()
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 
-	ctrl.State().ComposerText = "检查 C 盘容量"
+	ctrl.State().Composer.Text = "检查 C 盘容量"
 	studioClickHit(t, driver, "发送消息")
 	tid := ctrl.State().ActiveThreadID
 
@@ -1026,7 +1026,7 @@ func TestStudioHeadlessInterleavedTurnSegmentsOrderAndReplay(t *testing.T) {
 	br := newFakeBridge()
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 
-	ctrl.State().ComposerText = "排查并修复配置"
+	ctrl.State().Composer.Text = "排查并修复配置"
 	studioClickHit(t, driver, "发送消息")
 	tid := ctrl.State().ActiveThreadID
 
@@ -1213,7 +1213,7 @@ func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
 	if got := sentCount(); got != 0 {
 		t.Fatalf("expected 0 sends after Shift+Enter, got %d", got)
 	}
-	if got := ctrl.State().ComposerText; got != "第一行\n第二行" {
+	if got := ctrl.State().Composer.Text; got != "第一行\n第二行" {
 		t.Fatalf("expected multiline draft %q, got %q", "第一行\n第二行", got)
 	}
 
@@ -1240,7 +1240,7 @@ func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
 	if !strings.Contains(firstSent, "第一行\n第二行") {
 		t.Fatalf("expected sent prompt to contain multiline text, got %q", firstSent)
 	}
-	if got := ctrl.State().ComposerText; got != "" {
+	if got := ctrl.State().Composer.Text; got != "" {
 		t.Fatalf("expected empty composer after send, got %q", got)
 	}
 	if !ctrl.State().RunningThreads[th.ID] {
@@ -1260,7 +1260,7 @@ func TestStudioHeadlessComposerEnterSendsAndShiftEnterNewline(t *testing.T) {
 	if got := sentCount(); got != 1 {
 		t.Fatalf("expected no concurrent send while running, got %d", got)
 	}
-	if got := ctrl.State().ComposerText; got != "运行中草稿" {
+	if got := ctrl.State().Composer.Text; got != "运行中草稿" {
 		t.Fatalf("expected running draft preserved without newline, got %q", got)
 	}
 }
@@ -1317,14 +1317,14 @@ func TestStudioHeadlessComposerAttachmentsUploadRemoveDropAndSend(t *testing.T) 
 
 	// 2. Click '+' button -> attaches both image and text file.
 	studioClickHit(t, driver, "添加文件或图片")
-	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 2 }, "pick 2 files")
+	waitStudio(t, driver, func() bool { return len(ctrl.State().Composer.Attachments) == 2 }, "pick 2 files")
 	if !studioHasText(driver, "ui_bug.png") || !studioHasText(driver, "notes.txt") {
 		t.Fatal("expected attachment pills rendered in composer")
 	}
 
 	// 3. Remove notes.txt via chip X button.
 	studioClickHit(t, driver, "移除附件 notes.txt")
-	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 1 }, "remove notes.txt")
+	waitStudio(t, driver, func() bool { return len(ctrl.State().Composer.Attachments) == 1 }, "remove notes.txt")
 
 	// 4. Send image-only message (empty text) via Send button.
 	studioClickHit(t, driver, "发送消息")
@@ -1334,8 +1334,8 @@ func TestStudioHeadlessComposerAttachmentsUploadRemoveDropAndSend(t *testing.T) 
 		t.Fatalf("unexpected image-only send payload: text=%q atts=%+v", gotText, gotAtts)
 	}
 	mu.Unlock()
-	if len(ctrl.State().ComposerAttachments) != 0 {
-		t.Fatalf("expected composer attachments cleared after send, got %d", len(ctrl.State().ComposerAttachments))
+	if len(ctrl.State().Composer.Attachments) != 0 {
+		t.Fatalf("expected composer attachments cleared after send, got %d", len(ctrl.State().Composer.Attachments))
 	}
 	if !ctrl.State().RunningThreads[th.ID] {
 		t.Fatal("expected thread marked running after image-only send")
@@ -1363,9 +1363,9 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 	if ok, err := driver.Drop(gfx.FileDropEvent{Phase: gfx.FileDropDrop, X: 400, Y: 400, Paths: []string{droppedFile, nestedDir}}); err != nil || !ok {
 		t.Fatalf("expected FileDropDrop accepted, ok=%v err=%v", ok, err)
 	}
-	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 1 }, "dropped file attached")
-	if len(ctrl.State().ComposerAttachments) != 1 || ctrl.State().ComposerAttachments[0].Name != "design.txt" {
-		t.Fatalf("expected only design.txt attached (subdir skipped), got %+v", ctrl.State().ComposerAttachments)
+	waitStudio(t, driver, func() bool { return len(ctrl.State().Composer.Attachments) == 1 }, "dropped file attached")
+	if len(ctrl.State().Composer.Attachments) != 1 || ctrl.State().Composer.Attachments[0].Name != "design.txt" {
+		t.Fatalf("expected only design.txt attached (subdir skipped), got %+v", ctrl.State().Composer.Attachments)
 	}
 
 	// 2. Focus composer and paste screenshot via Ctrl+V / Cmd+V.
@@ -1377,12 +1377,12 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 	if handled, err := driver.Shortcut('v'); err != nil || !handled {
 		t.Fatalf("paste screenshot shortcut: handled=%v err=%v", handled, err)
 	}
-	waitStudio(t, driver, func() bool { return len(ctrl.State().ComposerAttachments) == 2 }, "pasted screenshot attached")
-	if len(ctrl.State().ComposerAttachments) != 2 || ctrl.State().ComposerAttachments[1].Kind != "image" {
-		t.Fatalf("expected pasted screenshot attached, got %+v", ctrl.State().ComposerAttachments)
+	waitStudio(t, driver, func() bool { return len(ctrl.State().Composer.Attachments) == 2 }, "pasted screenshot attached")
+	if len(ctrl.State().Composer.Attachments) != 2 || ctrl.State().Composer.Attachments[1].Kind != "image" {
+		t.Fatalf("expected pasted screenshot attached, got %+v", ctrl.State().Composer.Attachments)
 	}
-	if !strings.HasPrefix(ctrl.State().ComposerAttachments[1].Path, st.AttachmentsDir()) {
-		t.Fatalf("expected pasted screenshot saved under %s, got %s", st.AttachmentsDir(), ctrl.State().ComposerAttachments[1].Path)
+	if !strings.HasPrefix(ctrl.State().Composer.Attachments[1].Path, st.AttachmentsDir()) {
+		t.Fatalf("expected pasted screenshot saved under %s, got %s", st.AttachmentsDir(), ctrl.State().Composer.Attachments[1].Path)
 	}
 
 	// 3. Normal text paste continues to work when clipboard holds text.
@@ -1391,8 +1391,8 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 		t.Fatalf("paste text shortcut: handled=%v err=%v", handled, err)
 	}
 	_ = driver.Pump()
-	if ctrl.State().ComposerText != "pasted text" {
-		t.Fatalf("expected normal text paste intact, got %q", ctrl.State().ComposerText)
+	if ctrl.State().Composer.Text != "pasted text" {
+		t.Fatalf("expected normal text paste intact, got %q", ctrl.State().Composer.Text)
 	}
 }
 
@@ -1433,17 +1433,17 @@ func TestStudioHeadlessRemoteConnectPillAndComputePopoverEntry(t *testing.T) {
 
 	// 4. Open Compute Selector Popover and click footer "+ 连接其他电脑 / 共享给好友" entry.
 	ctrl.PostUI(func() {
-		ctrl.State().ShowComputePopover = true
+		ctrl.State().Overlays.ShowComputePopover = true
 	})
 	if !studioHasText(driver, "+ 连接其他电脑 / 共享给好友") || !studioHasText(driver, "去配置 →") {
 		t.Fatal("expected remote device connect footer inside compute selector popover")
 	}
 	studioClickHit(t, driver, "弹窗底部连接远程设备")
-	if ctrl.State().ShowComputePopover {
+	if ctrl.State().Overlays.ShowComputePopover {
 		t.Fatal("expected compute popover closed after clicking remote connect footer")
 	}
-	if !ctrl.State().ShowSettingsModal || ctrl.State().SettingsTab != SettingsTabNetwork {
-		t.Fatalf("expected Remote Connect settings modal open, got show=%v tab=%v", ctrl.State().ShowSettingsModal, ctrl.State().SettingsTab)
+	if !ctrl.State().Overlays.ShowSettingsModal || ctrl.State().Overlays.SettingsTab != SettingsTabNetwork {
+		t.Fatalf("expected Remote Connect settings modal open, got show=%v tab=%v", ctrl.State().Overlays.ShowSettingsModal, ctrl.State().Overlays.SettingsTab)
 	}
 	if !studioHasText(driver, "远程设备连接") || !studioHasText(driver, "一键浏览器登录") {
 		t.Fatal("expected Remote Connection view rendered inside Studio settings modal")
@@ -1539,7 +1539,7 @@ func TestStudioHeadlessFreshEmptyRailOnboardingScanSyncLoginAndPersist(t *testin
 
 	// 3. Attempting to enable before syncing Codex is blocked with clear inline error.
 	studioClickHit(t, driver, "确认启用选中 Agent")
-	if !ctrl.State().ShowAddAgentDlg {
+	if !ctrl.State().Overlays.ShowAddAgentDlg {
 		t.Fatal("expected modal to stay open when Codex is not account-ready")
 	}
 	if !studioHasText(driver, "请先完成「Codex」的账号同步或登录再启用") {
@@ -1554,7 +1554,7 @@ func TestStudioHeadlessFreshEmptyRailOnboardingScanSyncLoginAndPersist(t *testin
 	}, "codex account sync ready")
 
 	studioClickHit(t, driver, "确认启用选中 Agent")
-	if ctrl.State().ShowAddAgentDlg {
+	if ctrl.State().Overlays.ShowAddAgentDlg {
 		t.Fatalf("expected modal closed after enabling, err=%q", ctrl.State().AgentMgr.ErrorText)
 	}
 	if !studioHasHit(driver, "Agent Claude Code") || !studioHasHit(driver, "Agent Codex") {
@@ -1636,14 +1636,14 @@ func TestStudioHeadlessAgentManagerOAuthLoginAndCustomACP(t *testing.T) {
 	studioClickHit(t, driver, "登录账号 codex")
 	waitStudio(t, driver, func() bool {
 		st, _ := ctrl.agentAccountStatusInManager(BuiltinAgents()[1])
-		return st == agentAcctReady && ctrl.State().AgentMgr.OAuth == nil
+		return st == agentAcctReady && ctrl.State().AgentMgr.OAuth.Active == nil
 	}, "codex oauth completion")
 
 	// Expand custom ACP section and add OpenCode.
 	studioClickHit(t, driver, "展开自定义 ACP 命令")
-	ctrl.State().NewAgentName = "OpenCode"
-	ctrl.State().NewAgentCommand = "opencode"
-	ctrl.State().NewAgentArgs = "acp"
+	ctrl.State().AgentMgr.CustomForm.Name = "OpenCode"
+	ctrl.State().AgentMgr.CustomForm.Command = "opencode"
+	ctrl.State().AgentMgr.CustomForm.Args = "acp"
 	studioClickHit(t, driver, "添加至左侧栏")
 	if !studioHasText(driver, "OpenCode") {
 		t.Fatal("expected newly added OpenCode custom ACP agent visible in modal")
@@ -1731,7 +1731,7 @@ func TestStudioHeadlessLegacyUpgradeAutoMigration(t *testing.T) {
 	studioClickHit(t, driver3, "勾选 Agent codex")
 	studioClickHit(t, driver3, "确认启用选中 Agent")
 
-	if ctrl3.State().ShowAddAgentDlg {
+	if ctrl3.State().Overlays.ShowAddAgentDlg {
 		t.Fatalf("expected modal closed cleanly after unchecking uninstalled codex, err=%q", ctrl3.State().AgentMgr.ErrorText)
 	}
 	if ctrl3.State().isAgentEnabled("codex") || ctrl3.State().ActiveThreadID != "" {
@@ -1846,7 +1846,7 @@ func TestStudioHeadlessLendingReserveBoundsAlignedWithConfig(t *testing.T) {
 
 	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
 	ctrl.PostUI(func() {
-		ctrl.State().ShowLendingDrawer = true
+		ctrl.State().Overlays.ShowLendingDrawer = true
 	})
 	_ = driver.Pump()
 

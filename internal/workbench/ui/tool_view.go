@@ -11,49 +11,6 @@ import (
 	"embermesh/internal/workbench/harness"
 )
 
-// IconFileText is a compact Lucide-style document stroke icon for file read/write steps.
-var IconFileText = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.8,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
-	Commands: []gfx.PathCommand{
-		gfx.MoveTo(14.5, 2.5),
-		gfx.LineTo(6.5, 2.5),
-		gfx.CubicTo(5.4, 2.5, 4.5, 3.4, 4.5, 4.5),
-		gfx.LineTo(4.5, 19.5),
-		gfx.CubicTo(4.5, 20.6, 5.4, 21.5, 6.5, 21.5),
-		gfx.LineTo(17.5, 21.5),
-		gfx.CubicTo(18.6, 21.5, 19.5, 20.6, 19.5, 19.5),
-		gfx.LineTo(19.5, 7.5),
-		gfx.ClosePath(),
-		gfx.MoveTo(14.0, 2.5),
-		gfx.LineTo(14.0, 8.0),
-		gfx.LineTo(19.5, 8.0),
-		gfx.MoveTo(8.5, 13.0),
-		gfx.LineTo(15.5, 13.0),
-		gfx.MoveTo(8.5, 17.0),
-		gfx.LineTo(13.5, 17.0),
-	},
-}
-
-// IconSearch is a compact Lucide-style magnifying glass stroke icon for search/grep steps.
-var IconSearch = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.85,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
-	Commands: []gfx.PathCommand{
-		gfx.MoveTo(11.0, 3.5),
-		gfx.CubicTo(15.14, 3.5, 18.5, 6.86, 18.5, 11.0),
-		gfx.CubicTo(18.5, 15.14, 15.14, 18.5, 11.0, 18.5),
-		gfx.CubicTo(6.86, 18.5, 3.5, 15.14, 3.5, 11.0),
-		gfx.CubicTo(3.5, 6.86, 6.86, 3.5, 11.0, 3.5),
-		gfx.MoveTo(20.5, 20.5),
-		gfx.LineTo(16.65, 16.65),
-	},
-}
-
 type toolVisualMeta struct {
 	icon       gfx.Icon
 	verb       string
@@ -79,13 +36,13 @@ func resolveToolVisualMeta(tool *ToolCardItem) (toolVisualMeta, string, string) 
 	case "shell":
 		return toolVisualMeta{icon: emui.IconTerminal, verb: "运行", inputTitle: "命令"}, target, rawIn
 	case "write":
-		return toolVisualMeta{icon: IconPencil, verb: "写入", inputTitle: "写入内容"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconPencil, verb: "写入", inputTitle: "写入内容"}, target, rawIn
 	case "edit":
-		return toolVisualMeta{icon: IconPencil, verb: "编辑", inputTitle: "修改内容"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconPencil, verb: "编辑", inputTitle: "修改内容"}, target, rawIn
 	case "read":
-		return toolVisualMeta{icon: IconFileText, verb: "读取", inputTitle: "目标路径"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconFileText, verb: "读取", inputTitle: "目标路径"}, target, rawIn
 	case "search":
-		return toolVisualMeta{icon: IconSearch, verb: "搜索", inputTitle: "检索条件"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconSearch, verb: "搜索", inputTitle: "检索条件"}, target, rawIn
 	case "web":
 		return toolVisualMeta{icon: emui.IconNetwork, verb: "联网", inputTitle: "请求目标"}, target, rawIn
 	case "mcp":
@@ -96,13 +53,13 @@ func resolveToolVisualMeta(tool *ToolCardItem) (toolVisualMeta, string, string) 
 		if verb == "" {
 			verb = "MCP"
 		}
-		return toolVisualMeta{icon: IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
 	default:
 		verb := strings.TrimSpace(tool.ToolName)
 		if verb == "" {
 			verb = "调用工具"
 		}
-		return toolVisualMeta{icon: IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
+		return toolVisualMeta{icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
 	}
 }
 
@@ -110,10 +67,7 @@ func formatToolDuration(ms int64) string {
 	if ms <= 0 {
 		return ""
 	}
-	if ms < 1000 {
-		return fmt.Sprintf("%dms", ms)
-	}
-	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+	return emui.FormatDurationMs(ms)
 }
 
 func (c *StudioController) renderToolTimeline(sp StudioPalette, msg *ChatMessage) {

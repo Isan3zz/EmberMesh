@@ -6,9 +6,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"embermesh/internal/cpa"
 	emui "embermesh/internal/ui"
 	"embermesh/internal/workbench/domain"
 	"embermesh/internal/workbench/harness"
@@ -181,7 +183,7 @@ func TestDiffPanelDeferredRevealAppliedOnUIThread(t *testing.T) {
 		},
 	})
 	ctrl.PostUI(func() {
-		ctrl.State().DiffOpen = true
+		ctrl.State().Panels.DiffOpen = true
 		ctrl.State().AgentRailInitialized = true
 		ctrl.State().EnabledAgentKinds = []string{"claude"}
 		ctrl.State().ActiveAgentKind = "claude"
@@ -355,9 +357,9 @@ func TestDynamicWorkspaceSplitterBoundsAndPersist(t *testing.T) {
 	ctrl := NewStudioController(newFakeBridge(), st, StudioHooks{})
 	defer ctrl.Close()
 
-	ctrl.State().SidebarOpen = true
-	ctrl.State().DiffOpen = true
-	ctrl.State().TerminalOpen = true
+	ctrl.State().Panels.SidebarOpen = true
+	ctrl.State().Panels.DiffOpen = true
+	ctrl.State().Panels.TerminalOpen = true
 
 	// Simulate layout pass on a 1920x1080 display.
 	ctrl.syncWorkspaceLayoutBounds(1920, 1080)
@@ -394,39 +396,121 @@ func TestDynamicWorkspaceSplitterBoundsAndPersist(t *testing.T) {
 }
 
 func TestAgentManagerCopyTimersCancelledOnClose(t *testing.T) {
-	ctrl := NewStudioController(newFakeBridge(), nil, StudioHooks{})
-	ctrl.State().AgentMgr.OAuthCopiedURL = true
-	ctrl.State().AgentMgr.OAuthCopiedCode = true
-	ctrl.armOAuthCopyURLReset()
-	ctrl.armOAuthCopyCodeReset()
+	ctrl, driver := openHeadlessStudioRaw(t, newFakeBridge(), nil, StudioHooks{})
+	oauth := ctrl.State().AgentMgr.OAuth
+	if oauth == nil {
+		t.Fatal("expected AgentMgr.OAuth controller initialized")
+	}
 
-	ctrl.oauthMu.Lock()
-	hasBoth := ctrl.oauthCopyURLTimer != nil && ctrl.oauthCopyCodeTimer != nil
-	ctrl.oauthMu.Unlock()
-	if !hasBoth {
-		t.Fatal("expected both copy timers tracked")
+	var lateChanges atomic.Int32
+	origOnChange := oauth.OnChange
+	oauth.OnChange = func() {
+		lateChanges.Add(1)
+		if origOnChange != nil {
+			origOnChange()
+		}
+	}
+	oauth.SetClipboard = func(string) error { return nil }
+	oauth.SetCopyResetDelay(30 * time.Millisecond)
+
+	oauth.Active = &cpa.OAuthStartResult{
+		Provider: "codex",
+		URL:      "https://auth.example.com/copy-test",
+		UserCode: "ABCD-1234",
+		State:    "state_copy_1",
+	}
+	oauth.CopyURL()
+	oauth.CopyCode()
+	if !oauth.CopiedURL || !oauth.CopiedCode {
+		t.Fatalf("expected both CopiedURL and CopiedCode true after copy, got url=%v code=%v", oauth.CopiedURL, oauth.CopiedCode)
 	}
 
 	ctrl.closeAgentManagerModal()
-	ctrl.oauthMu.Lock()
-	cleared := ctrl.oauthCopyURLTimer == nil && ctrl.oauthCopyCodeTimer == nil
-	ctrl.oauthMu.Unlock()
-	if !cleared {
-		t.Fatal("expected copy timers stopped and cleared on closeAgentManagerModal")
+	if oauth.CopiedURL || oauth.CopiedCode || oauth.Active != nil {
+		t.Fatalf("expected OAuth copy flags and active flow reset on closeAgentManagerModal, got url=%v code=%v active=%v",
+			oauth.CopiedURL, oauth.CopiedCode, oauth.Active != nil)
 	}
-	if ctrl.State().AgentMgr.OAuthCopiedURL || ctrl.State().AgentMgr.OAuthCopiedCode {
-		t.Fatal("expected OAuthCopied flags reset on modal close")
+	lateChanges.Store(0)
+	time.Sleep(60 * time.Millisecond)
+	_ = driver.Pump()
+	if n := lateChanges.Load(); n != 0 {
+		t.Fatalf("expected 0 late copy timer callbacks after closeAgentManagerModal, got %d", n)
 	}
 
-	// Re-arm and verify Close() also stops them cleanly.
-	ctrl.armOAuthCopyURLReset()
-	ctrl.armOAuthCopyCodeReset()
+	// Re-arm copy timers and verify StudioController.Close() also cancels them cleanly.
+	oauth.Active = &cpa.OAuthStartResult{
+		Provider: "codex",
+		URL:      "https://auth.example.com/copy-test-2",
+		UserCode: "EFGH-5678",
+		State:    "state_copy_2",
+	}
+	oauth.CopyURL()
+	oauth.CopyCode()
+	if !oauth.CopiedURL || !oauth.CopiedCode {
+		t.Fatal("expected both copy flags re-armed")
+	}
+	lateChanges.Store(0)
 	ctrl.Close()
-	ctrl.oauthMu.Lock()
-	clearedOnClose := ctrl.oauthCopyURLTimer == nil && ctrl.oauthCopyCodeTimer == nil
-	ctrl.oauthMu.Unlock()
-	if !clearedOnClose {
-		t.Fatal("expected copy timers stopped and cleared on StudioController.Close()")
+	time.Sleep(60 * time.Millisecond)
+	_ = driver.Pump()
+	if n := lateChanges.Load(); n != 0 {
+		t.Fatalf("expected 0 late copy timer callbacks after StudioController.Close(), got %d", n)
+	}
+	if !oauth.CopiedURL || !oauth.CopiedCode {
+		t.Fatal("expected cancelled copy timers not to flip copy flags after StudioController.Close()")
+	}
+}
+
+func TestOverlayStateHelpersAndStudioPaletteCache(t *testing.T) {
+	var ov OverlayState
+	if ov.HasOpenPopover() || ov.HasBlockingModal() {
+		t.Fatal("zero OverlayState must report no open popovers or blocking modals")
+	}
+
+	fam := ModelFamilyOption{BaseID: "claude-opus-4-7"}
+	ov.ShowComputePopover = true
+	ov.ComputeEffortSubOpen = true
+	ov.ComputeEffortNodeKey = "self"
+	ov.ComputeEffortFamily = &fam
+	ov.EditingAliasNodeID = "self"
+	ov.EditingAliasInput = "My-Mac"
+	ov.ShowPermissionPopover = true
+	ov.ShowProjectMenu = true
+	ov.ShowBranchMenu = true
+	ov.ThreadMenuID = "thr_1"
+	ov.ThreadMenuOpen = true
+	ov.RenamingThreadID = "thr_1"
+	if !ov.HasOpenPopover() {
+		t.Fatal("expected HasOpenPopover true")
+	}
+	ov.CloseAllPopovers()
+	if ov.HasOpenPopover() || ov.ComputeEffortSubOpen || ov.ComputeEffortFamily != nil || ov.EditingAliasNodeID != "" {
+		t.Fatalf("expected CloseAllPopovers to clear all transient popover state, got %+v", ov)
+	}
+
+	ov.ShowSettingsModal = true
+	if !ov.HasBlockingModal() {
+		t.Fatal("expected HasBlockingModal true when ShowSettingsModal is set")
+	}
+	ov.ShowSettingsModal = false
+	ov.PendingCompliance = &ComplianceRequest{}
+	if !ov.HasBlockingModal() {
+		t.Fatal("expected HasBlockingModal true when PendingCompliance is set")
+	}
+
+	for _, isDark := range []bool{true, false} {
+		_, pal := emui.BuildTheme(isDark)
+		cached := StudioPaletteFor(pal)
+		rebuilt := BuildStudioPalette(pal)
+		if cached != rebuilt {
+			t.Fatalf("StudioPaletteFor(isDark=%v) diverged from BuildStudioPalette", isDark)
+		}
+		if cached.BgApp != pal.BgCanvas || cached.BgCode != pal.CodeBlockBg ||
+			cached.Ink1 != pal.TextPrimary || cached.BtnPrimaryBg != pal.PrimaryBtnBg ||
+			cached.BtnPrimaryFg != pal.PrimaryBtnFg || cached.AccEmerald != pal.EmeraldText ||
+			cached.AccSky != pal.SkyDot || cached.AccViolet != pal.VioletDot {
+			t.Fatalf("StudioPalette(isDark=%v) did not derive shared tokens from EmberPalette", isDark)
+		}
 	}
 }
 
