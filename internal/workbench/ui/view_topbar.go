@@ -33,7 +33,7 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 						ui.Icon(pal.BrandIcon).Size(15, 15)
 					})
 				ui.Text("EmberMesh").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-				ui.Text("/").FontSize(12).Color(sp.Ink4)
+				ui.Text("/").FontSize(12.5).Color(sp.Ink4)
 				ui.Text(ag.Name).FontSize(12.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 
 				if snap != nil && len(snap.PendingComplianceNodeIDs) > 0 {
@@ -100,7 +100,7 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 		})
 		if meta != "" {
 			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
-			ui.Text(meta).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text(meta).FontSize(11.5).Color(sp.Ink3)
 		}
 	})
 	if btn.Clicked() {
@@ -163,7 +163,7 @@ func (c *StudioController) renderLendingCapsule(sp StudioPalette) {
 		emui.StatusDot(6, dotCol)
 		ui.Text(label).FontSize(11.5).Color(sp.Ink2)
 		if activeStreams > 0 {
-			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccSky)
+			ui.Text(fmt.Sprintf("%d/%d", activeStreams, maxStreams)).FontSize(11.5).Color(sp.AccSky)
 		}
 	})
 	if btn.Clicked() {

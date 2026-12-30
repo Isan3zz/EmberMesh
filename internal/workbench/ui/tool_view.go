@@ -202,10 +202,12 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 	hdr.Children(func() {
 		ui.Row().Grow(1).Items(ui.Center).Gap(7).Clip().Children(func() {
 			ui.Icon(meta.icon).Size(13, 13).Color(iconCol).Shrink(0)
-			ui.Text(meta.verb).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Shrink(0)
-			if target != "" {
-				ui.Text(target).Grow(1).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2).Ellipsis()
-			}
+			ui.Row().Grow(1).Items(ui.Baseline).Gap(7).Clip().Children(func() {
+				ui.Text(meta.verb).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Shrink(0)
+				if target != "" {
+					ui.Text(target).Grow(1).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2).Ellipsis()
+				}
+			})
 		})
 		ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			if !tool.Done {
@@ -216,7 +218,7 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 				ui.Icon(emui.IconCheck).Size(11.5, 11.5).Color(sp.AccEmerald)
 			}
 			if dur := formatToolDuration(tool.DurationMs); dur != "" {
-				ui.Text(dur).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+				ui.Text(dur).FontSize(11.5).Color(sp.Ink3)
 			}
 			chev := emui.IconChevronRight
 			chevCol := sp.Ink4
