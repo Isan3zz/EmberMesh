@@ -88,6 +88,7 @@ type UIState struct {
 	NetCrossProtoLast bool
 	NetShowAdvanced   bool
 	NetSaving         bool
+	NetLoggingOut     bool
 	NetMsg            string
 	NetMsgOK          bool
 	NetCopiedHost     bool

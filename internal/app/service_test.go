@@ -33,19 +33,6 @@ func makeTinyPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestRenderTrayIconWithBadge(t *testing.T) {
-	base := makeTinyPNG(t)
-	for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
-		out := RenderTrayIconWithBadge(base, st)
-		if len(out) == 0 {
-			t.Fatalf("empty output for state %d", st)
-		}
-		if _, err := png.Decode(bytes.NewReader(out)); err != nil {
-			t.Fatalf("invalid png output for state %d: %v", st, err)
-		}
-	}
-}
-
 func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

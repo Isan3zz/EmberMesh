@@ -24,6 +24,22 @@ func TestSanitizeHostname(t *testing.T) {
 	}
 }
 
+func TestResolveUserAccountLabel(t *testing.T) {
+	users := map[tailcfg.UserID]tailcfg.UserProfile{
+		10: {ID: 10, LoginName: "hyc@outlook.com", DisplayName: "HYC"},
+		11: {ID: 11, DisplayName: "Only Display"},
+	}
+	if got := resolveUserAccountLabel(users, 10); got != "hyc@outlook.com" {
+		t.Fatalf("expected LoginName, got %q", got)
+	}
+	if got := resolveUserAccountLabel(users, 11); got != "Only Display" {
+		t.Fatalf("expected DisplayName fallback, got %q", got)
+	}
+	if got := resolveUserAccountLabel(users, 0); got != "" {
+		t.Fatalf("expected empty for zero uid, got %q", got)
+	}
+}
+
 func TestProxyIsolationUpdate(t *testing.T) {
 	if err := InitMeshProxyIsolation(""); err != nil {
 		t.Fatalf("InitMeshProxyIsolation failed: %v", err)

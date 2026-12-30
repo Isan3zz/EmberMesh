@@ -57,19 +57,6 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 		}
 	}
 
-	badgeState := TrayStateHealthy
-	if len(snap.ActiveStreams) > 0 {
-		badgeState = TrayStateBorrowing
-	} else if !effectiveIsSelf {
-		badgeState = TrayStateRemoteQuota
-	} else if snap.MeshState == "NeedsLogin" {
-		badgeState = TrayStateWarning
-	} else if bestPct >= 0 && bestPct <= 15 {
-		badgeState = TrayStateCritical
-	} else if bestPct >= 0 && bestPct <= 40 {
-		badgeState = TrayStateWarning
-	}
-
 	iconGlyph := "💻"
 	sourceLabel := "本机"
 	if !effectiveIsSelf {
@@ -118,8 +105,7 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 	if s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0 {
 		baseIcon = s.lightTrayIcon
 	}
-	iconBytes := RenderTrayIconWithBadge(baseIcon, badgeState)
-	s.hooks.UpdateTray(label, tooltip, iconBytes)
+	s.hooks.UpdateTray(label, tooltip, baseIcon)
 }
 
 func formatTraySplitSummary(snap *MeshSnapshot) string {

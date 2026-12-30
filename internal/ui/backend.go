@@ -16,7 +16,6 @@ type TrayBackend interface {
 	Start(ctx context.Context) error
 	Shutdown() error
 	RefreshTrayUI()
-	SetMiniMode(mini bool)
 	SetWindowPinned(pinned bool)
 	HideToTray()
 }
@@ -32,7 +31,6 @@ type embeddedBackendAdapter struct {
 func (embeddedBackendAdapter) Start(context.Context) error { return nil }
 func (embeddedBackendAdapter) Shutdown() error             { return nil }
 func (embeddedBackendAdapter) RefreshTrayUI()              {}
-func (embeddedBackendAdapter) SetMiniMode(bool)            {}
 func (embeddedBackendAdapter) SetWindowPinned(bool)        {}
 func (embeddedBackendAdapter) HideToTray()                 {}
 

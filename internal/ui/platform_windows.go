@@ -260,26 +260,6 @@ func computeTrayPopoverPosition(winW, winH int, windowTitle string) (x, y int, o
 	return x, y, true
 }
 
-// clampWindowToWorkArea keeps an expanded window (e.g. 292x72 -> 380x560) strictly inside the monitor's work area.
-func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, windowTitle string) (x, y int) {
-	var pt winPoint
-	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	// Project logical origin back to physical monitor lookup using cursor monitor scale as initial estimate.
-	_, _, _, _, _, _, _, estScale, ok := monitorLogicalWorkArea(pt, windowTitle)
-	if !ok || estScale <= 0 {
-		estScale = 1.0
-	}
-	probe := winPoint{
-		X: int32(math.Round(float64(curLogicalX+16) * estScale)),
-		Y: int32(math.Round(float64(curLogicalY+16) * estScale)),
-	}
-	workX, workY, workW, workH, _, _, _, _, ok := monitorLogicalWorkArea(probe, windowTitle)
-	if !ok || workW <= 0 || workH <= 0 {
-		return curLogicalX, curLogicalY
-	}
-	return clampBox(curLogicalX, curLogicalY, winW, winH, workX, workY, workW, workH, 6)
-}
-
 func clampBox(x, y, w, h, workX, workY, workW, workH, margin int) (int, int) {
 	if x+w > workX+workW-margin {
 		x = workX + workW - w - margin

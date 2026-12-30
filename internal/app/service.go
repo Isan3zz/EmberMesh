@@ -43,7 +43,6 @@ type RuntimeHooks struct {
 	UpdateTray         func(label, tooltip string, icon []byte)
 	IsLightTraySurface func() bool
 	OpenURL            func(rawURL string) error
-	SetMiniMode        func(mini bool)
 	SetPinned          func(pinned bool)
 	HideWindow         func()
 }
@@ -62,6 +61,7 @@ type MeshSnapshot struct {
 	GatewayRunning           bool                                  `json:"gateway_running"`
 	RuntimeError             string                                `json:"runtime_error,omitempty"`
 	MeshState                string                                `json:"mesh_state"`
+	MeshAccount              string                                `json:"mesh_account,omitempty"`
 	MeshAuthURL              string                                `json:"mesh_auth_url,omitempty"`
 	ThemeMode                string                                `json:"theme_mode"`
 	RoutingMode              string                                `json:"routing_mode"`
@@ -71,7 +71,6 @@ type MeshSnapshot struct {
 	PendingComplianceNodeIDs []string                              `json:"pending_compliance_node_ids,omitempty"`
 	KeepAwake                bool                                  `json:"keep_awake"`
 	WindowPinned             bool                                  `json:"window_pinned"`
-	MiniMode                 bool                                  `json:"mini_mode"`
 	Self                     quota.PeerNode                        `json:"self"`
 	Peers                    []quota.PeerNode                      `json:"peers"`
 	ActiveStreams            []quota.ActiveStreamInfo              `json:"active_streams"`
@@ -142,7 +141,6 @@ type AppService struct {
 	statsDirty         bool
 	statsFlushTimer    *time.Timer
 	windowPinned       bool
-	miniMode           bool
 	outboundSeq        uint64
 	outboundInFlight   map[uint64]outboundInFlightEntry
 	outboundRecords    []quota.OutboundRecord
@@ -1081,6 +1079,23 @@ func (s *AppService) StartTailscaleLogin(openBrowser bool) (string, error) {
 	return authURL, nil
 }
 
+func (s *AppService) LogoutTailscale() error {
+	node := s.runtimeNode()
+	if node == nil {
+		return errors.New("mesh node unavailable")
+	}
+	if s.inbound != nil {
+		s.inbound.KillAllStreams()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := node.Logout(ctx); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
 func (s *AppService) StartProviderOAuth(provider string, openBrowser bool) (*cpa.OAuthStartResult, error) {
 	eng := s.runtimeEngine()
 	if eng == nil {
@@ -1360,16 +1375,6 @@ func (s *AppService) ApplyAgentConfig(agentType string) (*agentcfg.ApplyResult, 
 	return res, nil
 }
 
-func (s *AppService) SetMiniMode(mini bool) {
-	s.mu.Lock()
-	s.miniMode = mini
-	s.mu.Unlock()
-	if s.hooks != nil && s.hooks.SetMiniMode != nil {
-		s.hooks.SetMiniMode(mini)
-	}
-	s.emitMeshSnapshot()
-}
-
 func (s *AppService) SetWindowPinned(pinned bool) {
 	s.mu.Lock()
 	s.windowPinned = pinned
@@ -1527,6 +1532,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	now := time.Now()
 
 	meshState := "Offline"
+	meshAccount := ""
 	authURL := ""
 	selfNodeID := "self"
 	selfHost := "local"
@@ -1534,6 +1540,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 
 	if node := s.runtimeNode(); node != nil {
 		meshState, authURL, selfNodeID, selfHost, selfIP = node.State()
+		meshAccount = node.Account()
 	}
 	rawPeers := s.currentPeers()
 	s.migrateLegacyApprovedHostnames(rawPeers)
@@ -1600,7 +1607,6 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	gwReady := s.gatewayReady
 	cpaExitErr := s.cpaExitErr
 	pinned := s.windowPinned
-	mini := s.miniMode
 	var lastFO *quota.FailoverEvent
 	if s.lastFailover != nil {
 		cp := *s.lastFailover
@@ -1653,6 +1659,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		GatewayRunning:           gwReady && s.localGW != nil && cpaExitErr == "",
 		RuntimeError:             cpaExitErr,
 		MeshState:                meshState,
+		MeshAccount:              meshAccount,
 		MeshAuthURL:              authURL,
 		ThemeMode:                string(cfg.ThemeMode),
 		RoutingMode:              string(cfg.RoutingMode),
@@ -1662,7 +1669,6 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		PendingComplianceNodeIDs: pendingCompliance,
 		KeepAwake:                cfg.KeepAwake,
 		WindowPinned:             pinned,
-		MiniMode:                 mini,
 		Self:                     selfPeer,
 		Peers:                    peers,
 		ActiveStreams:            activeStreams,

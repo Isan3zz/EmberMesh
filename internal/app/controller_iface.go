@@ -27,6 +27,7 @@ type MeshController interface {
 
 	UpdateNetworkConfig(input NetworkConfigInput) error
 	StartTailscaleLogin(openBrowser bool) (string, error)
+	LogoutTailscale() error
 
 	ListLocalCredentials() ([]cpa.CredentialSummary, error)
 	DetectLocalCredentials() ([]cpa.DetectedLocalAuth, error)

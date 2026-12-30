@@ -22,8 +22,6 @@ const (
 	WindowTitle      = "EmberMesh"
 	FullWindowWidth  = 380
 	FullWindowHeight = 560
-	MiniWindowWidth  = 292
-	MiniWindowHeight = 72
 )
 
 // ShellHooks connects the minimalist tray dashboard with the sibling Studio shell
@@ -173,11 +171,6 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 			c.wake.Invalidate()
 		})
 	}
-	hooks.SetMiniMode = func(mini bool) {
-		c.postUI(func() {
-			c.applyWindowMiniMode(mini)
-		})
-	}
 	hooks.OnThemeChanged = func(mode config.ThemeMode) {
 		c.postUI(func() {
 			c.state.Config.ThemeMode = mode
@@ -294,7 +287,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 		WindowMode:            vapp.WindowFrameless,
 		D3D11LowMemoryUploads: true,
 		// ClearColor is read once at window creation by Viva v0.7.1 (no dynamic SetClearColor API);
-		// renderRoot and renderMiniHUD always fill 100% of the canvas with pal.BgCanvas on every paint.
+		// renderRoot always fills 100% of the canvas with pal.BgCanvas on every paint.
 		ClearColor: vapp.Color{
 			Red:   float64(c.palette.BgCanvas.Red),
 			Green: float64(c.palette.BgCanvas.Green),
@@ -309,12 +302,10 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 		OnPointer:   c.handleWindowPointer,
 		OnDeactivate: func() gfx.EventResult {
 			pinned := true
-			mini := false
 			if c.state.Snapshot != nil {
 				pinned = c.state.Snapshot.WindowPinned
-				mini = c.state.Snapshot.MiniMode
 			}
-			if !pinned && !mini {
+			if !pinned {
 				c.hidePanel(true)
 			}
 			return gfx.EventResult{}
@@ -532,12 +523,8 @@ func (c *Controller) ShowPanel(resetPos bool) {
 	}
 	c.posMu.Unlock()
 
-	w, h := FullWindowWidth, FullWindowHeight
-	if c.state.Snapshot != nil && c.state.Snapshot.MiniMode {
-		w, h = MiniWindowWidth, MiniWindowHeight
-	}
 	if needPos {
-		if x, y, ok := computeTrayPopoverPosition(w, h, WindowTitle); ok {
+		if x, y, ok := computeTrayPopoverPosition(FullWindowWidth, FullWindowHeight, WindowTitle); ok {
 			_ = c.window.SetPosition(x, y)
 		}
 	}
@@ -557,41 +544,9 @@ func (c *Controller) hidePanel(fromAutoDeactivate bool) {
 	c.window.Hide()
 }
 
-func (c *Controller) applyWindowMiniMode(mini bool) {
-	// Sync MiniMode before resizing so the synchronous WM_SIZE/OnResize repaint draws
-	// the full-bleed pal.BgCanvas target layout in the first resized swap-chain frame.
-	if c.state.Snapshot != nil {
-		c.state.Snapshot.MiniMode = mini
-	}
-	if c.window == nil {
-		c.wake.Invalidate()
-		return
-	}
-	if mini {
-		_ = c.window.SetSize(MiniWindowWidth, MiniWindowHeight)
-		c.wake.Invalidate()
-		return
-	}
-	_ = c.window.SetSize(FullWindowWidth, FullWindowHeight)
-	if frame, ok := c.window.Frame(); ok {
-		clampedX, clampedY := clampWindowToWorkArea(
-			int(math.Round(float64(frame.X))),
-			int(math.Round(float64(frame.Y))),
-			FullWindowWidth,
-			FullWindowHeight,
-			WindowTitle,
-		)
-		if clampedX != int(math.Round(float64(frame.X))) || clampedY != int(math.Round(float64(frame.Y))) {
-			_ = c.window.SetPosition(clampedX, clampedY)
-		}
-	}
-	c.wake.Invalidate()
-}
-
-// handleWindowPointer enables smooth native window dragging from empty areas of the top header or Mini HUD.
+// handleWindowPointer enables smooth native window dragging from empty areas of the top header.
 func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
-	mini := c.state.Snapshot != nil && c.state.Snapshot.MiniMode
-	inDragZone := mini || ev.Y <= 42
+	inDragZone := ev.Y <= 42
 
 	switch ev.Kind {
 	case gfx.PointerDown:
@@ -746,27 +701,9 @@ func (c *Controller) setThemeAsync(mode config.ThemeMode) {
 	}()
 }
 
-func (c *Controller) cycleThemeAsync() {
-	cur := c.state.Config.ThemeMode
-	var next config.ThemeMode
-	switch cur {
-	case config.ThemeModeSystem:
-		next = config.ThemeModeLight
-	case config.ThemeModeLight:
-		next = config.ThemeModeDark
-	default:
-		next = config.ThemeModeSystem
-	}
-	c.setThemeAsync(next)
-}
-
-// renderRoot dispatches to Mini HUD, secondary drawers, or main dashboard + compliance modal.
+// renderRoot dispatches to secondary drawers or main dashboard + compliance modal.
 func (c *Controller) renderRoot() {
 	pal := c.palette
-	if c.state.Snapshot != nil && c.state.Snapshot.MiniMode {
-		c.renderMiniHUD(pal)
-		return
-	}
 
 	ui.Stack().Fill().Background(pal.BgCanvas).Border(1, pal.BorderCard).Children(func() {
 		switch c.state.Drawer {

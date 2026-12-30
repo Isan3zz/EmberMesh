@@ -51,6 +51,7 @@ type Node struct {
 	authURL         string
 	selfNodeID      string
 	selfUserID      tailcfg.UserID
+	selfAccount     string
 	selfIP          string
 	blockedIDs      map[string]struct{}
 	peers           map[string]quota.PeerNode
@@ -187,6 +188,12 @@ func (n *Node) State() (state, authURL, selfNodeID, selfHostname, selfIP string)
 	return n.state, n.authURL, id, n.Hostname, n.selfIP
 }
 
+func (n *Node) Account() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.selfAccount
+}
+
 func (n *Node) Peers() []quota.PeerNode {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -282,12 +289,21 @@ func (n *Node) syncSelfIdentity(ctx context.Context) {
 	if err != nil || st == nil || st.Self == nil {
 		return
 	}
+	acct := resolveUserAccountLabel(st.User, st.Self.UserID)
+	if acct == "" {
+		if prefs, pErr := lc.GetPrefs(ctx); pErr == nil && prefs != nil && prefs.Persist != nil {
+			acct = firstNonEmptyAccount(prefs.Persist.UserProfile.LoginName, prefs.Persist.UserProfile.DisplayName)
+		}
+	}
 	n.mu.Lock()
 	if st.Self.ID != "" {
 		n.selfNodeID = string(st.Self.ID)
 	}
 	if st.Self.UserID != 0 {
 		n.selfUserID = st.Self.UserID
+	}
+	if acct != "" {
+		n.selfAccount = acct
 	}
 	if ip, ok := selectPreferredIP(st.Self.TailscaleIPs); ok {
 		n.selfIP = ip.String()
@@ -374,6 +390,11 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 	if st.Self != nil && selfUID == 0 && st.Self.UserID != 0 {
 		n.syncSelfIdentity(ctx)
 		selfUID = st.Self.UserID
+	}
+	if acct := resolveUserAccountLabel(st.User, selfUID); acct != "" {
+		n.mu.Lock()
+		n.selfAccount = acct
+		n.mu.Unlock()
 	}
 
 	var wg sync.WaitGroup
@@ -611,15 +632,73 @@ func (n *Node) RequestInteractiveLogin(ctx context.Context) (string, error) {
 	if err := lc.StartLoginInteractive(ctx); err != nil {
 		return "", err
 	}
-	st, err := lc.StatusWithoutPeers(ctx)
-	if err != nil {
-		return "", err
+	for {
+		n.mu.RLock()
+		u := n.authURL
+		n.mu.RUnlock()
+		if u != "" {
+			return u, nil
+		}
+		st, err := lc.StatusWithoutPeers(ctx)
+		if err != nil {
+			return "", err
+		}
+		if st != nil && strings.TrimSpace(st.AuthURL) != "" {
+			u = strings.TrimSpace(st.AuthURL)
+			n.handleAuthURL(u)
+			return u, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
-	if st != nil && strings.TrimSpace(st.AuthURL) != "" {
-		n.handleAuthURL(strings.TrimSpace(st.AuthURL))
-		return strings.TrimSpace(st.AuthURL), nil
+}
+
+// Logout signs out the embedded tsnet profile so the user can sign in with a different Tailscale account.
+func (n *Node) Logout(ctx context.Context) error {
+	n.mu.RLock()
+	lc := n.lc
+	guard := n.guard
+	n.mu.RUnlock()
+	if lc == nil {
+		return errors.New("mesh node not started")
 	}
-	return "", nil
+	if err := lc.Logout(ctx); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	n.state = ipn.NeedsLogin.String()
+	n.authURL = ""
+	n.selfUserID = 0
+	n.selfAccount = ""
+	n.selfIP = ""
+	n.peers = make(map[string]quota.PeerNode)
+	n.mu.Unlock()
+	if guard != nil {
+		guard.SetSelfUserID(0)
+	}
+	n.notifyPeersUpdated()
+	return nil
+}
+
+func resolveUserAccountLabel(users map[tailcfg.UserID]tailcfg.UserProfile, uid tailcfg.UserID) string {
+	if uid == 0 || len(users) == 0 {
+		return ""
+	}
+	prof, ok := users[uid]
+	if !ok {
+		return ""
+	}
+	return firstNonEmptyAccount(prof.LoginName, prof.DisplayName)
+}
+
+func firstNonEmptyAccount(loginName, displayName string) string {
+	if v := strings.TrimSpace(loginName); v != "" {
+		return v
+	}
+	return strings.TrimSpace(displayName)
 }
 
 func (n *Node) notifyPeersUpdated() {

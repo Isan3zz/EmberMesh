@@ -160,6 +160,7 @@ func (f *fakeBridge) KillBorrowedStreams() (int, error)                         
 func (f *fakeBridge) SetPeerBlocked(string, bool) error                           { return nil }
 func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error          { return nil }
 func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                    { return "", nil }
+func (f *fakeBridge) LogoutTailscale() error                                      { return nil }
 func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

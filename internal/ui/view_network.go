@@ -100,6 +100,33 @@ func (c *Controller) refreshNetworkPeersAsync() {
 	}()
 }
 
+func (c *Controller) logoutTailscaleAsync() {
+	if c.state.NetLoggingOut {
+		return
+	}
+	c.state.NetLoggingOut = true
+	c.state.NetMsg = ""
+	go func() {
+		err := c.svc.LogoutTailscale()
+		snap, _ := c.svc.GetMeshSnapshot()
+		c.postUI(func() {
+			c.state.NetLoggingOut = false
+			if err != nil {
+				c.state.NetMsg = "退出组网账号失败：" + err.Error()
+				c.state.NetMsgOK = false
+			} else {
+				c.state.LoginURL = ""
+				if snap != nil {
+					c.applySnapshotOnUI(snap)
+				}
+				c.state.NetMsg = "已退出原组网账号，点击「一键浏览器登录」即可登录新账号"
+				c.state.NetMsgOK = true
+			}
+			c.wake.Invalidate()
+		})
+	}()
+}
+
 func (c *Controller) saveNetworkConfigAsync() {
 	if c.state.NetSaving {
 		return
@@ -309,6 +336,39 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 				})
 				if refBtn.Clicked() && !c.state.Refreshing {
 					c.refreshNetworkPeersAsync()
+				}
+			})
+
+			// Logged-in Tailscale Account & Switch Account Row
+			acctText := strings.TrimSpace(snap.MeshAccount)
+			if acctText == "" {
+				acctText = "已授权组网节点"
+			}
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(8).Clip().Children(func() {
+					ui.Text("组网账号").FontSize(11).Color(pal.TextSecondary).Shrink(0)
+					ui.Text(acctText).FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextPrimary).Ellipsis()
+				})
+
+				outLbl := "切换账号"
+				if c.state.NetLoggingOut {
+					outLbl = "退出中…"
+				}
+				outBtn := ui.Row().Height(22).PadX(8).Radius(5).Center().Shrink(0).
+					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle)
+				if c.state.NetLoggingOut {
+					outBtn.Opacity(0.5).HitWith(ui.ID(), "切换组网账号", gfx.HitOptions{Disabled: true})
+				} else {
+					outBtn.Hit(ui.ID(), "切换组网账号").
+						Tooltip("退出当前 Tailscale 账号并重新登录其他账号").
+						Hover(ui.Look{}.Background(pal.SurfaceHover))
+				}
+				outBtn.Children(func() {
+					ui.Text(outLbl).FontSize(11).Color(pal.TextSecondary).
+						StateFrom(outBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
+				})
+				if outBtn.Clicked() && !c.state.NetLoggingOut {
+					c.logoutTailscaleAsync()
 				}
 			})
 
