@@ -46,7 +46,7 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 	cfg := config.Default()
 	hooks := &emapp.RuntimeHooks{}
 	iconBytes := makeTestTrayPNG(t)
-	svc := emapp.NewAppService(cfg, dir, nil, nil, iconBytes, hooks)
+	svc := emapp.NewAppService(cfg, dir, nil, nil, hooks)
 	t.Cleanup(func() { _ = svc.Shutdown() })
 
 	ctrl := NewController(svc, iconBytes, false)
@@ -54,7 +54,9 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 	ctrl.openURL = func(string) error { return nil }
 	t.Cleanup(func() {
 		ctrl.stopPolicyTunerTimer()
-		ctrl.stopAccountsOAuthPoll()
+		if ctrl.settings != nil {
+			ctrl.settings.Stop()
+		}
 		ctrl.stopAllTimers()
 	})
 
@@ -422,7 +424,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "一键浏览器登录") {
 		t.Fatal("expected unlogged Tailscale login CTA in Remote Connection view")
 	}
-	if ctrl.state.NetShowAdvanced || screenContainsText(driver, "AI 出站代理（仅用于海外模型 API）") {
+	if ctrl.settings.state.NetShowAdvanced || screenContainsText(driver, "AI 出站代理（仅用于海外模型 API）") {
 		t.Fatal("expected Advanced Network section collapsed by default")
 	}
 
@@ -480,7 +482,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	_ = driver.Pump()
 	clickHitByLabel(t, driver, "保存本机名称")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().OwnerLabel == "家里主力机"
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().OwnerLabel == "家里主力机"
 	}, "inline owner label saved")
 
 	// 4. Scroll down, toggle cross-channel fallback (auto-saves), expand Advanced Network, enter proxy + masked local API key, and save.
@@ -489,11 +491,11 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	}
 	clickHitByLabel(t, driver, "允许跨渠道兜底")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().AllowCrossProtocolFallback
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().AllowCrossProtocolFallback
 	}, "auto-save cross-channel fallback switch")
 
 	clickHitByLabel(t, driver, "展开高级网络设置")
-	if !ctrl.state.NetShowAdvanced {
+	if !ctrl.settings.state.NetShowAdvanced {
 		t.Fatal("expected Advanced Network section to expand on click")
 	}
 	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 360, DeltaY: 420, Precise: true}); err != nil {
@@ -528,13 +530,13 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 
 	clickHitByLabel(t, driver, "保存高级网络设置")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().LocalGatewayAPIKey == localSecret
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().LocalGatewayAPIKey == localSecret
 	}, "saveNetworkConfigAsync completed")
 	saved := svc.GetConfig()
 	if saved.OwnerLabel != "家里主力机" || saved.UpstreamAIProxyURL != proxyURL ||
 		saved.LocalGatewayAPIKey != localSecret || !saved.AllowCrossProtocolFallback {
 		t.Fatalf("unexpected saved config: OwnerLabel=%q Proxy=%q LocalKey=%q CrossProto=%v NetMsg=%q",
-			saved.OwnerLabel, saved.UpstreamAIProxyURL, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.state.NetMsg)
+			saved.OwnerLabel, saved.UpstreamAIProxyURL, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.settings.state.NetMsg)
 	}
 	if saved.LendingMode != config.LendingModeSharedWithReserve || !saved.KeepAwake {
 		t.Fatalf("saving network settings clobbered concurrent host policy: mode=%q keepAwake=%v",
@@ -630,18 +632,18 @@ func TestHeadlessAccountsOAuthFlowsAndMultiPoolMiniHUD(t *testing.T) {
 
 	// 2. Verify AccountsView OAuth Device Flow (GitHub Copilot user_code), Detected Accounts, and Managed Credentials
 	ctrl.state.Drawer = DrawerAccounts
-	ctrl.state.AccountsDetected = []cpa.DetectedLocalAuth{
+	ctrl.settings.state.AccountsDetected = []cpa.DetectedLocalAuth{
 		{Provider: "gemini", ClientName: "Google Antigravity", AccountHint: "hy***@gmail.com", Source: "系统凭据库", AlreadyImported: true},
 	}
-	ctrl.state.AccountsOAuth = &cpa.OAuthStartResult{
+	ctrl.settings.oauth.Active = &cpa.OAuthStartResult{
 		Provider: "copilot",
 		Flow:     "device",
 		URL:      "https://github.com/login/device",
 		UserCode: "WDJB-4291",
 		State:    "st-device-1",
 	}
-	ctrl.state.AccountsOAuthStatus = "请在浏览器中输入设备验证码完成授权"
-	ctrl.state.AccountsCreds = []cpa.CredentialSummary{
+	ctrl.settings.oauth.Status = "请在浏览器中输入设备验证码完成授权"
+	ctrl.settings.state.AccountsCreds = []cpa.CredentialSummary{
 		{ID: "cred-1", Provider: "codex", PlanType: "pro", Email: "dev@embermesh.io"},
 	}
 	ctrl.wake.Invalidate()
@@ -969,7 +971,7 @@ func TestApplyWindowMiniModeDoesNotMutateSharedSnapshot(t *testing.T) {
 func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := emapp.NewAppService(cfg, dir, nil, nil, makeTestTrayPNG(t), &emapp.RuntimeHooks{})
+	svc := emapp.NewAppService(cfg, dir, nil, nil, &emapp.RuntimeHooks{})
 	t.Cleanup(func() { _ = svc.Shutdown() })
 
 	var (
@@ -1062,24 +1064,19 @@ func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 	wake.Invalidate()
 	assertNoBackHeader("network/nil-close")
 
-	// (b) Verify SettingsHost async callbacks (postUI & postLatestSnapshot) route through customPostUI
-	// instead of silently dropping into Controller's unpumped internal vapp.Delivery.
-	if host.ctrl.activeDelivery == nil || host.ctrl.snapSlot == nil {
-		t.Fatal("expected test precondition activeDelivery and snapSlot to be non-nil on embedded Controller")
-	}
-
+	// (b) Verify SettingsHost async callbacks (post & postLatestSnapshot) route through custom postUI.
 	pushedSnap := &emapp.MeshSnapshot{
 		GatewayAddr:    "127.0.0.1:17899",
 		GatewayRunning: true,
 		MeshState:      "Running",
 		MeshAuthURL:    "https://login.tailscale.com/a/test-custom-post",
 	}
-	host.ctrl.ApplySnapshotAsync(pushedSnap)
+	host.ApplySnapshotAsync(pushedSnap)
 	if drained := drainPostUI(); drained == 0 {
-		t.Fatal("expected ApplySnapshotAsync (postLatestSnapshot) to deliver via customPostUI, not drop into unpumped Delivery")
+		t.Fatal("expected ApplySnapshotAsync (postLatestSnapshot) to deliver via custom postUI")
 	}
-	if host.ctrl.state.Snapshot != pushedSnap || host.ctrl.state.LoginURL != pushedSnap.MeshAuthURL {
-		t.Fatalf("expected snapshot applied via customPostUI; snap=%v loginURL=%q", host.ctrl.state.Snapshot, host.ctrl.state.LoginURL)
+	if host.state.Snapshot != pushedSnap || host.state.LoginURL != pushedSnap.MeshAuthURL {
+		t.Fatalf("expected snapshot applied via custom postUI; snap=%v loginURL=%q", host.state.Snapshot, host.state.LoginURL)
 	}
 
 	host.RefreshAccounts()
@@ -1093,22 +1090,22 @@ func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !accountsDelivered {
-		t.Fatal("expected SettingsHost.RefreshAccounts async completion to route via customPostUI")
+		t.Fatal("expected SettingsHost.RefreshAccounts async completion to route via custom postUI")
 	}
 
 	// (c) Verify SettingsHost.Stop() cancels pending postAfter timers cleanly.
 	drainPostUI()
 	beforeStopPosts := postCount.Load()
 	var fired atomic.Int32
-	host.ctrl.postAfter(50*time.Millisecond, func() {
+	host.postAfter(50*time.Millisecond, func() {
 		fired.Add(1)
 	})
-	host.ctrl.copyHostBadge("em-studio-node")
-	if got := host.ctrl.activeTimerCount(); got != 2 {
+	host.copyHostBadge("em-studio-node")
+	if got := host.activeTimerCount(); got != 2 {
 		t.Fatalf("expected 2 tracked active timers before Stop(), got %d", got)
 	}
 	host.Stop()
-	if got := host.ctrl.activeTimerCount(); got != 0 {
+	if got := host.activeTimerCount(); got != 0 {
 		t.Fatalf("expected 0 active timers immediately after Stop(), got %d", got)
 	}
 	time.Sleep(120 * time.Millisecond)
@@ -1117,12 +1114,12 @@ func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 		t.Fatalf("expected cancelled timer callback not to fire after Stop(), fired=%d", fired.Load())
 	}
 	if postCount.Load() != beforeStopPosts {
-		t.Fatalf("expected stopped timers not to enqueue customPostUI callbacks; before=%d after=%d", beforeStopPosts, postCount.Load())
+		t.Fatalf("expected stopped timers not to enqueue custom postUI callbacks; before=%d after=%d", beforeStopPosts, postCount.Load())
 	}
 
-	// Verify generation guard drops a timer callback that was already queued on customPostUI before Stop().
+	// Verify generation guard drops a timer callback that was already queued on custom postUI before Stop().
 	var queuedFired atomic.Int32
-	host.ctrl.postAfter(15*time.Millisecond, func() {
+	host.postAfter(15*time.Millisecond, func() {
 		queuedFired.Add(1)
 	})
 	waitQueued := time.Now().Add(500 * time.Millisecond)
@@ -1145,7 +1142,7 @@ func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
 
 	// Verify reopening/reusing the same SettingsHost after Stop() still allows new timers to fire.
 	var reopenedFired atomic.Int32
-	host.ctrl.postAfter(15*time.Millisecond, func() {
+	host.postAfter(15*time.Millisecond, func() {
 		reopenedFired.Add(1)
 	})
 	waitReopen := time.Now().Add(500 * time.Millisecond)

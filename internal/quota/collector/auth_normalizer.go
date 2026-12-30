@@ -1,4 +1,4 @@
-package quota
+package collector
 
 import (
 	"encoding/json"
@@ -10,66 +10,8 @@ import (
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
-	"embermesh/internal/config"
+	"embermesh/internal/quota"
 )
-
-// AntigravityGroupQuota represents one independent quota pool returned by
-// Cloud Code retrieveUserQuotaSummary (e.g. Gemini Models vs Claude & GPT).
-type AntigravityGroupQuota struct {
-	ProviderKey string
-	DisplayName string
-	Protocols   []string
-	Windows     []QuotaWindow
-}
-
-// ActiveUsageSnapshot caches results fetched via Track 2 active usage polling.
-type ActiveUsageSnapshot struct {
-	FetchedAt         time.Time
-	PlanType          string
-	Windows           []QuotaWindow
-	Groups            []AntigravityGroupQuota
-	RecommendedModels []string
-}
-
-// NormalizeAntigravityTier maps Google Cloud Code / Antigravity tier identifiers
-// (e.g. "g1-pro-tier", "g1-ultra-tier", "Google AI Pro") to concise plan labels.
-func NormalizeAntigravityTier(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return ""
-	}
-	switch {
-	case strings.Contains(s, "ultra"):
-		return "ultra"
-	case strings.Contains(s, "pro"):
-		return "pro"
-	case strings.Contains(s, "plus"):
-		return "plus"
-	case strings.Contains(s, "team"):
-		return "team"
-	case strings.Contains(s, "enterprise"):
-		return "enterprise"
-	case strings.Contains(s, "free"):
-		return "free"
-	default:
-		return ""
-	}
-}
-
-// ExtractAntigravityPlanTier inspects Antigravity credential metadata keys in priority order.
-func ExtractAntigravityPlanTier(metadata map[string]any) string {
-	if len(metadata) == 0 {
-		return ""
-	}
-	for _, key := range []string{"paid_tier", "plan_type", "tier", "current_tier"} {
-		if raw, ok := metadata[key].(string); ok {
-			if norm := NormalizeAntigravityTier(raw); norm != "" {
-				return norm
-			}
-		}
-	}
-	return ""
-}
 
 func isAntigravityAuth(auth *coreauth.Auth) bool {
 	if auth == nil {
@@ -86,32 +28,12 @@ func isAntigravityAuth(auth *coreauth.Auth) bool {
 	return false
 }
 
-// CanonicalProvider maps raw CPA provider identifiers to EmberMesh display/routing provider names.
-func CanonicalProvider(raw string) string {
-	return config.NormalizeProviderKey(raw)
-}
-
-func SupportedProtocolsForProvider(provider string) []string {
-	switch CanonicalProvider(provider) {
-	case "codex":
-		return []string{ProtocolResponses, ProtocolOpenAIChat, ProtocolClaudeMessages}
-	case "claude":
-		return []string{ProtocolClaudeMessages, ProtocolOpenAIChat, ProtocolResponses}
-	case "gemini":
-		return []string{ProtocolGemini, ProtocolOpenAIChat}
-	case "copilot":
-		return []string{ProtocolOpenAIChat, ProtocolClaudeMessages, ProtocolResponses}
-	default:
-		return []string{ProtocolOpenAIChat}
-	}
-}
-
 // NormalizeAuth converts an in-memory CPA *coreauth.Auth plus optional active poll snapshot
 // into a primary normalized ProviderStatus using dynamic window duration classification.
-func NormalizeAuth(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) ProviderStatus {
+func NormalizeAuth(auth *coreauth.Auth, activeSnap *quota.ActiveUsageSnapshot, now time.Time) quota.ProviderStatus {
 	entries := NormalizeAuthEntries(auth, activeSnap, now)
 	if len(entries) == 0 {
-		return ProviderStatus{}
+		return quota.ProviderStatus{}
 	}
 	return entries[0]
 }
@@ -119,7 +41,7 @@ func NormalizeAuth(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now tim
 // NormalizeAuthEntries converts a single CPA *coreauth.Auth into one or more ProviderStatus
 // entries. Antigravity subscriptions expose independent quota pools (Gemini vs Claude & GPT)
 // as separate entries so each pool tracks its own 5h/weekly windows and lending guard state.
-func NormalizeAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) []ProviderStatus {
+func NormalizeAuthEntries(auth *coreauth.Auth, activeSnap *quota.ActiveUsageSnapshot, now time.Time) []quota.ProviderStatus {
 	if auth == nil {
 		return nil
 	}
@@ -131,10 +53,10 @@ func NormalizeAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, 
 		return normalizeAntigravityAuthEntries(auth, activeSnap, now)
 	}
 
-	prov := CanonicalProvider(auth.Provider)
-	status := ProviderStatus{
+	prov := quota.CanonicalProvider(auth.Provider)
+	status := quota.ProviderStatus{
 		Provider:           prov,
-		SupportedProtocols: SupportedProtocolsForProvider(prov),
+		SupportedProtocols: quota.SupportedProtocolsForProvider(prov),
 		TelemetrySource:    "credential_only",
 		UpdatedAtUnix:      auth.UpdatedAt.Unix(),
 		AccountCount:       1,
@@ -166,13 +88,13 @@ func NormalizeAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, 
 	}
 
 	sortWindows(status.Windows)
-	return []ProviderStatus{status}
+	return []quota.ProviderStatus{status}
 }
 
-func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) []ProviderStatus {
-	planType := ExtractAntigravityPlanTier(auth.Metadata)
+func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *quota.ActiveUsageSnapshot, now time.Time) []quota.ProviderStatus {
+	planType := quota.ExtractAntigravityPlanTier(auth.Metadata)
 	if activeSnap != nil && strings.TrimSpace(activeSnap.PlanType) != "" {
-		if norm := NormalizeAntigravityTier(activeSnap.PlanType); norm != "" {
+		if norm := quota.NormalizeAntigravityTier(activeSnap.PlanType); norm != "" {
 			planType = norm
 		} else if planType == "" {
 			planType = strings.ToLower(strings.TrimSpace(activeSnap.PlanType))
@@ -191,10 +113,10 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 			updatedAt = auth.UpdatedAt.Unix()
 		}
 
-		pools := make([]QuotaPool, 0, len(activeSnap.Groups))
+		pools := make([]quota.QuotaPool, 0, len(activeSnap.Groups))
 		protoSeen := make(map[string]struct{}, 4)
 		var mergedProtocols []string
-		var primaryWindows []QuotaWindow
+		var primaryWindows []quota.QuotaWindow
 
 		isCachedSkeleton := activeSnap.FetchedAt.IsZero()
 		for _, grp := range activeSnap.Groups {
@@ -209,7 +131,7 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 			protocols := make([]string, len(grp.Protocols))
 			copy(protocols, grp.Protocols)
 			if len(protocols) == 0 {
-				protocols = SupportedProtocolsForProvider("gemini")
+				protocols = quota.SupportedProtocolsForProvider("gemini")
 			}
 			for _, pr := range protocols {
 				if _, ok := protoSeen[pr]; !ok {
@@ -217,7 +139,7 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 					mergedProtocols = append(mergedProtocols, pr)
 				}
 			}
-			pools = append(pools, QuotaPool{
+			pools = append(pools, quota.QuotaPool{
 				ID:                 grp.ProviderKey,
 				Label:              grp.DisplayName,
 				SupportedProtocols: protocols,
@@ -233,13 +155,13 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 				primaryWindows = cloneWindows(pools[0].Windows)
 			}
 			if len(mergedProtocols) == 0 {
-				mergedProtocols = SupportedProtocolsForProvider("gemini")
+				mergedProtocols = quota.SupportedProtocolsForProvider("gemini")
 			}
 			telSrc := "active_poll"
 			if isCachedSkeleton {
 				telSrc = "cached_catalog"
 			}
-			return []ProviderStatus{{
+			return []quota.ProviderStatus{{
 				Provider:           "gemini",
 				PlanType:           planType,
 				SupportedProtocols: mergedProtocols,
@@ -252,29 +174,29 @@ func normalizeAntigravityAuthEntries(auth *coreauth.Auth, activeSnap *ActiveUsag
 		}
 	}
 
-	w := QuotaWindow{
-		ID:           WindowID5h,
+	w := quota.QuotaWindow{
+		ID:           quota.WindowID5h,
 		Label:        "5h 窗口",
-		State:        WindowStateIdleUnstarted,
+		State:        quota.WindowStateIdleUnstarted,
 		RemainingPct: 100,
 	}
 	if inCooldown {
-		w.State = WindowStateExhausted
+		w.State = quota.WindowStateExhausted
 		w.RemainingPct = 0
 		w.ResetAtUnix = recoverUnix
 	}
-	return []ProviderStatus{{
+	return []quota.ProviderStatus{{
 		Provider:           "gemini",
 		PlanType:           planType,
-		SupportedProtocols: SupportedProtocolsForProvider("gemini"),
-		Windows:            []QuotaWindow{w},
+		SupportedProtocols: quota.SupportedProtocolsForProvider("gemini"),
+		Windows:            []quota.QuotaWindow{w},
 		TelemetrySource:    "credential_only",
 		UpdatedAtUnix:      auth.UpdatedAt.Unix(),
 		AccountCount:       1,
 	}}
 }
 
-func normalizeCodexAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) {
+func normalizeCodexAuth(status *quota.ProviderStatus, auth *coreauth.Auth, activeSnap *quota.ActiveUsageSnapshot, now time.Time) {
 	signals := auth.Quota.Signals
 	observedAt := auth.Quota.ObservedAt
 
@@ -303,18 +225,18 @@ func normalizeCodexAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap 
 		}
 	} else {
 		// No telemetry yet: represent as idle_unstarted 100% unless CPA marked cooldown exceeded.
-		w := QuotaWindow{
-			ID:           WindowID5h,
+		w := quota.QuotaWindow{
+			ID:           quota.WindowID5h,
 			Label:        "5h 窗口",
-			State:        WindowStateIdleUnstarted,
+			State:        quota.WindowStateIdleUnstarted,
 			RemainingPct: 100,
 		}
 		if isAuthInCooldown(auth, now) {
-			w.State = WindowStateExhausted
+			w.State = quota.WindowStateExhausted
 			w.RemainingPct = 0
 			w.ResetAtUnix = auth.Quota.NextRecoverAt.Unix()
 		}
-		status.Windows = []QuotaWindow{w}
+		status.Windows = []quota.QuotaWindow{w}
 	}
 
 	if isAuthInCooldown(auth, now) {
@@ -322,11 +244,11 @@ func normalizeCodexAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap 
 	}
 }
 
-func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time, limitReached bool, now time.Time) []QuotaWindow {
+func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time, limitReached bool, now time.Time) []quota.QuotaWindow {
 	if len(signals) == 0 {
 		return nil
 	}
-	byID := make(map[string]QuotaWindow, 2)
+	byID := make(map[string]quota.QuotaWindow, 2)
 
 	type slotSpec struct {
 		prefix        string
@@ -334,8 +256,8 @@ func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time,
 		fallbackLabel string
 	}
 	slots := []slotSpec{
-		{prefix: "X-Codex-Primary-", fallbackID: WindowID5h, fallbackLabel: "5h 窗口"},
-		{prefix: "X-Codex-Secondary-", fallbackID: WindowID7d, fallbackLabel: "周限额"},
+		{prefix: "X-Codex-Primary-", fallbackID: quota.WindowID5h, fallbackLabel: "5h 窗口"},
+		{prefix: "X-Codex-Secondary-", fallbackID: quota.WindowID7d, fallbackLabel: "周限额"},
 	}
 
 	for _, slot := range slots {
@@ -365,7 +287,7 @@ func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time,
 	if len(byID) == 0 {
 		return nil
 	}
-	out := make([]QuotaWindow, 0, len(byID))
+	out := make([]quota.QuotaWindow, 0, len(byID))
 	for _, w := range byID {
 		out = append(out, w)
 	}
@@ -375,9 +297,9 @@ func extractCodexPassiveWindows(signals map[string]string, observedAt time.Time,
 func classifyCodexWindowByMinutes(windowMinutes int, fallbackID, fallbackLabel string) (string, string) {
 	switch {
 	case windowMinutes > 0 && windowMinutes <= 360:
-		return WindowID5h, "5h 窗口"
+		return quota.WindowID5h, "5h 窗口"
 	case windowMinutes >= 1440:
-		return WindowID7d, "周限额"
+		return quota.WindowID7d, "周限额"
 	default:
 		return fallbackID, fallbackLabel
 	}
@@ -386,21 +308,21 @@ func classifyCodexWindowByMinutes(windowMinutes int, fallbackID, fallbackLabel s
 func classifyCodexWindowBySeconds(limitWindowSeconds int, fallbackID, fallbackLabel string) (string, string) {
 	switch {
 	case limitWindowSeconds > 0 && limitWindowSeconds <= 21600:
-		return WindowID5h, "5h 窗口"
+		return quota.WindowID5h, "5h 窗口"
 	case limitWindowSeconds >= 86400:
-		return WindowID7d, "周限额"
+		return quota.WindowID7d, "周限额"
 	default:
 		return fallbackID, fallbackLabel
 	}
 }
 
-func buildWindowFromUsed(id, label string, usedPct float64, hasUsed bool, resetAt int64, forceExhausted bool, now time.Time) QuotaWindow {
+func buildWindowFromUsed(id, label string, usedPct float64, hasUsed bool, resetAt int64, forceExhausted bool, now time.Time) quota.QuotaWindow {
 	// If the reset timestamp is already in the past, the window has rolled over to fresh 100% idle.
 	if resetAt > 0 && now.Unix() >= resetAt {
-		return QuotaWindow{
+		return quota.QuotaWindow{
 			ID:           id,
 			Label:        label,
-			State:        WindowStateIdleUnstarted,
+			State:        quota.WindowStateIdleUnstarted,
 			RemainingPct: 100,
 			ResetAtUnix:  0,
 		}
@@ -410,18 +332,18 @@ func buildWindowFromUsed(id, label string, usedPct float64, hasUsed bool, resetA
 	if hasUsed {
 		remaining = clampPct(100.0 - usedPct)
 	}
-	state := WindowStateActive
+	state := quota.WindowStateActive
 	if forceExhausted || remaining <= 0 {
-		state = WindowStateExhausted
+		state = quota.WindowStateExhausted
 		if forceExhausted && !hasUsed {
 			remaining = 0
 		}
 	} else if (!hasUsed || usedPct == 0) && resetAt <= 0 {
-		state = WindowStateIdleUnstarted
+		state = quota.WindowStateIdleUnstarted
 		remaining = 100
 	}
 
-	return QuotaWindow{
+	return quota.QuotaWindow{
 		ID:           id,
 		Label:        label,
 		State:        state,
@@ -430,7 +352,7 @@ func buildWindowFromUsed(id, label string, usedPct float64, hasUsed bool, resetA
 	}
 }
 
-func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap *ActiveUsageSnapshot, now time.Time) {
+func normalizeClaudeAuth(status *quota.ProviderStatus, auth *coreauth.Auth, activeSnap *quota.ActiveUsageSnapshot, now time.Time) {
 	signals := auth.Quota.Signals
 	observedAt := auth.Quota.ObservedAt
 
@@ -438,7 +360,7 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 	activeNewer := hasActive && !activeSnap.FetchedAt.IsZero() && (observedAt.IsZero() || activeSnap.FetchedAt.After(observedAt))
 
 	// Start with active poll windows if available as baseline percentages.
-	winMap := make(map[string]QuotaWindow, 2)
+	winMap := make(map[string]quota.QuotaWindow, 2)
 	if hasActive {
 		for _, w := range applyTimeRecovery(cloneWindows(activeSnap.Windows), now) {
 			winMap[w.ID] = w
@@ -492,32 +414,32 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 			rejected := st == "rejected"
 			w := buildWindowFromUsed(winID, label, usedPct, hasUtil, resetAt, rejected, now)
 			if rejected {
-				w.State = WindowStateExhausted
+				w.State = quota.WindowStateExhausted
 				w.RemainingPct = 0
 			}
 			winMap[winID] = w
 		}
 
-		parseClaudePassiveSlot("5h", WindowID5h, "5h 窗口")
-		parseClaudePassiveSlot("7d", WindowID7d, "周限额")
+		parseClaudePassiveSlot("5h", quota.WindowID5h, "5h 窗口")
+		parseClaudePassiveSlot("7d", quota.WindowID7d, "周限额")
 
 		if unifiedStatus == "rejected" {
-			if w5, ok := winMap[WindowID5h]; ok {
-				if w5.State != WindowStateExhausted {
-					if w7, ok7 := winMap[WindowID7d]; !ok7 || w7.State != WindowStateExhausted {
-						w5.State = WindowStateExhausted
+			if w5, ok := winMap[quota.WindowID5h]; ok {
+				if w5.State != quota.WindowStateExhausted {
+					if w7, ok7 := winMap[quota.WindowID7d]; !ok7 || w7.State != quota.WindowStateExhausted {
+						w5.State = quota.WindowStateExhausted
 						w5.RemainingPct = 0
 						if unifiedReset > 0 {
 							w5.ResetAtUnix = unifiedReset
 						}
-						winMap[WindowID5h] = w5
+						winMap[quota.WindowID5h] = w5
 					}
 				}
 			} else {
-				winMap[WindowID5h] = QuotaWindow{
-					ID:           WindowID5h,
+				winMap[quota.WindowID5h] = quota.QuotaWindow{
+					ID:           quota.WindowID5h,
 					Label:        "5h 窗口",
-					State:        WindowStateExhausted,
+					State:        quota.WindowStateExhausted,
 					RemainingPct: 0,
 					ResetAtUnix:  unifiedReset,
 				}
@@ -533,21 +455,21 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 	}
 
 	if len(winMap) == 0 {
-		w := QuotaWindow{
-			ID:           WindowID5h,
+		w := quota.QuotaWindow{
+			ID:           quota.WindowID5h,
 			Label:        "5h 窗口",
-			State:        WindowStateIdleUnstarted,
+			State:        quota.WindowStateIdleUnstarted,
 			RemainingPct: 100,
 		}
 		if isAuthInCooldown(auth, now) {
-			w.State = WindowStateExhausted
+			w.State = quota.WindowStateExhausted
 			w.RemainingPct = 0
 			w.ResetAtUnix = auth.Quota.NextRecoverAt.Unix()
 		}
-		winMap[WindowID5h] = w
+		winMap[quota.WindowID5h] = w
 	}
 
-	out := make([]QuotaWindow, 0, len(winMap))
+	out := make([]quota.QuotaWindow, 0, len(winMap))
 	for _, w := range winMap {
 		out = append(out, w)
 	}
@@ -558,25 +480,25 @@ func normalizeClaudeAuth(status *ProviderStatus, auth *coreauth.Auth, activeSnap
 	}
 }
 
-func normalizeGenericAuth(status *ProviderStatus, auth *coreauth.Auth, now time.Time) {
-	w := QuotaWindow{
-		ID:           WindowID5h,
+func normalizeGenericAuth(status *quota.ProviderStatus, auth *coreauth.Auth, now time.Time) {
+	w := quota.QuotaWindow{
+		ID:           quota.WindowID5h,
 		Label:        "可用状态",
-		State:        WindowStateActive,
+		State:        quota.WindowStateActive,
 		RemainingPct: 100,
 	}
 	if auth.Disabled || auth.Unavailable || isAuthInCooldown(auth, now) {
-		w.State = WindowStateExhausted
+		w.State = quota.WindowStateExhausted
 		w.RemainingPct = 0
 		if !auth.Quota.NextRecoverAt.IsZero() {
 			w.ResetAtUnix = auth.Quota.NextRecoverAt.Unix()
 		}
 	}
-	status.Windows = []QuotaWindow{w}
+	status.Windows = []quota.QuotaWindow{w}
 }
 
-// ParseCodexActiveUsage parses https://chatgpt.com/backend-api/wham/usage JSON.
-func ParseCodexActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, error) {
+// ParseCodexUsageJSON parses https://chatgpt.com/backend-api/wham/usage JSON.
+func ParseCodexUsageJSON(body []byte, now time.Time) (*quota.ActiveUsageSnapshot, error) {
 	var raw struct {
 		PlanType  string `json:"plan_type"`
 		RateLimit struct {
@@ -603,14 +525,14 @@ func ParseCodexActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, er
 		now = time.Now()
 	}
 	forceExhausted := raw.RateLimit.LimitReached || (raw.RateLimit.Allowed != nil && !*raw.RateLimit.Allowed)
-	byID := make(map[string]QuotaWindow, 2)
+	byID := make(map[string]quota.QuotaWindow, 2)
 
 	if pw := raw.RateLimit.PrimaryWindow; pw != nil {
 		resetAt := pw.ResetAt
 		if resetAt <= 0 && pw.ResetAfterSeconds > 0 {
 			resetAt = now.Unix() + pw.ResetAfterSeconds
 		}
-		id, label := classifyCodexWindowBySeconds(pw.LimitWindowSeconds, WindowID5h, "5h 窗口")
+		id, label := classifyCodexWindowBySeconds(pw.LimitWindowSeconds, quota.WindowID5h, "5h 窗口")
 		byID[id] = buildWindowFromUsed(id, label, pw.UsedPercent, true, resetAt, forceExhausted, now)
 	}
 	if sw := raw.RateLimit.SecondaryWindow; sw != nil {
@@ -618,25 +540,30 @@ func ParseCodexActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, er
 		if resetAt <= 0 && sw.ResetAfterSeconds > 0 {
 			resetAt = now.Unix() + sw.ResetAfterSeconds
 		}
-		id, label := classifyCodexWindowBySeconds(sw.LimitWindowSeconds, WindowID7d, "周限额")
+		id, label := classifyCodexWindowBySeconds(sw.LimitWindowSeconds, quota.WindowID7d, "周限额")
 		byID[id] = buildWindowFromUsed(id, label, sw.UsedPercent, true, resetAt, false, now)
 	}
 
-	windows := make([]QuotaWindow, 0, len(byID))
+	windows := make([]quota.QuotaWindow, 0, len(byID))
 	for _, w := range byID {
 		windows = append(windows, w)
 	}
 	sortWindows(windows)
-	return &ActiveUsageSnapshot{
+	return &quota.ActiveUsageSnapshot{
 		FetchedAt: now,
 		PlanType:  strings.ToLower(strings.TrimSpace(raw.PlanType)),
 		Windows:   windows,
 	}, nil
 }
 
-// ParseClaudeActiveUsage parses https://api.anthropic.com/api/oauth/usage JSON
+// ParseCodexActiveUsage is an alias for ParseCodexUsageJSON.
+func ParseCodexActiveUsage(body []byte, now time.Time) (*quota.ActiveUsageSnapshot, error) {
+	return ParseCodexUsageJSON(body, now)
+}
+
+// ParseClaudeUsageJSON parses https://api.anthropic.com/api/oauth/usage JSON
 // where utilization is a 0..100 percentage and resets_at is an RFC3339 timestamp.
-func ParseClaudeActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, error) {
+func ParseClaudeUsageJSON(body []byte, now time.Time) (*quota.ActiveUsageSnapshot, error) {
 	type bucket struct {
 		Utilization *float64 `json:"utilization"`
 		ResetsAt    string   `json:"resets_at"`
@@ -651,7 +578,7 @@ func ParseClaudeActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, e
 	if now.IsZero() {
 		now = time.Now()
 	}
-	parseBucket := func(b *bucket, id, label string) *QuotaWindow {
+	parseBucket := func(b *bucket, id, label string) *quota.QuotaWindow {
 		if b == nil || b.Utilization == nil {
 			return nil
 		}
@@ -665,23 +592,28 @@ func ParseClaudeActiveUsage(body []byte, now time.Time) (*ActiveUsageSnapshot, e
 		return &w
 	}
 
-	var windows []QuotaWindow
-	if w5 := parseBucket(raw.FiveHour, WindowID5h, "5h 窗口"); w5 != nil {
+	var windows []quota.QuotaWindow
+	if w5 := parseBucket(raw.FiveHour, quota.WindowID5h, "5h 窗口"); w5 != nil {
 		windows = append(windows, *w5)
 	}
-	if w7 := parseBucket(raw.SevenDay, WindowID7d, "周限额"); w7 != nil {
+	if w7 := parseBucket(raw.SevenDay, quota.WindowID7d, "周限额"); w7 != nil {
 		windows = append(windows, *w7)
 	}
 	sortWindows(windows)
-	return &ActiveUsageSnapshot{
+	return &quota.ActiveUsageSnapshot{
 		FetchedAt: now,
 		Windows:   windows,
 	}, nil
 }
 
-// ParseAntigravityActiveUsage parses Cloud Code POST /v1internal:retrieveUserQuotaSummary
+// ParseClaudeActiveUsage is an alias for ParseClaudeUsageJSON.
+func ParseClaudeActiveUsage(body []byte, now time.Time) (*quota.ActiveUsageSnapshot, error) {
+	return ParseClaudeUsageJSON(body, now)
+}
+
+// ParseAntigravityQuotaJSON parses Cloud Code POST /v1internal:retrieveUserQuotaSummary
 // JSON into normalized per-group quota windows (Gemini Models, Claude & GPT, Argon).
-func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.Time) (*ActiveUsageSnapshot, error) {
+func ParseAntigravityQuotaJSON(body []byte, fallbackPlanType string, now time.Time) (*quota.ActiveUsageSnapshot, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -693,17 +625,17 @@ func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.
 
 	rawGroups := extractAntigravityRawGroups(root)
 	if len(rawGroups) == 0 {
-		return &ActiveUsageSnapshot{
+		return &quota.ActiveUsageSnapshot{
 			FetchedAt: now,
-			PlanType:  NormalizeAntigravityTier(fallbackPlanType),
+			PlanType:  quota.NormalizeAntigravityTier(fallbackPlanType),
 		}, nil
 	}
 
-	byProvider := make(map[string]*AntigravityGroupQuota)
+	byProvider := make(map[string]*quota.AntigravityGroupQuota)
 	order := make([]string, 0, len(rawGroups))
 
 	for _, rg := range rawGroups {
-		byWinID := make(map[string]QuotaWindow, 2)
+		byWinID := make(map[string]quota.QuotaWindow, 2)
 		bucketFamily := ""
 		for _, b := range rg.buckets {
 			if bucketFamily == "" {
@@ -724,7 +656,7 @@ func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.
 		provKey, displayName, protocols := classifyAntigravityQuotaGroup(rg.displayName, bucketFamily)
 		grp, exists := byProvider[provKey]
 		if !exists {
-			grp = &AntigravityGroupQuota{
+			grp = &quota.AntigravityGroupQuota{
 				ProviderKey: provKey,
 				DisplayName: displayName,
 				Protocols:   protocols,
@@ -733,7 +665,7 @@ func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.
 			order = append(order, provKey)
 		}
 
-		merged := make(map[string]QuotaWindow, len(grp.Windows)+len(byWinID))
+		merged := make(map[string]quota.QuotaWindow, len(grp.Windows)+len(byWinID))
 		for _, w := range grp.Windows {
 			merged[w.ID] = w
 		}
@@ -747,8 +679,8 @@ func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.
 		sortWindows(grp.Windows)
 	}
 
-	groups := make([]AntigravityGroupQuota, 0, len(order))
-	var primaryWindows []QuotaWindow
+	groups := make([]quota.AntigravityGroupQuota, 0, len(order))
+	var primaryWindows []quota.QuotaWindow
 	for _, key := range order {
 		grp := byProvider[key]
 		if grp == nil || len(grp.Windows) == 0 {
@@ -763,12 +695,17 @@ func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.
 		primaryWindows = cloneWindows(groups[0].Windows)
 	}
 
-	return &ActiveUsageSnapshot{
+	return &quota.ActiveUsageSnapshot{
 		FetchedAt: now,
-		PlanType:  NormalizeAntigravityTier(fallbackPlanType),
+		PlanType:  quota.NormalizeAntigravityTier(fallbackPlanType),
 		Windows:   primaryWindows,
 		Groups:    groups,
 	}, nil
+}
+
+// ParseAntigravityActiveUsage is an alias for ParseAntigravityQuotaJSON.
+func ParseAntigravityActiveUsage(body []byte, fallbackPlanType string, now time.Time) (*quota.ActiveUsageSnapshot, error) {
+	return ParseAntigravityQuotaJSON(body, fallbackPlanType, now)
 }
 
 type rawAntigravityGroup struct {
@@ -887,17 +824,17 @@ func extractAntigravityBucketFamily(b map[string]any) string {
 	return bid
 }
 
-func parseAntigravityBucketWindow(b map[string]any, now time.Time) (QuotaWindow, bool) {
+func parseAntigravityBucketWindow(b map[string]any, now time.Time) (quota.QuotaWindow, bool) {
 	if b == nil {
-		return QuotaWindow{}, false
+		return quota.QuotaWindow{}, false
 	}
 	if disabled, ok := b["disabled"].(bool); ok && disabled {
-		return QuotaWindow{}, false
+		return quota.QuotaWindow{}, false
 	}
 
 	frac, hasFrac := parseAntigravityRemainingFraction(b)
 	if !hasFrac {
-		return QuotaWindow{}, false
+		return quota.QuotaWindow{}, false
 	}
 
 	var resetAt int64
@@ -911,30 +848,30 @@ func parseAntigravityBucketWindow(b map[string]any, now time.Time) (QuotaWindow,
 
 	winID, label, okCadence := resolveAntigravityBucketCadence(b, resetAt, now)
 	if !okCadence {
-		return QuotaWindow{}, false
+		return quota.QuotaWindow{}, false
 	}
 
 	if resetAt > 0 && now.Unix() >= resetAt {
-		return QuotaWindow{
+		return quota.QuotaWindow{
 			ID:           winID,
 			Label:        label,
-			State:        WindowStateIdleUnstarted,
+			State:        quota.WindowStateIdleUnstarted,
 			RemainingPct: 100,
 			ResetAtUnix:  0,
 		}, true
 	}
 
 	pct := roundOneDecimal(clampPct(frac * 100.0))
-	state := WindowStateActive
+	state := quota.WindowStateActive
 	if pct <= 0 {
-		state = WindowStateExhausted
+		state = quota.WindowStateExhausted
 		pct = 0
 	} else if pct >= 100 && resetAt <= 0 {
-		state = WindowStateIdleUnstarted
+		state = quota.WindowStateIdleUnstarted
 		pct = 100
 	}
 
-	return QuotaWindow{
+	return quota.QuotaWindow{
 		ID:           winID,
 		Label:        label,
 		State:        state,
@@ -996,9 +933,9 @@ func resolveAntigravityBucketCadence(b map[string]any, resetAt int64, now time.T
 		winStr, _ := rawWin.(string)
 		switch strings.ToLower(strings.TrimSpace(winStr)) {
 		case "5h":
-			return WindowID5h, "5h 窗口", true
+			return quota.WindowID5h, "5h 窗口", true
 		case "weekly", "7d":
-			return WindowID7d, "周限额", true
+			return quota.WindowID7d, "周限额", true
 		default:
 			return "", "", false
 		}
@@ -1007,26 +944,26 @@ func resolveAntigravityBucketCadence(b map[string]any, resetAt int64, now time.T
 	bid := strings.ToLower(firstStringField(b, "bucketId", "bucket_id"))
 	switch {
 	case strings.HasSuffix(bid, "-5h") || strings.HasSuffix(bid, "_5h"):
-		return WindowID5h, "5h 窗口", true
+		return quota.WindowID5h, "5h 窗口", true
 	case strings.HasSuffix(bid, "-weekly") || strings.HasSuffix(bid, "_weekly") || strings.HasSuffix(bid, "-7d") || strings.HasSuffix(bid, "_7d"):
-		return WindowID7d, "周限额", true
+		return quota.WindowID7d, "周限额", true
 	}
 
 	labelHint := strings.ToLower(firstStringField(b, "refreshWindowLabel", "refresh_window_label", "displayName", "display_name"))
 	switch {
 	case strings.Contains(labelHint, "5h") || strings.Contains(labelHint, "5 hour") || strings.Contains(labelHint, "5-hour") || strings.Contains(labelHint, "5 小时"):
-		return WindowID5h, "5h 窗口", true
+		return quota.WindowID5h, "5h 窗口", true
 	case strings.Contains(labelHint, "week") || strings.Contains(labelHint, "7d") || strings.Contains(labelHint, "每周") || strings.Contains(labelHint, "周限额"):
-		return WindowID7d, "周限额", true
+		return quota.WindowID7d, "周限额", true
 	}
 
 	if resetAt > now.Unix() {
 		delta := resetAt - now.Unix()
 		if delta <= 6*3600 {
-			return WindowID5h, "5h 窗口", true
+			return quota.WindowID5h, "5h 窗口", true
 		}
 		if delta >= 24*3600 {
-			return WindowID7d, "周限额", true
+			return quota.WindowID7d, "周限额", true
 		}
 	}
 	return "", "", false
@@ -1036,22 +973,22 @@ func classifyAntigravityQuotaGroup(displayName, bucketFamily string) (poolID, la
 	combined := strings.ToLower(strings.TrimSpace(displayName + " " + bucketFamily))
 	switch {
 	case strings.Contains(combined, "argon"):
-		return "gemini_argon", "Gemini Argon", []string{ProtocolGemini, ProtocolOpenAIChat}
+		return "gemini_argon", "Gemini Argon", []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat}
 	case strings.Contains(combined, "claude") ||
 		strings.Contains(combined, "gpt") ||
 		strings.Contains(combined, "codex") ||
 		strings.Contains(combined, "3p") ||
 		strings.Contains(combined, "third") ||
 		strings.Contains(combined, "perplexity"):
-		return "claude_gpt", "Claude 与 GPT", []string{ProtocolClaudeMessages, ProtocolOpenAIChat, ProtocolResponses}
+		return "claude_gpt", "Claude 与 GPT", []string{quota.ProtocolClaudeMessages, quota.ProtocolOpenAIChat, quota.ProtocolResponses}
 	default:
-		return "gemini", "Gemini", []string{ProtocolGemini, ProtocolOpenAIChat}
+		return "gemini", "Gemini", []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat}
 	}
 }
 
 // AggregateProviders groups active credentials by canonical provider name, picking the
 // healthiest account snapshot for each provider while recording total account count.
-func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUsageSnapshot, now time.Time) []ProviderStatus {
+func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*quota.ActiveUsageSnapshot, now time.Time) []quota.ProviderStatus {
 	return AggregateProvidersWithModels(auths, activeCache, nil, now)
 }
 
@@ -1059,31 +996,32 @@ func AggregateProviders(auths []*coreauth.Auth, activeCache map[string]*ActiveUs
 // Antigravity sub-pool with its exact in-memory model IDs from CPA's GlobalModelRegistry.
 func AggregateProvidersWithModels(
 	auths []*coreauth.Auth,
-	activeCache map[string]*ActiveUsageSnapshot,
+	activeCache map[string]*quota.ActiveUsageSnapshot,
 	modelLookup func(clientID string) []string,
 	now time.Time,
-) []ProviderStatus {
+) []quota.ProviderStatus {
 	if len(auths) == 0 {
-		return []ProviderStatus{}
+		return []quota.ProviderStatus{}
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 
-	grouped := make(map[string][]ProviderStatus)
+	grouped := make(map[string][]quota.ProviderStatus)
 	providerAuth := make(map[string][]string)
 	poolAuth := make(map[string]map[string][]string)
-	providerModels := make(map[string]map[string]struct{})
-	poolModels := make(map[string]map[string]map[string]struct{}) // provider -> poolID -> model set
+	providerModels := make(map[string][]string)
+	poolModels := make(map[string]map[string][]string) // provider -> poolID -> models
 
-	addModel := func(dst map[string]struct{}, id string) {
-		if t := strings.TrimSpace(id); t != "" && !isNonCodingModel(t, nil) {
-			dst[t] = struct{}{}
+	appendModel := func(dst []string, id string) []string {
+		if t := strings.TrimSpace(id); t != "" && !quota.IsNonCodingModel(t, nil) {
+			return append(dst, t)
 		}
+		return dst
 	}
 	appendOrdered := func(dst []string, id string) []string {
 		t := strings.TrimSpace(id)
-		if t == "" || isNonCodingModel(t, nil) {
+		if t == "" || quota.IsNonCodingModel(t, nil) {
 			return dst
 		}
 		for _, ex := range dst {
@@ -1098,7 +1036,7 @@ func AggregateProvidersWithModels(
 		if a == nil || a.Disabled {
 			continue
 		}
-		var snap *ActiveUsageSnapshot
+		var snap *quota.ActiveUsageSnapshot
 		if activeCache != nil {
 			snap = activeCache[a.ID]
 		}
@@ -1123,19 +1061,13 @@ func AggregateProvidersWithModels(
 					}
 				}
 			} else if len(clientModels) > 0 {
-				if providerModels[st.Provider] == nil {
-					providerModels[st.Provider] = make(map[string]struct{}, len(clientModels))
-				}
 				for _, m := range clientModels {
-					addModel(providerModels[st.Provider], m)
+					providerModels[st.Provider] = appendModel(providerModels[st.Provider], m)
 					if pid := classifyAntigravityModelPool(m, st.Pools); pid != "" {
 						if poolModels[st.Provider] == nil {
-							poolModels[st.Provider] = make(map[string]map[string]struct{}, len(st.Pools))
+							poolModels[st.Provider] = make(map[string][]string, len(st.Pools))
 						}
-						if poolModels[st.Provider][pid] == nil {
-							poolModels[st.Provider][pid] = make(map[string]struct{})
-						}
-						addModel(poolModels[st.Provider][pid], m)
+						poolModels[st.Provider][pid] = appendModel(poolModels[st.Provider][pid], m)
 					}
 				}
 			}
@@ -1143,7 +1075,7 @@ func AggregateProvidersWithModels(
 		}
 	}
 
-	out := make([]ProviderStatus, 0, len(grouped))
+	out := make([]quota.ProviderStatus, 0, len(grouped))
 	for prov, items := range grouped {
 		sort.Slice(items, func(i, j int) bool {
 			return providerHealthScore(items[i]) > providerHealthScore(items[j])
@@ -1153,17 +1085,17 @@ func AggregateProvidersWithModels(
 		hasAuthModels := len(providerAuth[prov]) > 0
 		if hasAuthModels {
 			best.AvailableModels = providerAuth[prov]
-		} else if set := providerModels[prov]; len(set) > 0 {
-			best.AvailableModels = sortCodingModels(set)
+		} else if list := providerModels[prov]; len(list) > 0 {
+			best.AvailableModels = quota.SortModelsForCoding(list)
 		}
 		if len(best.Pools) > 0 {
-			poolsCopy := make([]QuotaPool, len(best.Pools))
+			poolsCopy := make([]quota.QuotaPool, len(best.Pools))
 			copy(poolsCopy, best.Pools)
 			for i := range poolsCopy {
 				if hasAuthModels {
 					poolsCopy[i].AvailableModels = poolAuth[prov][poolsCopy[i].ID]
-				} else if mset := poolModels[prov][poolsCopy[i].ID]; len(mset) > 0 {
-					poolsCopy[i].AvailableModels = sortCodingModels(mset)
+				} else if mlist := poolModels[prov][poolsCopy[i].ID]; len(mlist) > 0 {
+					poolsCopy[i].AvailableModels = quota.SortModelsForCoding(mlist)
 				}
 			}
 			best.Pools = poolsCopy
@@ -1171,56 +1103,18 @@ func AggregateProvidersWithModels(
 		out = append(out, best)
 	}
 
-	providerOrder := map[string]int{
-		"codex":   0,
-		"claude":  1,
-		"gemini":  2,
-		"copilot": 3,
-	}
 	sort.Slice(out, func(i, j int) bool {
-		oi, oki := providerOrder[out[i].Provider]
-		oj, okj := providerOrder[out[j].Provider]
-		if oki && okj && oi != oj {
+		oi := quota.ProviderOrderRank(out[i].Provider)
+		oj := quota.ProviderOrderRank(out[j].Provider)
+		if oi != oj {
 			return oi < oj
-		}
-		if oki != okj {
-			return oki
 		}
 		return out[i].Provider < out[j].Provider
 	})
 	return out
 }
 
-// ClassifyAntigravityModelPool maps a model ID to its canonical Antigravity quota pool
-// ("gemini_argon", "claude_gpt", or "gemini"), returning "" when the model family is unrecognized.
-func ClassifyAntigravityModelPool(model string) string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	if lower == "" {
-		return ""
-	}
-	switch {
-	case strings.Contains(lower, "argon"):
-		return "gemini_argon"
-	case strings.Contains(lower, "claude") ||
-		strings.Contains(lower, "gpt") ||
-		strings.Contains(lower, "codex") ||
-		strings.HasPrefix(lower, "o1") ||
-		strings.HasPrefix(lower, "o3") ||
-		strings.HasPrefix(lower, "o4") ||
-		strings.HasPrefix(lower, "anthropic/") ||
-		strings.HasPrefix(lower, "openai/") ||
-		strings.Contains(lower, "3p") ||
-		strings.Contains(lower, "third") ||
-		strings.Contains(lower, "perplexity"):
-		return "claude_gpt"
-	case strings.Contains(lower, "gemini") || strings.HasPrefix(lower, "google/"):
-		return "gemini"
-	default:
-		return ""
-	}
-}
-
-func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
+func classifyAntigravityModelPool(modelID string, pools []quota.QuotaPool) string {
 	if strings.TrimSpace(modelID) == "" || len(pools) == 0 {
 		return ""
 	}
@@ -1232,7 +1126,7 @@ func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
 		}
 		return false
 	}
-	if poolID := ClassifyAntigravityModelPool(modelID); poolID != "" && hasPool(poolID) {
+	if poolID := quota.ClassifyAntigravityModelPool(modelID); poolID != "" && hasPool(poolID) {
 		return poolID
 	}
 	if hasPool("gemini") {
@@ -1241,160 +1135,9 @@ func classifyAntigravityModelPool(modelID string, pools []QuotaPool) string {
 	return pools[0].ID
 }
 
-// isNonCodingModel returns true for image/audio/video/embedding/realtime/moderation models
-// that should not clutter a coding workbench's model picker.
-func isNonCodingModel(modelID string, outputModalities []string) bool {
-	if len(outputModalities) > 0 {
-		hasText := false
-		for _, mod := range outputModalities {
-			if strings.EqualFold(strings.TrimSpace(mod), "text") {
-				hasText = true
-				break
-			}
-		}
-		if !hasText {
-			return true
-		}
-	}
-	lower := strings.ToLower(strings.TrimSpace(modelID))
-	if lower == "" {
-		return true
-	}
-	for _, token := range []string{
-		"-image", "_image", "imagen", "veo-", "veo_", "sora", "dall-e",
-		"tts", "whisper", "transcribe", "embedding", "embed-", "moderation",
-		"realtime", "-live", "_live", "-audio", "_audio", "music", "lyria",
-		"chirp", "genie", "robotics", "deep-research",
-		"nano-banana", "orchestrator",
-		// Internal Codex Guardian automatic permission-review models (never user-selectable).
-		"auto-review", "auto_review", "codex-review", "guardian",
-	} {
-		if strings.Contains(lower, token) {
-			return true
-		}
-	}
-	return false
-}
-
-// FilterCodingModelsPreserveOrder strips non-coding models and duplicates while preserving
-// the authoritative upstream picker order (e.g. Antigravity agentModelSorts / Codex priority).
-func FilterCodingModelsPreserveOrder(models []string) []string {
-	if len(models) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(models))
-	out := make([]string, 0, len(models))
-	for _, m := range models {
-		trimmed := strings.TrimSpace(m)
-		if trimmed == "" || isNonCodingModel(trimmed, nil) {
-			continue
-		}
-		low := strings.ToLower(trimmed)
-		if _, dup := seen[low]; dup {
-			continue
-		}
-		seen[low] = struct{}{}
-		out = append(out, trimmed)
-	}
-	return out
-}
-
-func sortCodingModels(set map[string]struct{}) []string {
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		vaMajor, vaMinor := extractModelVersion(a)
-		vbMajor, vbMinor := extractModelVersion(b)
-		if vaMajor != vbMajor {
-			return vaMajor > vbMajor
-		}
-		if vaMinor != vbMinor {
-			return vaMinor > vbMinor
-		}
-		ta, tb := modelCodingTierScore(a), modelCodingTierScore(b)
-		if ta != tb {
-			return ta > tb
-		}
-		if len(a) != len(b) {
-			return len(a) < len(b)
-		}
-		return a < b
-	})
-	return out
-}
-
-func extractModelVersion(id string) (major, minor int) {
-	lower := strings.ToLower(id)
-	for i := 0; i < len(lower); i++ {
-		if lower[i] < '0' || lower[i] > '9' {
-			continue
-		}
-		// Skip date stamps like 20250514 (4+ digits).
-		j := i
-		for j < len(lower) && lower[j] >= '0' && lower[j] <= '9' {
-			j++
-		}
-		if j-i >= 4 {
-			i = j
-			continue
-		}
-		maj, _ := strconv.Atoi(lower[i:j])
-		min := 0
-		if j+1 < len(lower) && (lower[j] == '.' || lower[j] == '-') && lower[j+1] >= '0' && lower[j+1] <= '9' {
-			k := j + 1
-			for k < len(lower) && lower[k] >= '0' && lower[k] <= '9' {
-				k++
-			}
-			if k-(j+1) <= 2 {
-				min, _ = strconv.Atoi(lower[j+1 : k])
-				j = k
-			}
-		}
-		if maj > major || (maj == major && min > minor) {
-			major, minor = maj, min
-		}
-		i = j
-	}
-	return major, minor
-}
-
-func modelCodingTierScore(id string) int {
-	lower := strings.ToLower(id)
-	score := 30
-	switch {
-	case strings.Contains(lower, "opus") || strings.Contains(lower, "ultra"):
-		score = 60
-	case strings.Contains(lower, "neon"):
-		score = 55
-	case strings.Contains(lower, "pro") || strings.Contains(lower, "codex"):
-		score = 50
-	case strings.Contains(lower, "sonnet") || strings.Contains(lower, "carbon"):
-		score = 45
-	case strings.Contains(lower, "flash") || strings.Contains(lower, "hydrogen"):
-		score = 30
-	case strings.Contains(lower, "haiku") || strings.Contains(lower, "mini"):
-		score = 20
-	}
-	if strings.Contains(lower, "xhigh") {
-		score += 4
-	} else if strings.Contains(lower, "high") {
-		score += 2
-	}
-	if strings.Contains(lower, "lite") || strings.Contains(lower, "nano") {
-		score -= 10
-	}
-	if strings.Contains(lower, "thinking") {
-		score -= 5
-	}
-	return score
-}
-
-func providerHealthScore(p ProviderStatus) float64 {
-	if w, ok := FindShortWindow(&p); ok {
-		if w.State == WindowStateExhausted {
+func providerHealthScore(p quota.ProviderStatus) float64 {
+	if w, ok := quota.FindShortWindow(&p); ok {
+		if w.State == quota.WindowStateExhausted {
 			return -1
 		}
 		return w.RemainingPct
@@ -1453,13 +1196,13 @@ func isAuthInCooldown(auth *coreauth.Auth, now time.Time) bool {
 	return false
 }
 
-func markPrimaryExhausted(windows []QuotaWindow, recoverUnix int64) {
+func markPrimaryExhausted(windows []quota.QuotaWindow, recoverUnix int64) {
 	if len(windows) == 0 {
 		return
 	}
 	for i := range windows {
-		if windows[i].ID == WindowID5h {
-			windows[i].State = WindowStateExhausted
+		if windows[i].ID == quota.WindowID5h {
+			windows[i].State = quota.WindowStateExhausted
 			windows[i].RemainingPct = 0
 			if recoverUnix > 0 {
 				windows[i].ResetAtUnix = recoverUnix
@@ -1467,17 +1210,17 @@ func markPrimaryExhausted(windows []QuotaWindow, recoverUnix int64) {
 			return
 		}
 	}
-	windows[0].State = WindowStateExhausted
+	windows[0].State = quota.WindowStateExhausted
 	windows[0].RemainingPct = 0
 	if recoverUnix > 0 {
 		windows[0].ResetAtUnix = recoverUnix
 	}
 }
 
-func applyTimeRecovery(windows []QuotaWindow, now time.Time) []QuotaWindow {
+func applyTimeRecovery(windows []quota.QuotaWindow, now time.Time) []quota.QuotaWindow {
 	for i := range windows {
 		if windows[i].ResetAtUnix > 0 && now.Unix() >= windows[i].ResetAtUnix {
-			windows[i].State = WindowStateIdleUnstarted
+			windows[i].State = quota.WindowStateIdleUnstarted
 			windows[i].RemainingPct = 100
 			windows[i].ResetAtUnix = 0
 		}
@@ -1485,14 +1228,14 @@ func applyTimeRecovery(windows []QuotaWindow, now time.Time) []QuotaWindow {
 	return windows
 }
 
-func cloneWindows(in []QuotaWindow) []QuotaWindow {
-	out := make([]QuotaWindow, len(in))
+func cloneWindows(in []quota.QuotaWindow) []quota.QuotaWindow {
+	out := make([]quota.QuotaWindow, len(in))
 	copy(out, in)
 	return out
 }
 
-func sortWindows(windows []QuotaWindow) {
-	order := map[string]int{WindowID5h: 0, WindowID7d: 1}
+func sortWindows(windows []quota.QuotaWindow) {
+	order := map[string]int{quota.WindowID5h: 0, quota.WindowID7d: 1}
 	sort.Slice(windows, func(i, j int) bool {
 		oi, oki := order[windows[i].ID]
 		oj, okj := order[windows[j].ID]

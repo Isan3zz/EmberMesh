@@ -1,4 +1,4 @@
-package quota
+package collector
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"embermesh/internal/quota"
 )
 
 var modelCatalogSaveMu sync.Mutex
@@ -29,7 +31,7 @@ type modelCatalogCacheFile struct {
 
 // LoadModelCatalogCache loads previously discovered official model lists and pool skeletons
 // (with zero FetchedAt and empty Windows so live quota polling still runs immediately).
-func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
+func LoadModelCatalogCache(path string) map[string]*quota.ActiveUsageSnapshot {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -41,12 +43,12 @@ func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
 	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Accounts) == 0 {
 		return nil
 	}
-	out := make(map[string]*ActiveUsageSnapshot, len(doc.Accounts))
+	out := make(map[string]*quota.ActiveUsageSnapshot, len(doc.Accounts))
 	for authID, acct := range doc.Accounts {
 		if strings.TrimSpace(authID) == "" || len(acct.RecommendedModels) == 0 {
 			continue
 		}
-		snap := &ActiveUsageSnapshot{
+		snap := &quota.ActiveUsageSnapshot{
 			PlanType:          acct.PlanType,
 			RecommendedModels: append([]string(nil), acct.RecommendedModels...),
 		}
@@ -54,7 +56,7 @@ func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
 			if strings.TrimSpace(g.ProviderKey) == "" {
 				continue
 			}
-			snap.Groups = append(snap.Groups, AntigravityGroupQuota{
+			snap.Groups = append(snap.Groups, quota.AntigravityGroupQuota{
 				ProviderKey: g.ProviderKey,
 				DisplayName: g.DisplayName,
 				Protocols:   append([]string(nil), g.Protocols...),
@@ -68,7 +70,7 @@ func LoadModelCatalogCache(path string) map[string]*ActiveUsageSnapshot {
 // SaveModelCatalogCache atomically persists discovered official models and pool skeletons
 // (never persisting credentials or stale quota percentages). When cache has no accounts,
 // it atomically writes an empty accounts map so deleted accounts do not resurrect on restart.
-func SaveModelCatalogCache(path string, cache map[string]*ActiveUsageSnapshot) error {
+func SaveModelCatalogCache(path string, cache map[string]*quota.ActiveUsageSnapshot) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}

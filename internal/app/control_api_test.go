@@ -40,7 +40,7 @@ func TestKernelLockMutexAndRuntimeInfoLifecycle(t *testing.T) {
 
 	// AppService.Start MUST fail with ErrKernelLocked BEFORE invoking InitRuntime.
 	initCalled := false
-	svc := NewAppService(config.Default(), dir, nil, nil, nil, &RuntimeHooks{
+	svc := NewAppService(config.Default(), dir, nil, nil, &RuntimeHooks{
 		InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
 			initCalled = true
 			return nil, nil, nil
@@ -97,7 +97,7 @@ func TestKernelLockMutexAndRuntimeInfoLifecycle(t *testing.T) {
 func TestControlPlaneAuthAndEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 	svc.SetKernelRole("node")
 	svc.peersOverride = func() []quota.PeerNode {
 		return []quota.PeerNode{
@@ -247,7 +247,7 @@ func TestLegacyComplianceMigrationAndPendingComplianceSnapshot(t *testing.T) {
 	// Legacy hostname-based approval entry; peer-new is unapproved.
 	cfg.ApprovedExternalNodeIDs = []string{"em-legacy-host"}
 
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 	svc.peersOverride = func() []quota.PeerNode {
 		return []quota.PeerNode{
 			{NodeID: "node-legacy-id", Hostname: "em-legacy-host", TailscaleIP: "100.64.0.10", Online: true},
@@ -312,7 +312,7 @@ func TestLegacyComplianceMigrationAndPendingComplianceSnapshot(t *testing.T) {
 
 func TestControlPlaneSSESnapshotStream(t *testing.T) {
 	dir := t.TempDir()
-	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	svc := NewAppService(config.Default(), dir, nil, nil, nil)
 	defer func() { svc.EventBus().Close() }()
 
 	srv := httptest.NewServer(svc.LocalGateway())
@@ -385,7 +385,7 @@ func TestPublicStatusEndpointSanitizationAndStatuslineCompatibility(t *testing.T
 	cfg.SetNodeAlias("self", "PrivateSelfAlias")
 	cfg.SetNodeAlias("peer-1", "PrivatePartnerAlias")
 
-	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := NewAppService(cfg, dir, nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 
 	svc.peersOverride = func() []quota.PeerNode {

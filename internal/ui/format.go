@@ -12,6 +12,7 @@ import (
 
 	emapp "embermesh/internal/app"
 	"embermesh/internal/config"
+	"embermesh/internal/provider"
 	"embermesh/internal/quota"
 )
 
@@ -57,11 +58,96 @@ func formatShortTime(unixSec int64) string {
 	return time.Unix(unixSec, 0).Local().Format("15:04:05")
 }
 
-func formatDurationMs(ms int64) string {
+// FormatDurationMs formats a millisecond duration as "<n>ms" below 1s and "<n.n>s" at or above 1s.
+func FormatDurationMs(ms int64) string {
 	if ms < 1000 {
 		return fmt.Sprintf("%dms", ms)
 	}
 	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+}
+
+func formatDurationMs(ms int64) string {
+	return FormatDurationMs(ms)
+}
+
+// FormatResetCountdownShort formats a compact reset countdown for Studio pills and headers.
+func FormatResetCountdownShort(resetUnix int64, now time.Time) string {
+	if resetUnix <= 0 {
+		return ""
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rem := time.Unix(resetUnix, 0).Sub(now)
+	if rem <= 0 {
+		return "即将重置"
+	}
+	mins := int(rem.Minutes())
+	if mins < 60 {
+		if mins < 1 {
+			mins = 1
+		}
+		return fmt.Sprintf("%dm", mins)
+	}
+	if mins >= 24*60 {
+		d := mins / (24 * 60)
+		remMins := mins % (24 * 60)
+		h := remMins / 60
+		m := remMins % 60
+		switch {
+		case h == 0 && m == 0:
+			return fmt.Sprintf("%dd", d)
+		case m == 0:
+			return fmt.Sprintf("%dd%dh", d, h)
+		default:
+			return fmt.Sprintf("%dd%dh%dm", d, h, m)
+		}
+	}
+	h := mins / 60
+	m := mins % 60
+	if m == 0 {
+		return fmt.Sprintf("%dh", h)
+	}
+	return fmt.Sprintf("%dh%02dm", h, m)
+}
+
+// ResolveNodeDisplayName resolves the human-readable display label for a local or remote mesh node.
+func ResolveNodeDisplayName(node quota.PeerNode, snapAliases, cfgAliases map[string]string) string {
+	if node.IsSelf {
+		if a := strings.TrimSpace(snapAliases["self"]); a != "" {
+			return a
+		}
+		if a := strings.TrimSpace(cfgAliases["self"]); a != "" {
+			return a
+		}
+		if a := strings.TrimSpace(node.Alias); a != "" {
+			return a
+		}
+		if node.Status != nil {
+			if l := strings.TrimSpace(node.Status.OwnerLabel); l != "" {
+				return l
+			}
+		}
+		return "本机"
+	}
+	if a := strings.TrimSpace(snapAliases[node.NodeID]); a != "" {
+		return a
+	}
+	if a := strings.TrimSpace(cfgAliases[node.NodeID]); a != "" {
+		return a
+	}
+	if a := strings.TrimSpace(node.Alias); a != "" {
+		return a
+	}
+	if node.Status != nil {
+		if l := strings.TrimSpace(node.Status.OwnerLabel); l != "" {
+			return l
+		}
+	}
+	if h := strings.TrimSpace(node.Hostname); h != "" {
+		return h
+	}
+	return node.NodeID
 }
 
 func formatCountdownDuration(sec int64) string {
@@ -153,20 +239,12 @@ func providerDisplayName(p quota.ProviderStatus) string {
 	}
 	var base string
 	switch p.Provider {
-	case "codex":
-		base = "Codex"
-	case "claude":
-		base = "Claude"
-	case "gemini":
-		base = "Gemini"
 	case "agy_claude_gpt":
 		base = "Claude 与 GPT"
 	case "gemini_argon":
 		base = "Gemini Argon"
-	case "copilot":
-		base = "Copilot"
 	default:
-		base = p.Provider
+		base = provider.DisplayName(p.Provider)
 	}
 	if plan != "" {
 		return base + " " + plan
@@ -316,30 +394,26 @@ func resolveRouteAttribution(snap *emapp.MeshSnapshot, pal EmberPalette) routeAt
 	}
 }
 
-func providerTabLabel(provider string) string {
-	switch config.NormalizeProviderKey(provider) {
-	case "":
+func providerTabLabel(prov string) string {
+	nk := provider.Normalize(prov)
+	if nk == "" {
 		return "全部"
-	case "claude":
-		return "Claude"
-	case "codex":
-		return "Codex"
-	case "gemini":
-		return "Antigravity"
-	case "copilot":
-		return "Copilot"
-	default:
-		return provider
 	}
+	if label := provider.DisplayName(nk); label != "" {
+		return label
+	}
+	return prov
 }
 
-func providerCompactLabel(provider string) string {
-	switch config.NormalizeProviderKey(provider) {
-	case "gemini":
-		return "AGY"
-	default:
-		return providerTabLabel(provider)
+func providerCompactLabel(prov string) string {
+	nk := provider.Normalize(prov)
+	if nk == "" {
+		return "全部"
 	}
+	if label := provider.CompactLabel(nk); label != "" {
+		return label
+	}
+	return prov
 }
 
 // effectiveRoutingConfig overlays live snapshot routing state onto cfg so both production
@@ -371,7 +445,7 @@ func collectMeshProviders(snap *emapp.MeshSnapshot, effCfg config.Config) []stri
 			return
 		}
 		for _, p := range node.Status.Providers {
-			if k := config.NormalizeProviderKey(p.Provider); k != "" {
+			if k := provider.Normalize(p.Provider); k != "" {
 				present[k] = struct{}{}
 			}
 		}
@@ -383,7 +457,7 @@ func collectMeshProviders(snap *emapp.MeshSnapshot, effCfg config.Config) []stri
 		}
 	}
 	for k := range effCfg.ProviderRoutes {
-		if nk := config.NormalizeProviderKey(k); nk != "" {
+		if nk := provider.Normalize(k); nk != "" {
 			present[nk] = struct{}{}
 		}
 	}
@@ -391,7 +465,7 @@ func collectMeshProviders(snap *emapp.MeshSnapshot, effCfg config.Config) []stri
 		return nil
 	}
 
-	canonicalOrder := []string{"claude", "codex", "gemini", "copilot"}
+	canonicalOrder := provider.DisplayOrder()
 	out := make([]string, 0, len(present))
 	seen := make(map[string]struct{}, len(present))
 	for _, k := range canonicalOrder {
@@ -433,11 +507,11 @@ func dotColorForNode(node quota.PeerNode, pal EmberPalette) gfx.Color {
 
 func primaryProtocolForProvider(canonicalProv string) string {
 	switch canonicalProv {
-	case "codex":
+	case provider.Codex:
 		return quota.ProtocolResponses
-	case "claude":
+	case provider.Claude:
 		return quota.ProtocolClaudeMessages
-	case "gemini":
+	case provider.Gemini:
 		return quota.ProtocolGemini
 	default:
 		return quota.ProtocolOpenAIChat
@@ -445,7 +519,7 @@ func primaryProtocolForProvider(canonicalProv string) string {
 }
 
 func providerMatchesScope(p quota.ProviderStatus, canonicalProv string, allowCrossProtocol bool) bool {
-	if config.NormalizeProviderKey(p.Provider) == canonicalProv {
+	if provider.Normalize(p.Provider) == canonicalProv {
 		return true
 	}
 	if !allowCrossProtocol {
@@ -486,7 +560,7 @@ func providerAvailableOnNode(node quota.PeerNode, canonicalProv string, allowCro
 		if node.IsSelf {
 			return true
 		}
-		if config.NormalizeProviderKey(p.Provider) == canonicalProv {
+		if provider.Normalize(p.Provider) == canonicalProv {
 			if p.AvailableForCaller {
 				return true
 			}
@@ -539,7 +613,7 @@ type providerRouteSummary struct {
 }
 
 func resolveProviderRouteSummary(prov string, snap *emapp.MeshSnapshot, effCfg config.Config, pal EmberPalette) providerRouteSummary {
-	nk := config.NormalizeProviderKey(prov)
+	nk := provider.Normalize(prov)
 	mode, target, hasOverride := effCfg.EffectiveRoutingForProvider(nk)
 	out := providerRouteSummary{
 		Provider:    nk,

@@ -401,7 +401,7 @@ func TestStudioServiceHydratesRoutesSingleflightAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	appSvc := emapp.NewAppService(config.Default(), dataDir, nil, nil, nil, nil)
+	appSvc := emapp.NewAppService(config.Default(), dataDir, nil, nil, nil)
 	t.Cleanup(func() { _ = appSvc.Shutdown() })
 	br := bridge.NewInProcess(appSvc)
 	t.Cleanup(func() { _ = br.Close() })
@@ -508,7 +508,7 @@ func TestStudioServiceInterruptHandshakeAndWatchdogFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appSvc := emapp.NewAppService(config.Default(), dataDir, nil, nil, nil, nil)
+	appSvc := emapp.NewAppService(config.Default(), dataDir, nil, nil, nil)
 	t.Cleanup(func() { _ = appSvc.Shutdown() })
 	br := bridge.NewInProcess(appSvc)
 	t.Cleanup(func() { _ = br.Close() })

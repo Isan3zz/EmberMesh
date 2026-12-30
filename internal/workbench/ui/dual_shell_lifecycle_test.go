@@ -113,7 +113,7 @@ func TestDualShellHideReopenAndQuitViaApplicationDelivery(t *testing.T) {
 	defer vapp.UseApplicationRunner(nil)
 
 	hooks := &emapp.RuntimeHooks{}
-	svc := emapp.NewAppService(config.Default(), t.TempDir(), nil, nil, nil, hooks)
+	svc := emapp.NewAppService(config.Default(), t.TempDir(), nil, nil, hooks)
 	dashCtrl := emui.NewController(svc, nil, false)
 	dashCtrl.BindHooks(hooks)
 

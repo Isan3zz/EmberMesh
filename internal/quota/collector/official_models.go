@@ -1,9 +1,11 @@
-package quota
+package collector
 
 import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"embermesh/internal/quota"
 )
 
 // ParseAntigravityRecommendedModels extracts the exact model list shown in the official
@@ -33,7 +35,7 @@ func ParseAntigravityRecommendedModels(body []byte) []string {
 	}
 	isAllowed := func(id string) bool {
 		clean := strings.TrimSpace(id)
-		if clean == "" || isNonCodingModel(clean, nil) {
+		if clean == "" || quota.IsNonCodingModel(clean, nil) {
 			return false
 		}
 		if _, dep := deprecatedSet[strings.ToLower(clean)]; dep {
@@ -94,7 +96,7 @@ func ParseAntigravityRecommendedModels(body []byte) []string {
 	}
 
 	// 2. Fallback: models explicitly marked recommended == true (and not internal/disabled)
-	recSet := make(map[string]struct{})
+	var recList []string
 	for id, rawEntry := range modelsMap {
 		entry, _ := rawEntry.(map[string]any)
 		if entry == nil || isAntigravityEntryHidden(entry) {
@@ -103,11 +105,11 @@ func ParseAntigravityRecommendedModels(body []byte) []string {
 		rec, _ := entry["recommended"].(bool)
 		isRec, _ := entry["isRecommended"].(bool)
 		if (rec || isRec) && isAllowed(id) {
-			recSet[strings.TrimSpace(id)] = struct{}{}
+			recList = append(recList, strings.TrimSpace(id))
 		}
 	}
-	if len(recSet) > 0 {
-		return sortCodingModels(recSet)
+	if len(recList) > 0 {
+		return quota.SortModelsForCoding(recList)
 	}
 	return nil
 }
@@ -159,7 +161,7 @@ func ParseCodexOfficialModels(body []byte) []string {
 		if id == "" {
 			id = strings.TrimSpace(m.ID)
 		}
-		if id == "" || isNonCodingModel(id, nil) {
+		if id == "" || quota.IsNonCodingModel(id, nil) {
 			continue
 		}
 		if m.SupportedInAPI != nil && !*m.SupportedInAPI {
@@ -221,11 +223,11 @@ func ParseClaudeOfficialModels(body []byte) []string {
 	bestByFamily := make(map[string]candidate)
 	for _, item := range payload.Data {
 		id := strings.TrimSpace(item.ID)
-		if id == "" || isNonCodingModel(id, nil) {
+		if id == "" || quota.IsNonCodingModel(id, nil) {
 			continue
 		}
 		fam := claudeModelFamily(id)
-		maj, min := extractModelVersion(id)
+		maj, min := quota.ExtractModelVersion(id)
 		_, stamp := splitDateSuffix(id)
 		cand := candidate{id: id, major: maj, min: min, dateStamp: stamp}
 
@@ -237,11 +239,11 @@ func ParseClaudeOfficialModels(body []byte) []string {
 	if len(bestByFamily) == 0 {
 		return nil
 	}
-	set := make(map[string]struct{}, len(bestByFamily))
+	list := make([]string, 0, len(bestByFamily))
 	for _, c := range bestByFamily {
-		set[c.id] = struct{}{}
+		list = append(list, c.id)
 	}
-	return sortCodingModels(set)
+	return quota.SortModelsForCoding(list)
 }
 
 func claudeModelFamily(id string) string {
