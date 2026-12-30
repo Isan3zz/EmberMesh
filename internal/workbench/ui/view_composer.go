@@ -162,7 +162,7 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 		Hover(ui.Look{}.Background(sp.BgHover))
 	anchor.Children(func() {
 		ui.Icon(emui.IconShield).Size(12, 12).Color(sp.Ink3)
-		ui.Text(curLabel).FontSize(11).Color(sp.Ink2)
+		ui.Text(curLabel).FontSize(11.5).Color(sp.Ink2)
 		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
@@ -176,7 +176,7 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
-			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
+			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Baseline).Justify(ui.Between).Children(func() {
 				ui.Text("工具审批策略").FontSize(11.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
 				ui.Text("本会话生效").FontSize(10.5).Color(sp.Ink3)
 			})
@@ -286,14 +286,14 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		ui.Text("/").FontSize(11.5).Color(sp.Ink4)
 		ui.Text(FormatModelDisplayName(displayModel)).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
 		if effortBadge != "" {
-			ui.Text("·").FontSize(11).Color(sp.Ink4)
-			ui.Text(effortBadge).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink2)
+			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
+			ui.Text(effortBadge).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2)
 		}
 		if pct >= 0 {
-			ui.Text("·").FontSize(11).Color(sp.Ink4)
-			ui.Text(formatCompactPct(pct)).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text("·").FontSize(11.5).Color(sp.Ink4)
+			ui.Text(formatCompactPct(pct)).FontSize(11.5).Color(sp.Ink3)
 			if resetStr != "" {
-				ui.Text(resetStr).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
+				ui.Text(resetStr).FontSize(11.5).Color(sp.Ink4)
 			}
 		}
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
@@ -351,7 +351,7 @@ func (c *StudioController) renderComputePopoverBody(
 	ui.Row().FillWidth().Background(sp.BgPopover).Radius(12).Items(ui.Stretch).Children(func() {
 		ui.Column().Width(leftW).Shrink(0).Children(func() {
 			// Header: "Claude · 选择节点与模型" + clean human caption (no internal /_s/ jargon)
-			ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Center).Justify(ui.Between).Children(func() {
+			ui.Row().FillWidth().PadX(14).PadY(10).Items(ui.Baseline).Justify(ui.Between).Children(func() {
 				ui.Text(ag.ShortName + " · 选择节点与模型").FontSize(12.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
 				ui.Text("本会话独立生效").FontSize(11).Color(sp.Ink3)
 			})
@@ -511,11 +511,13 @@ func (c *StudioController) renderComputeNodeGroup(
 							Hover(ui.Look{}.Background(sp.BgHover))
 						toggleBtn.Children(func() {
 							ui.Icon(chev).Size(10.5, 10.5).Color(sp.Ink3)
-							ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
-							ui.Text(roleLabel).FontSize(10.5).Color(sp.Ink3)
-							if !node.IsSelf && node.LatencyMs > 0 {
-								ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
-							}
+							ui.Row().Items(ui.Baseline).Gap(5).Children(func() {
+								ui.Text(displayName).FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1).Ellipsis()
+								ui.Text(roleLabel).FontSize(11).Color(sp.Ink3)
+								if !node.IsSelf && node.LatencyMs > 0 {
+									ui.Text(fmt.Sprintf("%dms", node.LatencyMs)).FontSize(11).Color(sp.Ink3)
+								}
+							})
 							if !node.IsSelf && !node.IsApproved {
 								ui.Row().PadX(6).PadY(1).Radius(4).Background(sp.TintAmber).Children(func() {
 									ui.Text("待确认").FontSize(9.5).Color(sp.AccAmber)
@@ -589,7 +591,7 @@ func (c *StudioController) renderCollapsedMultiPoolBadge(sp StudioPalette, pools
 				continue
 			}
 			if shown > 0 {
-				ui.Text("·").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
+				ui.Text("·").FontSize(11).Color(sp.Ink4)
 			}
 			pctCol := sp.AccEmerald
 			if pl.Pct5h <= 0 {
@@ -597,7 +599,7 @@ func (c *StudioController) renderCollapsedMultiPoolBadge(sp StudioPalette, pools
 			} else if pl.Pct5h <= 20 || pl.Expiring {
 				pctCol = sp.AccAmber
 			}
-			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightMedium).Color(pctCol)
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(11).Weight(gfx.WeightMedium).Color(pctCol)
 			shown++
 		}
 	})
@@ -619,24 +621,24 @@ func (c *StudioController) renderPoolQuotaBadge(sp StudioPalette, pl nodeModelPo
 			} else if pl.Pct5h <= 20 || pl.Expiring {
 				pctCol = sp.AccAmber
 			}
-			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightMedium).Color(pctCol)
+			ui.Text(formatCompactPct(pl.Pct5h)).FontSize(11).Weight(gfx.WeightMedium).Color(pctCol)
 			if pl.ResetStr != "" {
 				rCol := sp.Ink3
 				if pl.Expiring {
 					rCol = sp.AccAmber
 				}
-				ui.Text("(" + pl.ResetStr + ")").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(rCol)
+				ui.Text("(" + pl.ResetStr + ")").FontSize(11).Color(rCol)
 			}
 		}
 		if pl.PctWeek >= 0 {
 			if pl.Pct5h >= 0 {
-				ui.Text("/").FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink4)
+				ui.Text("/").FontSize(11).Color(sp.Ink4)
 			}
 			weekText := formatCompactPct(pl.PctWeek)
 			if pl.WeekResetStr != "" {
 				weekText += "(" + pl.WeekResetStr + ")"
 			}
-			ui.Text(weekText).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text(weekText).FontSize(11).Color(sp.Ink3)
 		}
 	})
 }
@@ -653,7 +655,7 @@ func (c *StudioController) renderComputePoolSection(
 	ui.Column().FillWidth().Gap(3).Children(func() {
 		if showHeader {
 			ui.Row().FillWidth().PadX(6).PadTop(2).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
-				ui.Text(pl.Label).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.Ink3)
+				ui.Text(pl.Label).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
 				c.renderPoolQuotaBadge(sp, pl)
 			})
 		}
@@ -689,7 +691,7 @@ func (c *StudioController) renderComputePoolSection(
 					if selected && hasEfforts {
 						activeEff, _ := fam.ResolveEffort(c.state.currentEffort())
 						lblCN, _ := EffortDisplayLabel(activeEff)
-						ui.Text(lblCN).FontSize(10.5).Color(sp.Ink2)
+						ui.Text(lblCN).FontSize(12).Color(sp.Ink2)
 					}
 					if selected {
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
@@ -749,7 +751,7 @@ func (c *StudioController) renderComputeEffortSubPane(sp StudioPalette, fam Mode
 				row.Children(func() {
 					ui.Row().Items(ui.Center).Gap(6).Children(func() {
 						ui.Text(lblCN).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink1)
-						ui.Text(lblEN).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+						ui.Text(lblEN).FontSize(11.5).Color(sp.Ink3)
 					})
 					if selected {
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)

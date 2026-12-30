@@ -123,7 +123,7 @@ func (c *StudioController) renderDraftContextControls(sp StudioPalette) {
 			Hover(ui.Look{}.Background(sp.BgHover))
 		wmBtn.Children(func() {
 			emui.StatusDot(6, wmDot)
-			ui.Text(wmLabel).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text(wmLabel).FontSize(12).Color(sp.Ink3)
 		})
 		if wmBtn.Clicked() && canWorktree {
 			if isWT {
@@ -162,7 +162,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Items(ui.Center).Justify(ui.Between).Children(func() {
 				ui.Text("选择已建立的项目").FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink3)
-				ui.Text(fmt.Sprintf("%d", len(c.state.Projects))).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+				ui.Text(fmt.Sprintf("%d", len(c.state.Projects))).FontSize(11).Color(sp.Ink3)
 			})
 			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 			ui.Scroll().FillWidth().MaxHeight(220).Children(func() {
@@ -359,10 +359,10 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 					ui.Text(brDisplay).FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 				})
 		}
-		ui.Row().Height(26).PadX(8).Radius(7).Items(ui.Center).Gap(5).
+		ui.Row().Height(28).PadX(8).Radius(7).Items(ui.Center).Gap(5).
 			Children(func() {
 				emui.StatusDot(5.5, wmDot)
-				ui.Text(wmLabel).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+				ui.Text(wmLabel).FontSize(12).Color(sp.Ink3)
 			})
 	})
 }
@@ -898,7 +898,7 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 		summary += fmt.Sprintf(" · 余 %.0f%%", a.LatestRemainingPct)
 	}
 	ui.Row().Items(ui.Center).PadTop(2).Children(func() {
-		ui.Text(summary).FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+		ui.Text(summary).FontSize(11.5).Color(sp.Ink3)
 	})
 }
 
@@ -911,7 +911,7 @@ func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-			ui.Text("0").FontSize(11).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text("0").FontSize(12).Color(sp.Ink3)
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 		ui.Column().Grow(1).FillWidth().Center().Pad(16).Gap(6).Children(func() {
@@ -939,7 +939,7 @@ func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 		ui.Column().Grow(1).FillWidth().Center().Children(func() {
-			ui.Text("终端未启动").FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3)
+			ui.Text("终端未启动").FontSize(12).Color(sp.Ink3)
 		})
 	})
 }

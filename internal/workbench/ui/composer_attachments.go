@@ -268,7 +268,7 @@ func (c *StudioController) renderComposerAttachments(sp StudioPalette) {
 					ui.Icon(icon).Size(12, 12).Color(iconCol)
 					ui.Text(att.Name).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
 					if att.SizeBytes > 0 {
-						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3).Shrink(0)
+						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
 					}
 					rmBtn := ui.Row().Size(16, 16).Center().Radius(4).Shrink(0).
 						Hit(ui.ID(), "移除附件 "+att.Name).
@@ -310,7 +310,7 @@ func (c *StudioController) renderMessageAttachments(sp StudioPalette, atts []har
 					ui.Icon(icon).Size(11.5, 11.5).Color(iconCol)
 					ui.Text(name).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
 					if att.SizeBytes > 0 {
-						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(10).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3).Shrink(0)
+						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
 					}
 				})
 		}
