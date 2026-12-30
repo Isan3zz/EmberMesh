@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"embermesh/internal/provider"
 )
 
 const (
@@ -165,18 +167,7 @@ func isLocalAuthImported(managed []CredentialSummary, canonicalProv, email strin
 }
 
 func canonicalManagedProvider(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "antigravity", "gemini", "gemini-cli":
-		return "gemini"
-	case "codex", "openai":
-		return "codex"
-	case "claude", "anthropic":
-		return "claude"
-	case "copilot", "github-copilot":
-		return "copilot"
-	default:
-		return strings.ToLower(strings.TrimSpace(raw))
-	}
+	return provider.Normalize(raw)
 }
 
 func readLocalCodex(homeDir string) ([]byte, string, string, string, string, error) {

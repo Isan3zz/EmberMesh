@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"embermesh/internal/fssec"
+	"embermesh/internal/provider"
 )
 
 const (
@@ -60,15 +61,6 @@ const (
 	ThemeModeDark   ThemeMode = "dark"
 )
 
-// LocalContributionStats tracks strictly zero-payload local counters (never prompts/code).
-type LocalContributionStats struct {
-	StatsDate               string `json:"stats_date,omitempty"`
-	TodayServedCount        int64  `json:"today_served_count"`
-	TotalServedCount        int64  `json:"total_served_count"`
-	TotalFailoverSavedCount int64  `json:"total_failover_saved_count"`
-	TotalServedDurationMs   int64  `json:"total_served_duration_ms"`
-}
-
 type Config struct {
 	SchemaVersion              int                            `json:"schema_version,omitempty"`
 	LocalGatewayPort           int                            `json:"local_gateway_port"`
@@ -93,7 +85,7 @@ type Config struct {
 	ApprovedExternalNodeIDs    []string                       `json:"approved_external_node_ids,omitempty"`
 	NodeAliases                map[string]string              `json:"node_aliases,omitempty"`
 	SkippedAutoImportProviders []string                       `json:"skipped_auto_import_providers,omitempty"`
-	LocalStats                 LocalContributionStats         `json:"local_stats"`
+	LocalStats                 LocalContributionStats         `json:"local_stats,omitempty"`
 }
 
 func Default() Config {
@@ -223,20 +215,7 @@ func (c *Config) Normalize() {
 
 // NormalizeProviderKey canonicalizes provider aliases for per-provider routing maps.
 func NormalizeProviderKey(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
-		return ""
-	case "codex", "openai":
-		return "codex"
-	case "claude", "anthropic":
-		return "claude"
-	case "antigravity", "gemini", "gemini-cli":
-		return "gemini"
-	case "copilot", "github-copilot":
-		return "copilot"
-	default:
-		return strings.ToLower(strings.TrimSpace(raw))
-	}
+	return provider.Normalize(raw)
 }
 
 // Clone returns a deep copy of Config safe for concurrent readers without sharing maps or slices.
@@ -470,25 +449,24 @@ func (c *Config) SetAutoImportSkipped(provider string, skipped bool) {
 }
 
 func (c *Config) RolloverStatsIfNeeded(now time.Time) {
-	today := now.Format("2006-01-02")
-	if c.LocalStats.StatsDate != today {
-		c.LocalStats.StatsDate = today
-		c.LocalStats.TodayServedCount = 0
+	if c == nil {
+		return
 	}
+	c.LocalStats.RolloverIfNeeded(now)
 }
 
 func (c *Config) RecordServedRequest(durationMs int64, now time.Time) {
-	c.RolloverStatsIfNeeded(now)
-	c.LocalStats.TodayServedCount++
-	c.LocalStats.TotalServedCount++
-	if durationMs > 0 {
-		c.LocalStats.TotalServedDurationMs += durationMs
+	if c == nil {
+		return
 	}
+	c.LocalStats.RecordServed(durationMs, now)
 }
 
 func (c *Config) RecordFailoverSaved(now time.Time) {
-	c.RolloverStatsIfNeeded(now)
-	c.LocalStats.TotalFailoverSavedCount++
+	if c == nil {
+		return
+	}
+	c.LocalStats.RecordFailover(now)
 }
 
 func dedupeProviderKeys(in []string) []string {
@@ -576,6 +554,14 @@ func Load(path string) (Config, error) {
 
 func Save(path string, cfg Config) error {
 	cfg.Normalize()
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, "config-*.tmp", data)
+}
+
+func writeFileAtomic(path, tempPattern string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -583,11 +569,7 @@ func Save(path string, cfg Config) error {
 	if err := fssec.RestrictDirToCurrentUser(dir); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "config-*.tmp")
+	tmp, err := os.CreateTemp(dir, tempPattern)
 	if err != nil {
 		return err
 	}

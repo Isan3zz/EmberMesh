@@ -254,3 +254,44 @@ func TestParseSystemProxyString(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeCPAProviderAndCanonicalManagedProvider(t *testing.T) {
+	cpaCases := []struct {
+		in   string
+		want string
+	}{
+		{"gemini", "antigravity"},
+		{"gemini-cli", "antigravity"},
+		{"antigravity", "antigravity"},
+		{"anthropic", "claude"},
+		{"claude", "claude"},
+		{"openai", "codex"},
+		{"codex", "codex"},
+		{"github-copilot", "copilot"},
+		{"copilot", "copilot"},
+		{"  Custom ", "custom"},
+		{"", ""},
+	}
+	for _, tc := range cpaCases {
+		if got := NormalizeCPAProvider(tc.in); got != tc.want {
+			t.Fatalf("NormalizeCPAProvider(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	canonCases := []struct {
+		in   string
+		want string
+	}{
+		{"antigravity", "gemini"},
+		{"gemini-cli", "gemini"},
+		{"openai", "codex"},
+		{"anthropic", "claude"},
+		{"github-copilot", "copilot"},
+		{"", ""},
+	}
+	for _, tc := range canonCases {
+		if got := canonicalManagedProvider(tc.in); got != tc.want {
+			t.Fatalf("canonicalManagedProvider(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
