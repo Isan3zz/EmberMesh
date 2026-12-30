@@ -1145,9 +1145,460 @@ func TestLocalGatewayCancelSessionStreams(t *testing.T) {
 		t.Fatalf("cancelled request must not failover to peer-b, got %d hits", bHits)
 	}
 	local.cooldownMu.RLock()
-	_, cooled := local.peerCooldown["peer-a"]
+	_, cooled := local.peerCooldown[peerCooldownKey("peer-a", "codex")]
+	totalCooled := len(local.peerCooldown)
 	local.cooldownMu.RUnlock()
-	if cooled {
-		t.Fatal("cancelled request must not mark healthy peer-a in cooldown")
+	if cooled || totalCooled != 0 {
+		t.Fatalf("cancelled request must not mark healthy peer-a in cooldown: cooled=%v total=%d", cooled, totalCooled)
+	}
+}
+
+func TestRemotePeerDispatchScrubsCredentialsAndSmuggledHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var gotHeaders []http.Header
+
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotHeaders = append(gotHeaders, r.Header.Clone())
+		mu.Unlock()
+		w.Header().Set(mesh.HeaderServedProvider, "codex")
+		w.Header().Set(mesh.HeaderPrimaryRemaining, "80")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer peerSrv.Close()
+
+	cfg := config.Default()
+	cfg.LocalGatewayAPIKey = "super-secret-local-gw-key"
+	cfg.RoutingMode = config.RoutingModeManual
+	cfg.TargetNodeID = "peer-partner"
+	cfg.ApproveExternalNode("peer-partner")
+
+	store := NewSessionRouteStore()
+	store.Set(SessionRoutePolicy{
+		SessionID:    "sess_secret",
+		Scope:        SessionScopeManual,
+		TargetNodeID: "peer-partner",
+		SessionToken: "super-secret-session-token",
+	})
+
+	peers := []quota.PeerNode{{
+		NodeID: "peer-partner", Hostname: "em-partner", TailscaleIP: "100.64.0.77", Online: true, IsPartner: true, ConnectionMode: "p2p",
+		Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{{
+			Provider: "codex", AvailableForCaller: true, SupportedProtocols: []string{quota.ProtocolResponses},
+			Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80}},
+		}}},
+	}}
+
+	gw := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     cfg.Clone,
+		GetSelfStatus: func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self-node-id", Hostname: "em-self"} },
+		GetPeers:      func() []quota.PeerNode { return peers },
+		PeerBaseURL:   func(RouteCandidate) string { return peerSrv.URL },
+		SessionStore:  store,
+	})
+
+	// Case 1: Global LocalGatewayAPIKey + smuggled X-EM-* headers on normal /v1/responses.
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+	req1.Header.Set("Authorization", "Bearer super-secret-local-gw-key")
+	req1.Header.Set("X-Api-Key", "super-secret-local-gw-key")
+	req1.Header.Set("X-Goog-Api-Key", "super-secret-local-gw-key")
+	req1.Header.Set("X-EM-Target-Provider", "spoofed-provider")
+	req1.Header.Set("X-EM-Source-Node", "spoofed-node")
+	req1.Header.Set("X-EM-Reject-Reason", "spoofed-reason")
+	req1.Header.Set("X-EM-Custom", "smuggled")
+	req1.Header.Set("Originator", "codex_cli_rs")
+	req1.Header.Set("Anthropic-Beta", "claude-code-20250219")
+	req1.Header.Set("User-Agent", "codex-cli/1.0")
+	rec1 := httptest.NewRecorder()
+	gw.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("case 1 expected 200, got %d body=%s", rec1.Code, rec1.Body.String())
+	}
+
+	// Case 2: Per-session SessionToken + smuggled X-EM-* headers on /_s/sess_secret/v1/responses.
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/_s/sess_secret/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+	req2.Header.Set("Authorization", "Bearer super-secret-session-token")
+	req2.Header.Set("X-Api-Key", "super-secret-session-token")
+	req2.Header.Set("X-Goog-Api-Key", "super-secret-session-token")
+	req2.Header.Set("X-EM-Custom", "smuggled-2")
+	req2.Header.Set("Originator", "codex_cli_rs")
+	rec2 := httptest.NewRecorder()
+	gw.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("case 2 expected 200, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	mu.Lock()
+	captured := append([]http.Header(nil), gotHeaders...)
+	mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 requests captured by peer, got %d", len(captured))
+	}
+
+	for idx, h := range captured {
+		for _, forbidden := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "X-EM-Custom", "X-EM-Reject-Reason"} {
+			if val := h.Get(forbidden); val != "" {
+				t.Fatalf("request %d leaked forbidden header %s=%q to remote peer", idx+1, forbidden, val)
+			}
+		}
+		if h.Get(mesh.HeaderTargetProvider) != "codex" {
+			t.Fatalf("request %d expected gateway-set X-EM-Target-Provider=codex, got %q", idx+1, h.Get(mesh.HeaderTargetProvider))
+		}
+		if h.Get(mesh.HeaderSourceNode) != "self-node-id" {
+			t.Fatalf("request %d expected gateway-set X-EM-Source-Node=self-node-id, got %q", idx+1, h.Get(mesh.HeaderSourceNode))
+		}
+		if h.Get("Originator") != "codex_cli_rs" {
+			t.Fatalf("request %d lost Originator fingerprint header", idx+1)
+		}
+	}
+	if captured[0].Get("Anthropic-Beta") != "claude-code-20250219" || captured[0].Get("User-Agent") != "codex-cli/1.0" {
+		t.Fatalf("request 1 lost fingerprint headers: %+v", captured[0])
+	}
+}
+
+func TestProviderScopedCooldownAnd429(t *testing.T) {
+	var mu sync.Mutex
+	var peerAClaudeHits, peerACodexHits, peerBClaudeHits, peerBCodexHits int
+	peerAClaudeStatus := http.StatusServiceUnavailable
+	peerACodexStatus := http.StatusOK
+
+	peerA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/v1/messages") {
+			peerAClaudeHits++
+			w.WriteHeader(peerAClaudeStatus)
+			return
+		}
+		peerACodexHits++
+		w.WriteHeader(peerACodexStatus)
+	}))
+	defer peerA.Close()
+
+	peerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/v1/messages") {
+			peerBClaudeHits++
+		} else {
+			peerBCodexHits++
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer peerB.Close()
+
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.TargetNodeID = "peer-a"
+	cfg.ApproveExternalNodes("peer-a", "peer-b")
+
+	mkPeer := func(id, host, ip string, lat int) quota.PeerNode {
+		return quota.PeerNode{
+			NodeID: id, Hostname: host, TailscaleIP: ip, Online: true, ConnectionMode: "p2p", LatencyMs: lat,
+			Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{
+				{
+					Provider: "claude", AvailableForCaller: true, SupportedProtocols: []string{quota.ProtocolClaudeMessages},
+					Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80}},
+				},
+				{
+					Provider: "codex", AvailableForCaller: true, SupportedProtocols: []string{quota.ProtocolResponses},
+					Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80}},
+				},
+			}},
+		}
+	}
+
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     cfg.Clone,
+		GetSelfStatus: func() quota.NodeStatus { return quota.NodeStatus{NodeID: "self", Hostname: "em-self"} },
+		GetPeers: func() []quota.PeerNode {
+			return []quota.PeerNode{mkPeer("peer-a", "em-a", "100.64.0.1", 5), mkPeer("peer-b", "em-b", "100.64.0.2", 10)}
+		},
+		PeerBaseURL: func(c RouteCandidate) string {
+			if c.NodeID == "peer-a" {
+				return peerA.URL
+			}
+			return peerB.URL
+		},
+	})
+
+	// 1. Claude 503 on Peer A -> fails over to Peer B and cools down ONLY (peer-a, claude).
+	recClaude1 := httptest.NewRecorder()
+	local.ServeHTTP(recClaude1, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`)))
+	if recClaude1.Code != http.StatusOK || recClaude1.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("claude req 1 expected failover to em-b, got %d node=%q", recClaude1.Code, recClaude1.Header().Get("X-EmberMesh-Node"))
+	}
+
+	// 2. Codex on Peer A MUST remain immediately eligible and hit Peer A directly!
+	recCodex1 := httptest.NewRecorder()
+	local.ServeHTTP(recCodex1, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`)))
+	if recCodex1.Code != http.StatusOK || recCodex1.Header().Get("X-EmberMesh-Node") != "em-a" {
+		t.Fatalf("codex req 1 expected direct em-a despite claude cooldown, got %d node=%q", recCodex1.Code, recCodex1.Header().Get("X-EmberMesh-Node"))
+	}
+
+	// 3. Second Claude request skips cooled Peer A and goes directly to Peer B.
+	recClaude2 := httptest.NewRecorder()
+	local.ServeHTTP(recClaude2, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`)))
+	if recClaude2.Code != http.StatusOK || recClaude2.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("claude req 2 expected direct em-b, got %d node=%q", recClaude2.Code, recClaude2.Header().Get("X-EmberMesh-Node"))
+	}
+	mu.Lock()
+	cA, cB, xA, xB := peerAClaudeHits, peerBClaudeHits, peerACodexHits, peerBCodexHits
+	mu.Unlock()
+	if cA != 1 || cB != 2 || xA != 1 || xB != 0 {
+		t.Fatalf("unexpected hit counts after claude 503: claude(A=%d,B=%d) codex(A=%d,B=%d)", cA, cB, xA, xB)
+	}
+
+	// 4. Retryable 429 on Codex from Peer A cools down (peer-a, codex) too.
+	mu.Lock()
+	peerACodexStatus = http.StatusTooManyRequests
+	mu.Unlock()
+	recCodex2 := httptest.NewRecorder()
+	local.ServeHTTP(recCodex2, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`)))
+	if recCodex2.Code != http.StatusOK || recCodex2.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("codex 429 expected failover to em-b, got %d node=%q", recCodex2.Code, recCodex2.Header().Get("X-EmberMesh-Node"))
+	}
+	// Next Codex request bypasses Peer A (cooled down by 429).
+	recCodex3 := httptest.NewRecorder()
+	local.ServeHTTP(recCodex3, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", strings.NewReader(`{"model":"gpt-5.3-codex"}`)))
+	if recCodex3.Code != http.StatusOK || recCodex3.Header().Get("X-EmberMesh-Node") != "em-b" {
+		t.Fatalf("codex req 3 expected direct em-b after 429 cooldown, got %d node=%q", recCodex3.Code, recCodex3.Header().Get("X-EmberMesh-Node"))
+	}
+	mu.Lock()
+	xA2, xB2 := peerACodexHits, peerBCodexHits
+	mu.Unlock()
+	if xA2 != 2 || xB2 != 2 {
+		t.Fatalf("expected 429 to cool down Peer A codex (want A=2, B=2), got A=%d B=%d", xA2, xB2)
+	}
+}
+
+func TestAntigravityModelFirstPoolSelectionOverOpenAIChatAndServedPoolPiggyback(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.ReservePrimaryPct = 15
+	cfg.ApproveExternalNode("peer-agy")
+
+	// Antigravity node where:
+	// - gemini pool is HEALTHY (78%)
+	// - claude_gpt pool is EXHAUSTED (0%)
+	// - gemini_argon pool is HEALTHY (55%)
+	agyProv := quota.ProviderStatus{
+		Provider:           "gemini",
+		PlanType:           "ultra",
+		AvailableForCaller: true,
+		SupportedProtocols: []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat, quota.ProtocolClaudeMessages},
+		Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 78}},
+		Pools: []quota.QuotaPool{
+			{
+				ID:                 "gemini",
+				Label:              "Gemini",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat},
+				AvailableModels:    []string{"gemini-4-neon-high", "gemini-4-carbon"},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 78, ResetAtUnix: now.Unix() + 1800}},
+			},
+			{
+				ID:                 "claude_gpt",
+				Label:              "Claude 与 GPT",
+				AvailableForCaller: false,
+				SupportedProtocols: []string{quota.ProtocolClaudeMessages, quota.ProtocolOpenAIChat, quota.ProtocolResponses},
+				AvailableModels:    []string{"claude-sonnet-4-6", "gpt-5.3-codex"},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateExhausted, RemainingPct: 0, ResetAtUnix: now.Unix() + 1800}},
+			},
+			{
+				ID:                 "gemini_argon",
+				Label:              "Gemini Argon",
+				AvailableForCaller: true,
+				SupportedProtocols: []string{quota.ProtocolGemini, quota.ProtocolOpenAIChat},
+				AvailableModels:    []string{"gemini-4-argon"},
+				Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 55, ResetAtUnix: now.Unix() + 1800}},
+			},
+		},
+	}
+
+	peer := quota.PeerNode{
+		NodeID: "peer-agy", Hostname: "em-agy", TailscaleIP: "100.64.0.9", Online: true, ConnectionMode: "p2p", LatencyMs: 8,
+		Status: &quota.NodeStatus{NodeID: "peer-agy", Hostname: "em-agy", Providers: []quota.ProviderStatus{agyProv}},
+	}
+	selfStatus := quota.NodeStatus{NodeID: "self", Hostname: "em-local"}
+
+	// 1. Router: gemini-4-neon-high over /v1/chat/completions (ProtocolOpenAIChat) MUST select gemini pool (78%), NOT exhausted claude_gpt!
+	metaGemOpenAI := DetectRequestMeta(http.MethodPost, "/v1/chat/completions", []byte(`{"model":"gemini-4-neon-high"}`))
+	if metaGemOpenAI.Protocol != quota.ProtocolOpenAIChat || metaGemOpenAI.PreferredProvider != "gemini" {
+		t.Fatalf("unexpected meta for gemini over openai_chat: %+v", metaGemOpenAI)
+	}
+	cands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, metaGemOpenAI, now)
+	if len(cands) != 1 || cands[0].NodeID != "peer-agy" || cands[0].ShortWindow == nil || cands[0].ShortWindow.RemainingPct != 78 {
+		t.Fatalf("expected gemini-4-neon-high over openai_chat to select peer-agy gemini pool (78%%), got %+v", cands)
+	}
+
+	// 2. Router: gemini-4-argon over /v1/chat/completions MUST select gemini_argon pool (55%)!
+	metaArgon := DetectRequestMeta(http.MethodPost, "/v1/chat/completions", []byte(`{"model":"gemini-4-argon"}`))
+	argonCands := SelectCandidates(cfg, selfStatus, []quota.PeerNode{peer}, metaArgon, now)
+	if len(argonCands) != 1 || argonCands[0].NodeID != "peer-agy" || argonCands[0].ShortWindow == nil || argonCands[0].ShortWindow.RemainingPct != 55 {
+		t.Fatalf("expected gemini-4-argon over openai_chat to select gemini_argon pool (55%%), got %+v", argonCands)
+	}
+
+	// 3. InboundHandler + LocalServer end-to-end:
+	//    - gemini-4-neon-high over /v1/chat/completions is admitted using gemini pool (78%), emits X-EM-Served-Pool: gemini
+	//    - LocalServer invokes OnPiggybackPoolTelemetry with poolID="gemini" and strips X-EM-Served-Pool from client response!
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer cpaMock.Close()
+
+	inbound := NewInboundHandler(InboundDeps{
+		GetConfig:       cfg.Clone,
+		GetSelfIdentity: func() (string, string) { return "peer-agy", "em-agy" },
+		GetSelfStatus:   func(int) quota.NodeStatus { return *peer.Status },
+		CPABaseURL:      func() string { return cpaMock.URL },
+		CPAInternalKey:  func() string { return "cpa-secret" },
+	})
+	peerSrv := httptest.NewServer(inbound)
+	defer peerSrv.Close()
+
+	var gotNode, gotProv, gotPool string
+	var gotRem float64
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     cfg.Clone,
+		GetSelfStatus: func() quota.NodeStatus { return selfStatus },
+		GetPeers:      func() []quota.PeerNode { return []quota.PeerNode{peer} },
+		PeerBaseURL:   func(RouteCandidate) string { return peerSrv.URL },
+		OnPiggybackPoolTelemetry: func(nodeID, provider, poolID string, remainingPct float64, _ int64) {
+			gotNode, gotProv, gotPool, gotRem = nodeID, provider, poolID, remainingPct
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/chat/completions", strings.NewReader(`{"model":"gemini-4-neon-high","messages":[]}`))
+	rec := httptest.NewRecorder()
+	local.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for gemini-4-neon-high over /v1/chat/completions, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(mesh.HeaderServedPool) != "" {
+		t.Fatalf("expected X-EM-Served-Pool stripped from client response, got %q", rec.Header().Get(mesh.HeaderServedPool))
+	}
+	if gotNode != "peer-agy" || gotProv != "gemini" || gotPool != "gemini" || gotRem != 78.0 {
+		t.Fatalf("unexpected pool piggyback callback: node=%q prov=%q pool=%q rem=%.1f", gotNode, gotProv, gotPool, gotRem)
+	}
+}
+
+func TestInboundMissingProviderReturnsProviderUnavailable(t *testing.T) {
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+
+	onlyCodex := quota.NodeStatus{
+		NodeID: "host-codex",
+		Providers: []quota.ProviderStatus{{
+			Provider:           "codex",
+			AvailableForCaller: true,
+			SupportedProtocols: []string{quota.ProtocolResponses},
+			Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 90}},
+		}},
+	}
+	h := NewInboundHandler(InboundDeps{
+		GetConfig:     cfg.Clone,
+		GetSelfStatus: func(int) quota.NodeStatus { return onlyCodex },
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6"}`))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for missing provider, got %d", rec.Code)
+	}
+	if got := rec.Header().Get(mesh.HeaderRejectReason); got != quota.RejectProviderUnavailable {
+		t.Fatalf("expected X-EM-Reject-Reason=%q, got %q", quota.RejectProviderUnavailable, got)
+	}
+}
+
+func TestInboundOnActiveChangedSerializedAndOrdered(t *testing.T) {
+	cfg := config.Default()
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	cfg.MaxConcurrentStreams = 10
+
+	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer cpaMock.Close()
+
+	selfSt := quota.NodeStatus{
+		NodeID: "host-1",
+		Providers: []quota.ProviderStatus{{
+			Provider:           "codex",
+			AvailableForCaller: true,
+			SupportedProtocols: []string{quota.ProtocolResponses},
+			Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 90}},
+		}},
+	}
+
+	var inCallback int32
+	var overlapDetected bool
+	var lastSnapLen int = -1
+	var cbMu sync.Mutex
+
+	var h *InboundHandler
+	h = NewInboundHandler(InboundDeps{
+		GetConfig:      cfg.Clone,
+		GetSelfStatus:  func(int) quota.NodeStatus { return selfSt },
+		CPABaseURL:     func() string { return cpaMock.URL },
+		CPAInternalKey: func() string { return "cpa-secret" },
+		OnActiveChanged: func(streams []quota.ActiveStreamInfo) {
+			cbMu.Lock()
+			if inCallback > 0 {
+				overlapDetected = true
+			}
+			inCallback++
+			cbMu.Unlock()
+
+			// Exercise re-entrancy into h.ActiveStreamCount() to verify h.mu is NOT held during callback.
+			_ = h.ActiveStreamCount()
+			time.Sleep(time.Millisecond)
+
+			cbMu.Lock()
+			lastSnapLen = len(streams)
+			inCallback--
+			cbMu.Unlock()
+		},
+	})
+	var handlerWg sync.WaitGroup
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerWg.Add(1)
+		defer handlerWg.Done()
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := http.Post(srv.URL+"/internal/v1/proxy/v1/responses", "application/json", strings.NewReader(`{"model":"gpt-5.3-codex"}`))
+			if err != nil {
+				t.Errorf("request failed: %v", err)
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+		}()
+	}
+	wg.Wait()
+	handlerWg.Wait()
+
+	cbMu.Lock()
+	overlap := overlapDetected
+	finalLen := lastSnapLen
+	cbMu.Unlock()
+	if overlap {
+		t.Fatal("OnActiveChanged callbacks overlapped concurrently")
+	}
+	if finalLen != 0 {
+		t.Fatalf("expected final OnActiveChanged snapshot to be empty (0 active streams), got %d", finalLen)
 	}
 }

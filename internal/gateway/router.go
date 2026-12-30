@@ -231,6 +231,58 @@ func collectEligibleCandidates(cfg config.Config, selfID string, selfStatus quot
 	return out
 }
 
+// selectProviderPoolView selects the matching Antigravity sub-pool for a request,
+// prioritizing explicit model membership (AvailableModels) and model-family classification
+// (quota.ClassifyAntigravityModelPool) before falling back to wire protocol.
+func selectProviderPoolView(p *quota.ProviderStatus, meta RequestMeta) (*quota.ProviderStatus, string) {
+	if p == nil {
+		return nil, ""
+	}
+	if len(p.Pools) == 0 {
+		return p, ""
+	}
+
+	model := strings.TrimSpace(meta.Model)
+	if clean, _ := splitVirtualModelSelector(model); clean != "" {
+		model = clean
+	}
+
+	if model != "" {
+		// 1. Exact case-insensitive match against a pool's advertised AvailableModels.
+		for i := range p.Pools {
+			for _, m := range p.Pools[i].AvailableModels {
+				if strings.EqualFold(strings.TrimSpace(m), model) {
+					if view, ok := quota.PoolAsProviderStatus(p, p.Pools[i].ID); ok {
+						return view, p.Pools[i].ID
+					}
+				}
+			}
+		}
+		// 2. Model-family classification (gemini_argon, claude_gpt, gemini).
+		if poolID := quota.ClassifyAntigravityModelPool(model); poolID != "" {
+			if view, ok := quota.PoolAsProviderStatus(p, poolID); ok {
+				return view, poolID
+			}
+			return nil, ""
+		}
+	}
+
+	// 3. Fallback to wire protocol ONLY when model is empty or unclassified.
+	poolID := "claude_gpt"
+	if meta.IsModelsList || meta.Protocol == "" || meta.Protocol == quota.ProtocolGemini {
+		poolID = "gemini"
+	}
+	if view, ok := quota.PoolAsProviderStatus(p, poolID); ok {
+		return view, poolID
+	}
+	if meta.IsModelsList {
+		if view, ok := quota.PoolAsProviderStatus(p, p.Pools[0].ID); ok {
+			return view, p.Pools[0].ID
+		}
+	}
+	return nil, ""
+}
+
 func matchProvider(providers []quota.ProviderStatus, meta RequestMeta, isSelf bool, crossProtocol bool) (*quota.ProviderStatus, bool) {
 	if len(providers) == 0 {
 		return nil, false
@@ -242,13 +294,16 @@ func matchProvider(providers []quota.ProviderStatus, meta RequestMeta, isSelf bo
 	for i := range providers {
 		p := &providers[i]
 		if meta.IsModelsList || wantProv == "" || quota.CanonicalProvider(p.Provider) == wantProv {
-			if wantProv == "gemini" && len(p.Pools) > 0 {
-				poolID := "gemini"
-				if meta.Protocol != "" && meta.Protocol != quota.ProtocolGemini {
-					poolID = "claude_gpt"
-				}
-				if poolView, ok := quota.PoolAsProviderStatus(p, poolID); ok && isProviderUsable(poolView, isSelf) {
+			if len(p.Pools) > 0 {
+				if poolView, _ := selectProviderPoolView(p, meta); poolView != nil && isProviderUsable(poolView, isSelf) {
 					return poolView, true
+				}
+				if meta.IsModelsList {
+					for j := range p.Pools {
+						if poolView, ok := quota.PoolAsProviderStatus(p, p.Pools[j].ID); ok && isProviderUsable(poolView, isSelf) {
+							return poolView, true
+						}
+					}
 				}
 				continue
 			}
@@ -263,11 +318,7 @@ func matchProvider(providers []quota.ProviderStatus, meta RequestMeta, isSelf bo
 		for i := range providers {
 			p := &providers[i]
 			if len(p.Pools) > 0 {
-				poolID := "claude_gpt"
-				if meta.Protocol == quota.ProtocolGemini {
-					poolID = "gemini"
-				}
-				if poolView, ok := quota.PoolAsProviderStatus(p, poolID); ok &&
+				if poolView, _ := selectProviderPoolView(p, meta); poolView != nil &&
 					isProviderUsable(poolView, isSelf) &&
 					slices.Contains(poolView.SupportedProtocols, meta.Protocol) {
 					return poolView, true

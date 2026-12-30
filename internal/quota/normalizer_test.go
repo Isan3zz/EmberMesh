@@ -236,6 +236,47 @@ func TestEvaluateLendingGuardAllBranches(t *testing.T) {
 	if ok, reason, _ := EvaluateLendingGuard(cfg, 0, idleProv, now); ok || reason != RejectNotInExpiringWindow {
 		t.Fatalf("expiring-only idle_unstarted should reject: ok=%v reason=%s", ok, reason)
 	}
+
+	// 6. Nil provider (no matching local provider) -> 503 provider_unavailable.
+	cfg.LendingMode = config.LendingModeSharedWithReserve
+	if ok, reason, code := EvaluateLendingGuard(cfg, 0, nil, now); ok || reason != RejectProviderUnavailable || code != http.StatusServiceUnavailable {
+		t.Fatalf("nil provider check failed: ok=%v reason=%s code=%d", ok, reason, code)
+	}
+}
+
+func TestClassifyAntigravityModelPool(t *testing.T) {
+	tests := []struct {
+		model string
+		want  string
+	}{
+		{"gemini-4-neon-high", "gemini"},
+		{"gemini-2.5-pro", "gemini"},
+		{"google/gemini-3-flash", "gemini"},
+		{"gemini-4-argon", "gemini_argon"},
+		{"ARGON-preview", "gemini_argon"},
+		{"claude-sonnet-4-6", "claude_gpt"},
+		{"anthropic/claude-opus-4-7", "claude_gpt"},
+		{"gpt-5.3-codex", "claude_gpt"},
+		{"openai/gpt-5", "claude_gpt"},
+		{"o3-mini", "claude_gpt"},
+		{"o4-mini", "claude_gpt"},
+		{"3p-model", "claude_gpt"},
+		{"third-party-chat", "claude_gpt"},
+		{"perplexity-sonar", "claude_gpt"},
+		{"unknown-custom-model", ""},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := ClassifyAntigravityModelPool(tc.model); got != tc.want {
+			t.Errorf("ClassifyAntigravityModelPool(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+	// CanonicalProvider delegates to config.NormalizeProviderKey consistently.
+	for _, raw := range []string{"antigravity", "gemini-cli", "openai", "anthropic", "github-copilot", "  Codex ", ""} {
+		if got, want := CanonicalProvider(raw), config.NormalizeProviderKey(raw); got != want {
+			t.Errorf("CanonicalProvider(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }
 
 func TestAntigravityMultiGroupQuotaParsingAndNormalization(t *testing.T) {

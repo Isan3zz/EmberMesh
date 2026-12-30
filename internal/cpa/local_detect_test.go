@@ -160,6 +160,77 @@ func TestMaskEmailHint(t *testing.T) {
 	}
 }
 
+func TestIsLocalAuthImported(t *testing.T) {
+	tests := []struct {
+		name    string
+		managed []CredentialSummary
+		prov    string
+		email   string
+		want    bool
+	}{
+		{
+			name:    "empty managed list",
+			managed: nil,
+			prov:    "claude",
+			email:   "alice@example.com",
+			want:    false,
+		},
+		{
+			name:    "exact case-insensitive email match",
+			managed: []CredentialSummary{{Provider: "anthropic", Email: "alice@example.com"}},
+			prov:    "claude",
+			email:   "ALICE@example.com",
+			want:    true,
+		},
+		{
+			name:    "distinct email not imported",
+			managed: []CredentialSummary{{Provider: "claude", Email: "bob@example.com"}},
+			prov:    "claude",
+			email:   "alice@example.com",
+			want:    false,
+		},
+		{
+			name: "empty-email managed cred does not hide distinct local email when emailed cred exists",
+			managed: []CredentialSummary{
+				{Provider: "claude", Email: "bob@example.com"},
+				{Provider: "claude", Email: ""},
+			},
+			prov:  "claude",
+			email: "alice@example.com",
+			want:  false,
+		},
+		{
+			name:    "single legacy empty-email managed cred prevents duplicate nagging",
+			managed: []CredentialSummary{{Provider: "claude", Email: ""}},
+			prov:    "claude",
+			email:   "alice@example.com",
+			want:    true,
+		},
+		{
+			name:    "local without email matches existing provider",
+			managed: []CredentialSummary{{Provider: "claude", Email: "bob@example.com"}},
+			prov:    "claude",
+			email:   "",
+			want:    true,
+		},
+		{
+			name:    "other provider ignored",
+			managed: []CredentialSummary{{Provider: "codex", Email: ""}},
+			prov:    "claude",
+			email:   "alice@example.com",
+			want:    false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isLocalAuthImported(tc.managed, tc.prov, tc.email); got != tc.want {
+				t.Fatalf("isLocalAuthImported(%+v, %q, %q) = %v, want %v", tc.managed, tc.prov, tc.email, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDetectLocalCredentialsNeverLeaksRawTokens(t *testing.T) {
 	var eng *EmbeddedEngine
 	items := eng.DetectLocalCredentials(t.Context())

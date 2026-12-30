@@ -53,7 +53,7 @@ func EvaluateLendingGuard(policy config.Config, activeStreams int, prov *Provide
 	}
 
 	if prov == nil {
-		return false, RejectUpstreamRateLimited, http.StatusServiceUnavailable
+		return false, RejectProviderUnavailable, http.StatusServiceUnavailable
 	}
 
 	for _, w := range prov.Windows {
