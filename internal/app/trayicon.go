@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"sync"
 )
 
 type TrayBadgeState int
@@ -18,6 +19,46 @@ const (
 	TrayStateCritical
 	TrayStateBorrowing
 )
+
+type trayIconCacheKey struct {
+	isLight bool
+	state   TrayBadgeState
+}
+
+// trayIconCache caches badge-rendered tray PNGs keyed by (isLight, badgeState)
+// (bounded to at most 10 entries) so high-frequency outbound updates avoid repeated
+// PNG decode/encode work.
+type trayIconCache struct {
+	mu      sync.RWMutex
+	entries map[trayIconCacheKey][]byte
+}
+
+func (c *trayIconCache) GetOrRender(isLight bool, state TrayBadgeState, basePNG []byte) []byte {
+	if len(basePNG) == 0 {
+		return basePNG
+	}
+	key := trayIconCacheKey{isLight: isLight, state: state}
+	c.mu.RLock()
+	if cached, ok := c.entries[key]; ok {
+		c.mu.RUnlock()
+		return cached
+	}
+	c.mu.RUnlock()
+
+	rendered := RenderTrayIconWithBadge(basePNG, state)
+
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[trayIconCacheKey][]byte, 10)
+	}
+	if existing, ok := c.entries[key]; ok {
+		c.mu.Unlock()
+		return existing
+	}
+	c.entries[key] = rendered
+	c.mu.Unlock()
+	return rendered
+}
 
 // AdaptTrayIconForLightSurface recolors the light-silver neutral flame of the
 // dark-surface base tray PNG into the Zinc charcoal gradient used by IconBrandLight

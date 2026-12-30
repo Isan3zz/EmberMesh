@@ -114,11 +114,12 @@ func (s *AppService) updateTrayUIWithSnapshot(snap *MeshSnapshot) {
 		tooltip += fmt.Sprintf(" · 代跑中×%d", len(snap.ActiveStreams))
 	}
 
+	isLight := s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0
 	baseIcon := s.baseTrayIcon
-	if s.hooks.IsLightTraySurface != nil && s.hooks.IsLightTraySurface() && len(s.lightTrayIcon) > 0 {
+	if isLight {
 		baseIcon = s.lightTrayIcon
 	}
-	iconBytes := RenderTrayIconWithBadge(baseIcon, badgeState)
+	iconBytes := s.trayIcons.GetOrRender(isLight, badgeState, baseIcon)
 	s.hooks.UpdateTray(label, tooltip, iconBytes)
 }
 
@@ -165,7 +166,7 @@ func formatTraySplitSummary(snap *MeshSnapshot) string {
 			dest = "临期"
 		} else {
 			t := strings.TrimSpace(pol.TargetNodeID)
-			if t != "" && t != "self" && t != snap.Self.NodeID && t != snap.Self.Hostname {
+			if t != "" && !strings.EqualFold(t, "self") && t != snap.Self.NodeID && !strings.EqualFold(t, snap.Self.Hostname) {
 				dest = t
 				for _, p := range snap.Peers {
 					if p.NodeID == t || p.Hostname == t {

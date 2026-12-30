@@ -7,13 +7,17 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
 	"embermesh/internal/config"
+	"embermesh/internal/cpa"
+	"embermesh/internal/mesh"
 	"embermesh/internal/quota"
 	"embermesh/internal/ui/assets"
 )
@@ -556,9 +560,17 @@ func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) 
 	if err != nil {
 		t.Fatalf("RefreshMesh failed: %v", err)
 	}
-	if snap == nil || hookSnap != snap || emittedSnap != snap || !trayUpdated {
-		t.Fatalf("expected RefreshMesh to publish identical snapshot to hooks/emit/tray: snap=%v hook=%v emit=%v tray=%v",
-			snap != nil, hookSnap == snap, emittedSnap == snap, trayUpdated)
+	// Each fan-out consumer receives an independent deep clone with identical content
+	// so concurrent UI/eventBus/tray consumers can never race on shared maps/slices.
+	if snap == nil || hookSnap == nil || emittedSnap == nil || !trayUpdated {
+		t.Fatalf("expected RefreshMesh to publish snapshot to hooks/emit/tray: snap=%v hook=%v emit=%v tray=%v",
+			snap != nil, hookSnap != nil, emittedSnap != nil, trayUpdated)
+	}
+	if hookSnap == snap || emittedSnap == snap || hookSnap == emittedSnap {
+		t.Fatalf("expected fan-out consumers to receive isolated clones, got shared pointers")
+	}
+	if !reflect.DeepEqual(hookSnap, snap) || !reflect.DeepEqual(emittedSnap, snap) {
+		t.Fatalf("expected fan-out snapshot clones to match returned snapshot")
 	}
 	select {
 	case ev := <-ch:
@@ -566,10 +578,418 @@ func TestAppServiceRefreshMeshPublishesSnapshotToHooksAndEventBus(t *testing.T) 
 			t.Fatalf("expected eventBus event 'snapshot', got %q", ev.Event)
 		}
 		busSnap, ok := ev.Payload.(*MeshSnapshot)
-		if !ok || busSnap != snap {
-			t.Fatalf("expected eventBus payload to match returned snapshot, got %T", ev.Payload)
+		if !ok || busSnap == nil {
+			t.Fatalf("expected *MeshSnapshot payload on eventBus, got %T", ev.Payload)
+		}
+		if busSnap == snap || busSnap == hookSnap || !reflect.DeepEqual(busSnap, snap) {
+			t.Fatalf("expected isolated deep-equal snapshot on eventBus")
 		}
 	default:
 		t.Fatal("expected RefreshMesh to publish 'snapshot' event onto eventBus")
+	}
+}
+
+func TestMeshSnapshotCloneDeepIsolation(t *testing.T) {
+	orig := &MeshSnapshot{
+		GatewayAddr:              "127.0.0.1:17890",
+		GatewayRunning:           true,
+		MeshState:                "Running",
+		RoutingMode:              string(config.RoutingModeManual),
+		TargetNodeID:             "peer-1",
+		ProviderRoutes:           map[string]config.ProviderRoutePolicy{"claude": {RoutingMode: config.RoutingModeManual, TargetNodeID: "peer-1"}},
+		NodeAliases:              map[string]string{"self": "MyMac", "peer-1": "HomePC"},
+		PendingComplianceNodeIDs: []string{"peer-2"},
+		Self: quota.PeerNode{
+			NodeID:   "self-1",
+			Hostname: "em-local",
+			Status: &quota.NodeStatus{
+				NodeID: "self-1",
+				Providers: []quota.ProviderStatus{{
+					Provider:           "claude",
+					SupportedProtocols: []string{quota.ProtocolClaudeMessages},
+					AvailableModels:    []string{"claude-sonnet-4-5"},
+					Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, RemainingPct: 80}},
+					Pools:              []quota.QuotaPool{{ID: "pool-a", AvailableModels: []string{"m1"}, Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, RemainingPct: 80}}}},
+				}},
+			},
+		},
+		Peers: []quota.PeerNode{{
+			NodeID:   "peer-1",
+			Hostname: "em-home",
+			Status: &quota.NodeStatus{
+				NodeID:    "peer-1",
+				Providers: []quota.ProviderStatus{{Provider: "codex", Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, RemainingPct: 50}}}},
+			},
+		}},
+		ActiveStreams: []quota.ActiveStreamInfo{{StreamID: "st-1", CallerNodeID: "peer-1", Provider: "claude"}},
+		Outbound: quota.OutboundActivity{
+			RecentRecords: []quota.OutboundRecord{{ID: "req-1", SessionID: "sess-1", NodeID: "peer-1"}},
+		},
+		LastFailover: &quota.FailoverEvent{FromNode: "self-1", ToNode: "peer-1", Reason: "http_429"},
+	}
+
+	cp := orig.Clone()
+	if cp == orig || !reflect.DeepEqual(cp, orig) {
+		t.Fatalf("expected distinct deep-equal clone")
+	}
+
+	// Mutate every mutable field in the clone and verify orig is completely untouched.
+	cp.ProviderRoutes["claude"] = config.ProviderRoutePolicy{RoutingMode: config.RoutingModeSmartBurn, TargetNodeID: "mutated"}
+	cp.ProviderRoutes["codex"] = config.ProviderRoutePolicy{RoutingMode: config.RoutingModeFailover}
+	cp.NodeAliases["self"] = "Tampered"
+	cp.PendingComplianceNodeIDs[0] = "tampered"
+	cp.Self.Status.Providers[0].Windows[0].RemainingPct = 1
+	cp.Self.Status.Providers[0].AvailableModels[0] = "tampered"
+	cp.Self.Status.Providers[0].Pools[0].Windows[0].RemainingPct = 2
+	cp.Peers[0].Status.Providers[0].Windows[0].RemainingPct = 3
+	cp.ActiveStreams[0].CallerNodeID = "tampered"
+	cp.Outbound.RecentRecords[0].SessionID = "tampered"
+	cp.LastFailover.Reason = "tampered"
+
+	if orig.ProviderRoutes["claude"].TargetNodeID != "peer-1" || len(orig.ProviderRoutes) != 1 {
+		t.Fatalf("ProviderRoutes mutated in original: %+v", orig.ProviderRoutes)
+	}
+	if orig.NodeAliases["self"] != "MyMac" {
+		t.Fatalf("NodeAliases mutated in original: %+v", orig.NodeAliases)
+	}
+	if orig.PendingComplianceNodeIDs[0] != "peer-2" {
+		t.Fatalf("PendingComplianceNodeIDs mutated in original: %+v", orig.PendingComplianceNodeIDs)
+	}
+	if orig.Self.Status.Providers[0].Windows[0].RemainingPct != 80 ||
+		orig.Self.Status.Providers[0].AvailableModels[0] != "claude-sonnet-4-5" ||
+		orig.Self.Status.Providers[0].Pools[0].Windows[0].RemainingPct != 80 {
+		t.Fatalf("Self.Status mutated in original: %+v", orig.Self.Status)
+	}
+	if orig.Peers[0].Status.Providers[0].Windows[0].RemainingPct != 50 {
+		t.Fatalf("Peers.Status mutated in original: %+v", orig.Peers[0].Status)
+	}
+	if orig.ActiveStreams[0].CallerNodeID != "peer-1" {
+		t.Fatalf("ActiveStreams mutated in original: %+v", orig.ActiveStreams)
+	}
+	if orig.Outbound.RecentRecords[0].SessionID != "sess-1" {
+		t.Fatalf("Outbound.RecentRecords mutated in original: %+v", orig.Outbound.RecentRecords)
+	}
+	if orig.LastFailover.Reason != "http_429" {
+		t.Fatalf("LastFailover mutated in original: %+v", orig.LastFailover)
+	}
+	if (*MeshSnapshot)(nil).Clone() != nil {
+		t.Fatal("nil MeshSnapshot Clone must return nil")
+	}
+}
+
+func TestSelfAliasAndCaseRoutingNeverRequiresExternalCompliance(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+	defer func() { _ = svc.Shutdown() }()
+
+	svc.peersOverride = func() []quota.PeerNode {
+		return []quota.PeerNode{
+			{NodeID: "peer-remote-1", Hostname: "em-partner-box", TailscaleIP: "100.64.0.20", Online: true},
+		}
+	}
+
+	if err := svc.SetNodeAlias("self", "MyStudioMac"); err != nil {
+		t.Fatalf("SetNodeAlias self: %v", err)
+	}
+	if err := svc.SetNodeAlias("peer-remote-1", "PartnerBox"); err != nil {
+		t.Fatalf("SetNodeAlias peer: %v", err)
+	}
+
+	// Self identifiers ("SELF", case-insensitive selfHost "LOCAL", configured self alias in any case)
+	// must NEVER trigger ErrComplianceRequired and must canonicalize to "self".
+	for _, target := range []string{"SELF", "Self", "LOCAL", "local", "MyStudioMac", "mystudiomac"} {
+		if err := svc.SetRoutingPolicy("manual", target, false); err != nil {
+			t.Fatalf("SetRoutingPolicy(%q) unexpectedly failed: %v", target, err)
+		}
+		if got := svc.GetConfig().TargetNodeID; got != "self" {
+			t.Fatalf("SetRoutingPolicy(%q) expected canonical target 'self', got %q", target, got)
+		}
+		if err := svc.SetProviderRoutingPolicy("claude", "manual", target, false); err != nil {
+			t.Fatalf("SetProviderRoutingPolicy(%q) unexpectedly failed: %v", target, err)
+		}
+		if _, got, ok := svc.GetConfig().EffectiveRoutingForProvider("claude"); !ok || got != "self" {
+			t.Fatalf("SetProviderRoutingPolicy(%q) expected canonical target 'self', got %q (ok=%v)", target, got, ok)
+		}
+	}
+
+	// Direct helper verification with custom selfID/selfHost/aliases.
+	customCfg := svc.GetConfig()
+	customCfg.SetNodeAlias("node-self-99", "WorkRig")
+	for _, id := range []string{"", "self", "SELF", "node-self-99", "em-workhost", "EM-WORKHOST", "mystudiomac", "workrig"} {
+		if !svc.isSelfIdentifier(id, "node-self-99", "em-workhost", customCfg) {
+			t.Fatalf("expected isSelfIdentifier(%q) = true", id)
+		}
+	}
+	if svc.isSelfIdentifier("peer-remote-1", "node-self-99", "em-workhost", customCfg) {
+		t.Fatal("expected remote peer not to match isSelfIdentifier")
+	}
+
+	// Unapproved remote peer specified by alias still requires compliance confirmation with sentinel ErrComplianceRequired.
+	err := svc.SetRoutingPolicy("manual", "partnerbox", false)
+	if !errors.Is(err, ErrComplianceRequired) {
+		t.Fatalf("expected ErrComplianceRequired for unapproved remote alias, got %v", err)
+	}
+	err = svc.SetProviderRoutingPolicy("codex", "manual", "EM-PARTNER-BOX", false)
+	if !errors.Is(err, ErrComplianceRequired) {
+		t.Fatalf("expected ErrComplianceRequired for unapproved remote hostname, got %v", err)
+	}
+}
+
+func TestSetPeerBlockedCanonicalizesAndRejectsSelf(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	defer func() { _ = svc.Shutdown() }()
+
+	svc.peersOverride = func() []quota.PeerNode {
+		return []quota.PeerNode{
+			{NodeID: "peer-canon-42", Hostname: "em-guest-pc", TailscaleIP: "100.64.0.42", Online: true},
+		}
+	}
+	if err := svc.SetNodeAlias("self", "LocalHostAlias"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetNodeAlias("peer-canon-42", "GuestAlias"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocking self by keyword, case variant, hostname, or alias must be rejected.
+	for _, selfTarget := range []string{"self", "SELF", "local", "LOCAL", "localhostalias"} {
+		if err := svc.SetPeerBlocked(selfTarget, true); err == nil {
+			t.Fatalf("expected SetPeerBlocked(%q, true) to be rejected", selfTarget)
+		}
+	}
+
+	// Blocking by hostname resolves to canonical NodeID.
+	if err := svc.SetPeerBlocked("EM-GUEST-PC", true); err != nil {
+		t.Fatalf("SetPeerBlocked by hostname failed: %v", err)
+	}
+	if cfg := svc.GetConfig(); !cfg.IsNodeBlocked("peer-canon-42") || cfg.IsNodeBlocked("EM-GUEST-PC") {
+		t.Fatalf("expected canonical NodeID peer-canon-42 blocked, got %+v", cfg.BlockedNodeIDs)
+	}
+
+	// Unblocking by alias resolves to canonical NodeID and clears it.
+	if err := svc.SetPeerBlocked("guestalias", false); err != nil {
+		t.Fatalf("SetPeerBlocked unblock by alias failed: %v", err)
+	}
+	if cfg := svc.GetConfig(); cfg.IsNodeBlocked("peer-canon-42") {
+		t.Fatalf("expected peer-canon-42 unblocked via alias, got %+v", cfg.BlockedNodeIDs)
+	}
+
+	// Blocking by alias also resolves to canonical NodeID.
+	if err := svc.SetPeerBlocked("GuestAlias", true); err != nil {
+		t.Fatalf("SetPeerBlocked by alias failed: %v", err)
+	}
+	if cfg := svc.GetConfig(); !cfg.IsNodeBlocked("peer-canon-42") {
+		t.Fatalf("expected canonical NodeID peer-canon-42 blocked via alias, got %+v", cfg.BlockedNodeIDs)
+	}
+}
+
+func TestUpdateHostPolicyStrictValidationBounds(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+	defer func() { _ = svc.Shutdown() }()
+
+	validBase := HostPolicyInput{
+		LendingMode:          string(config.LendingModeSharedWithReserve),
+		ReservePrimaryPct:    20,
+		ReserveSecondaryPct:  10,
+		ExpiringOnlyMinutes:  60,
+		MaxConcurrentStreams: 2,
+		KeepAwake:            false,
+		OwnerLabel:           "host",
+	}
+
+	cases := []struct {
+		name string
+		mod  func(*HostPolicyInput)
+	}{
+		{"nan_primary", func(in *HostPolicyInput) { in.ReservePrimaryPct = math.NaN() }},
+		{"inf_primary", func(in *HostPolicyInput) { in.ReservePrimaryPct = math.Inf(1) }},
+		{"neg_primary", func(in *HostPolicyInput) { in.ReservePrimaryPct = -1 }},
+		{"high_primary", func(in *HostPolicyInput) { in.ReservePrimaryPct = 96 }},
+		{"nan_secondary", func(in *HostPolicyInput) { in.ReserveSecondaryPct = math.NaN() }},
+		{"inf_secondary", func(in *HostPolicyInput) { in.ReserveSecondaryPct = math.Inf(-1) }},
+		{"high_secondary", func(in *HostPolicyInput) { in.ReserveSecondaryPct = 99 }},
+		{"low_expiring", func(in *HostPolicyInput) { in.ExpiringOnlyMinutes = 4 }},
+		{"high_expiring", func(in *HostPolicyInput) { in.ExpiringOnlyMinutes = 241 }},
+		{"low_streams", func(in *HostPolicyInput) { in.MaxConcurrentStreams = 0 }},
+		{"high_streams", func(in *HostPolicyInput) { in.MaxConcurrentStreams = 4 }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := validBase
+			tc.mod(&in)
+			if err := svc.UpdateHostPolicy(in); err == nil {
+				t.Fatalf("expected UpdateHostPolicy(%s) to fail", tc.name)
+			}
+		})
+	}
+}
+
+func TestAppServiceStartFailsOnGatewayBindErrorAndCleansUp(t *testing.T) {
+	dir := t.TempDir()
+	// Hold a loopback port open to force a deterministic gateway bind conflict.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve blocker port: %v", err)
+	}
+	defer func() { _ = blocker.Close() }()
+
+	cfg := config.Default()
+	cfg.LocalGatewayPort = blocker.Addr().(*net.TCPAddr).Port
+	svc := NewAppService(cfg, dir, nil, nil, nil, nil)
+
+	if err := svc.Start(context.Background()); err == nil {
+		_ = svc.Shutdown()
+		t.Fatal("expected Start to return error when local gateway port is occupied")
+	}
+
+	snap, _ := svc.GetMeshSnapshot()
+	if snap.GatewayRunning {
+		t.Fatal("expected GatewayRunning=false after gateway bind failure")
+	}
+	if _, err := os.Stat(filepath.Join(dir, RuntimeInfoFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected runtime.json absent after Start failure, stat err=%v", err)
+	}
+
+	// kernel.lock must have been released so a subsequent instance can acquire it cleanly.
+	lockCheck := NewKernelLock(dir)
+	acquired, err := lockCheck.TryAcquire()
+	if err != nil || !acquired {
+		t.Fatalf("expected kernel.lock released after Start failure, acquired=%v err=%v", acquired, err)
+	}
+	_ = lockCheck.Release()
+}
+
+func TestAppServiceStartHonorsCancelledContextAndClosedDuringInitRuntime(t *testing.T) {
+	t.Run("ctx_cancelled_during_init_runtime", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+
+		svc := NewAppService(config.Default(), dir, nil, nil, nil, &RuntimeHooks{
+			InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
+				cancel()
+				return nil, nil, nil
+			},
+		})
+		err := svc.Start(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		// kernel.lock must be released on early abort.
+		lockCheck := NewKernelLock(dir)
+		acquired, lockErr := lockCheck.TryAcquire()
+		if lockErr != nil || !acquired {
+			t.Fatalf("expected kernel.lock released on cancelled Start, acquired=%v err=%v", acquired, lockErr)
+		}
+		_ = lockCheck.Release()
+	})
+
+	t.Run("shutdown_during_init_runtime_never_resurrects", func(t *testing.T) {
+		dir := t.TempDir()
+		var svc *AppService
+		svc = NewAppService(config.Default(), dir, nil, nil, nil, &RuntimeHooks{
+			InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
+				_ = svc.Shutdown()
+				return nil, nil, nil
+			},
+		})
+		err := svc.Start(context.Background())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled when Shutdown raced InitRuntime, got %v", err)
+		}
+		svc.mu.RLock()
+		stillClosed := svc.closed
+		gwReady := svc.gatewayReady
+		svc.mu.RUnlock()
+		if !stillClosed || gwReady {
+			t.Fatalf("expected service to remain closed with gateway not ready, closed=%v gwReady=%v", stillClosed, gwReady)
+		}
+	})
+}
+
+func TestAppServiceShutdownIdempotentAndNoTimerLeak(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewAppService(config.Default(), dir, nil, nil, nil, nil)
+
+	svc.recordServed(120)
+	svc.recordFailover(quota.FailoverEvent{FromNode: "a", ToNode: "b", Reason: "http_502"})
+
+	// Concurrent + repeated Shutdown calls must all succeed cleanly without panic.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := svc.Shutdown(); err != nil {
+				t.Errorf("concurrent Shutdown failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if err := svc.Shutdown(); err != nil {
+		t.Fatalf("repeat Shutdown failed: %v", err)
+	}
+
+	cfgPath := filepath.Join(dir, "config.json")
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config.json after shutdown: %v", err)
+	}
+	if loaded.LocalStats.TotalServedCount != 1 || loaded.LocalStats.TotalFailoverSavedCount != 1 {
+		t.Fatalf("expected stats flushed during shutdown, got %+v", loaded.LocalStats)
+	}
+
+	// Late recordServed/recordFailover after Shutdown must NEVER spawn a dangling timer or write disk.
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatalf("remove config.json: %v", err)
+	}
+	svc.recordServed(300)
+	svc.recordFailover(quota.FailoverEvent{FromNode: "a", ToNode: "c", Reason: "timeout"})
+
+	svc.mu.RLock()
+	timerAfterShutdown := svc.statsFlushTimer
+	closedAfterShutdown := svc.closed
+	svc.mu.RUnlock()
+	if timerAfterShutdown != nil || !closedAfterShutdown {
+		t.Fatalf("expected no statsFlushTimer after Shutdown, timer=%v closed=%v", timerAfterShutdown != nil, closedAfterShutdown)
+	}
+	svc.flushDirtyStats()
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no config.json written after Shutdown, stat err=%v", err)
+	}
+}
+
+func TestTrayIconCacheReusesRenderedBytesAndCapsEntries(t *testing.T) {
+	base := makeTinyPNG(t)
+	light := AdaptTrayIconForLightSurface(base)
+	var cache trayIconCache
+
+	first := cache.GetOrRender(false, TrayStateHealthy, base)
+	second := cache.GetOrRender(false, TrayStateHealthy, base)
+	if len(first) == 0 || &first[0] != &second[0] {
+		t.Fatal("expected tray icon cache hit to reuse cached slice without re-encoding")
+	}
+
+	for _, isLight := range []bool{false, true} {
+		src := base
+		if isLight {
+			src = light
+		}
+		for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
+			got := cache.GetOrRender(isLight, st, src)
+			if len(got) == 0 {
+				t.Fatalf("empty cached icon for light=%v state=%d", isLight, st)
+			}
+		}
+	}
+
+	cache.mu.RLock()
+	count := len(cache.entries)
+	cache.mu.RUnlock()
+	if count != 10 {
+		t.Fatalf("expected exactly 10 cached tray icon variants, got %d", count)
 	}
 }

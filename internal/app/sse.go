@@ -20,7 +20,7 @@ type ControlEvent struct {
 
 // ControlEventBus fans out control plane updates to connected SSE subscribers without ever blocking callers.
 type ControlEventBus struct {
-	mu     sync.RWMutex
+	mu     sync.Mutex
 	nextID uint64
 	subs   map[uint64]chan ControlEvent
 	closed bool
@@ -58,26 +58,76 @@ func (b *ControlEventBus) Publish(eventName string, payload any) {
 	if b == nil || eventName == "" {
 		return
 	}
-	ev := ControlEvent{Event: eventName, Payload: payload}
+	baseEv := ControlEvent{Event: eventName, Payload: payload}
 
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.closed {
 		return
 	}
 	for _, ch := range b.subs {
+		ev := cloneEventForSubscriber(baseEv)
+		enqueueSubscriberEvent(ch, ev)
+	}
+}
+
+func cloneEventForSubscriber(ev ControlEvent) ControlEvent {
+	if snap, ok := ev.Payload.(*MeshSnapshot); ok && snap != nil {
+		ev.Payload = snap.Clone()
+	}
+	return ev
+}
+
+// enqueueSubscriberEvent enqueues ev into a subscriber channel without blocking.
+// Caller must hold ControlEventBus.mu so concurrent publishers never race draining ch.
+// When ch is full:
+//   - Coalescable "snapshot" events evict the oldest buffered "snapshot" (if present) and append
+//     the latest "snapshot" at the tail so slow consumers receive fresh state; if all buffered
+//     slots hold transactional events, the incoming "snapshot" is dropped without evicting them.
+//   - Transactional events (outbound_start, outbound_done, failover, active_streams, login_url)
+//     prefer evicting the oldest buffered "snapshot" while preserving FIFO order of remaining events.
+func enqueueSubscriberEvent(ch chan ControlEvent, ev ControlEvent) {
+	select {
+	case ch <- ev:
+		return
+	default:
+	}
+
+	buf := make([]ControlEvent, 0, cap(ch))
+	for {
 		select {
-		case ch <- ev:
+		case item := <-ch:
+			buf = append(buf, item)
 		default:
-			// Slow consumer: drop oldest buffered event if possible and enqueue latest.
-			select {
-			case <-ch:
-			default:
+			goto drained
+		}
+	}
+drained:
+	enqueueIncoming := true
+	if len(buf) >= cap(ch) {
+		dropIdx := -1
+		for i := range buf {
+			if buf[i].Event == "snapshot" {
+				dropIdx = i
+				break
 			}
-			select {
-			case ch <- ev:
-			default:
-			}
+		}
+		if dropIdx >= 0 {
+			buf = append(buf[:dropIdx], buf[dropIdx+1:]...)
+		} else if ev.Event == "snapshot" {
+			// Every buffered slot is a transactional event: drop the incoming snapshot.
+			enqueueIncoming = false
+		} else if len(buf) > 0 {
+			buf = buf[1:]
+		}
+	}
+	if enqueueIncoming {
+		buf = append(buf, ev)
+	}
+	for _, item := range buf {
+		select {
+		case ch <- item:
+		default:
 		}
 	}
 }
