@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,24 +51,7 @@ func (d *ACPDriver) Detect(ctx context.Context) BinaryStatus {
 	if cmdName == "" {
 		return BinaryStatus{Kind: d.Kind(), Available: false, Error: "command is empty"}
 	}
-	resolved, err := ResolveBinary(d.Kind(), cmdName)
-	if err != nil {
-		return BinaryStatus{Kind: d.Kind(), Available: false, Error: err.Error()}
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(probeCtx, resolved, "--version")
-	procutil.HideWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return BinaryStatus{Kind: d.Kind(), Available: true, Path: resolved}
-	}
-	return BinaryStatus{
-		Kind:      d.Kind(),
-		Available: true,
-		Path:      resolved,
-		Version:   strings.TrimSpace(string(out)),
-	}
+	return detectBinaryVersion(ctx, d.Kind(), cmdName, false)
 }
 
 func (d *ACPDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
@@ -151,19 +133,21 @@ func (d *ACPDriver) startWithCommand(
 		thoughtLevel = strings.TrimSpace(d.ThoughtLevel)
 	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
+	stream := newEventStream(128)
 	s := &acpSession{
 		kind:          d.Kind(),
 		pg:            pg,
 		stdin:         stdin,
+		rpc:           newJSONRPCConn(stdin, stream.Done(), "acp", "acp session closed"),
 		workDir:       opts.WorkDir,
 		stderrBuf:     stderrBuf,
 		gatewayToken:  opts.GatewayToken,
 		waitDone:      make(chan struct{}),
 		sessCtx:       sessCtx,
 		sessCancel:    sessCancel,
-		stream:        newEventStream(128),
-		pendingRPC:    make(map[string]chan rpcMessage),
+		stream:        stream,
 		permRequests:  make(map[string]acpPermRequest),
+		fsPermWaiters: make(map[string]acpFSPermWaiter),
 		permMode:      opts.PermissionMode,
 		model:         strings.TrimSpace(opts.Model),
 		thoughtLevel:  thoughtLevel,
@@ -300,10 +284,23 @@ type acpPermRequest struct {
 	Options []acpPermissionOption
 }
 
+type acpFSPermWaiter struct {
+	RPCID string
+	Ch    chan PermissionDecision
+}
+
+type acpActiveTurn struct {
+	turnID   string
+	curModel string
+	rpcKey   string
+	once     sync.Once
+}
+
 type acpSession struct {
 	kind          HarnessKind
 	pg            *procutil.ProcessGroup
 	stdin         io.WriteCloser
+	rpc           *jsonRPCConn
 	workDir       string
 	stderrBuf     *stderrTailBuffer
 	gatewayToken  string
@@ -316,22 +313,25 @@ type acpSession struct {
 	onSetModel    func(model string) error
 	onSetPermMode func(mode PermissionMode) error
 
-	writeMu sync.Mutex
-	rpcMu   sync.Mutex
+	permMu  sync.Mutex
 	stateMu sync.Mutex
+	wgMu    sync.Mutex
 
-	rpcSeq       atomic.Uint64
-	pendingRPC   map[string]chan rpcMessage
-	permRequests map[string]acpPermRequest
-	permMode     PermissionMode
-	nativeID     string
-	model        string
-	turnID       string
-	promptRPCKey string
-	inTurn       bool
-	textBuf      strings.Builder
-	thinkBuf     strings.Builder
-	closed       bool
+	fsPermSeq     atomic.Uint64
+	permRequests  map[string]acpPermRequest
+	fsPermWaiters map[string]acpFSPermWaiter
+	permMode      PermissionMode
+	nativeID      string
+	model         string
+	turnID        string
+	activeTurn    *acpActiveTurn
+	inTurn        bool
+	textBuf       strings.Builder
+	thinkBuf      strings.Builder
+	closed        bool
+	stopping      bool
+	promptWG      sync.WaitGroup
+	bgWG          sync.WaitGroup
 }
 
 func (s *acpSession) Events() <-chan AgentEvent { return s.stream.Events() }
@@ -346,75 +346,122 @@ func (s *acpSession) emit(ev AgentEvent) {
 	s.stream.Emit(ev)
 }
 
-func (s *acpSession) writeJSON(payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
+func (s *acpSession) ensureRPC() *jsonRPCConn {
+	if s.rpc != nil {
+		return s.rpc
 	}
-	raw = append(raw, '\n')
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(raw)
-	return err
+	var done <-chan struct{}
+	if s.stream != nil {
+		done = s.stream.Done()
+	}
+	s.rpc = newJSONRPCConn(s.stdin, done, "acp", "acp session closed")
+	return s.rpc
+}
+
+func (s *acpSession) writeJSON(payload any) error {
+	return s.ensureRPC().writeJSON(payload)
 }
 
 func (s *acpSession) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return s.callRPCInternal(ctx, method, params, false)
+	return s.ensureRPC().callRPC(ctx, method, params)
 }
 
-func (s *acpSession) callRPCInternal(ctx context.Context, method string, params any, isPrompt bool) (json.RawMessage, error) {
-	idNum := s.rpcSeq.Add(1)
-	idKey := fmt.Sprintf("%d", idNum)
-	ch := make(chan rpcMessage, 1)
-
-	s.rpcMu.Lock()
-	s.pendingRPC[idKey] = ch
-	s.rpcMu.Unlock()
-
-	if isPrompt {
-		s.stateMu.Lock()
-		s.promptRPCKey = idKey
-		s.stateMu.Unlock()
+func (s *acpSession) startTrackedGoroutine(wg *sync.WaitGroup, fn func()) bool {
+	s.wgMu.Lock()
+	if s.stopping {
+		s.wgMu.Unlock()
+		return false
 	}
+	wg.Add(1)
+	s.wgMu.Unlock()
+	go func() {
+		defer wg.Done()
+		fn()
+	}()
+	return true
+}
 
-	defer func() {
-		s.rpcMu.Lock()
-		delete(s.pendingRPC, idKey)
-		s.rpcMu.Unlock()
-		if isPrompt {
-			s.stateMu.Lock()
-			if s.promptRPCKey == idKey {
-				s.promptRPCKey = ""
-				s.inTurn = false
+func (s *acpSession) finishPromptTurn(turn *acpActiveTurn, res json.RawMessage, err error) {
+	if turn == nil {
+		return
+	}
+	turn.once.Do(func() {
+		s.stateMu.Lock()
+		if s.activeTurn == turn {
+			s.activeTurn = nil
+			s.inTurn = false
+		}
+		mergedText := s.textBuf.String()
+		mergedThink := s.thinkBuf.String()
+		applied := s.model
+		if applied == "" {
+			applied = turn.curModel
+		}
+		s.stateMu.Unlock()
+
+		stopReason := "end_turn"
+		var isErr bool
+		var errMsg string
+		var usage *TokenUsage
+		if err != nil {
+			isErr = true
+			errMsg = err.Error()
+			stopReason = "error: " + errMsg
+		} else if len(res) > 0 {
+			var pr struct {
+				StopReason string         `json:"stopReason"`
+				Model      string         `json:"model"`
+				Usage      map[string]any `json:"usage"`
 			}
+			if json.Unmarshal(res, &pr) == nil {
+				if pr.StopReason != "" {
+					stopReason = pr.StopReason
+				}
+				if pr.Model != "" {
+					applied = pr.Model
+				}
+				if pr.Usage != nil {
+					usage = parseACPUsage(pr.Usage)
+				}
+			}
+		}
+
+		s.emit(AgentEvent{
+			Type:           EventTurnComplete,
+			TurnID:         turn.turnID,
+			ModelApplied:   applied,
+			MergedThinking: mergedThink,
+			MergedText:     mergedText,
+			StopReason:     stopReason,
+			IsError:        isErr,
+			ErrorMsg:       errMsg,
+			Usage:          usage,
+		})
+	})
+}
+
+func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return errors.New("acp session closed")
+	}
+	if s.inTurn {
+		s.stateMu.Unlock()
+		return errors.New("acp: another prompt turn is already in progress")
+	}
+	s.inTurn = true
+	s.stateMu.Unlock()
+
+	started := false
+	defer func() {
+		if !started {
+			s.stateMu.Lock()
+			s.inTurn = false
 			s.stateMu.Unlock()
 		}
 	}()
 
-	req := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      idNum,
-		"method":  method,
-		"params":  params,
-	}
-	if err := s.writeJSON(req); err != nil {
-		return nil, err
-	}
-
-	select {
-	case msg := <-ch:
-		if msg.Error != nil {
-			return nil, fmt.Errorf("acp %s (%d): %s", method, msg.Error.Code, msg.Error.Message)
-		}
-		return msg.Result, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-s.stream.Done():
-		return nil, errors.New("acp session closed")
-	}
-}
-
-func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 	prepared, err := prepareAttachments(input.Attachments, true)
 	if err != nil {
 		return err
@@ -466,19 +513,20 @@ func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 	}
 
 	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return errors.New("acp session closed")
+	}
 	s.turnID = input.TurnID
-	s.inTurn = true
 	s.textBuf.Reset()
 	s.thinkBuf.Reset()
 	sid := s.nativeID
-	curModel := s.model
+	turn := &acpActiveTurn{
+		turnID:   input.TurnID,
+		curModel: s.model,
+	}
+	s.activeTurn = turn
 	s.stateMu.Unlock()
-
-	s.emit(AgentEvent{
-		Type:     EventTurnStart,
-		TurnID:   input.TurnID,
-		UserText: input.Text,
-	})
 
 	promptBlocks := make([]map[string]any, 0, len(prepared)+1)
 	for _, item := range prepared {
@@ -514,55 +562,48 @@ func (s *acpSession) SendPrompt(ctx context.Context, input PromptInput) error {
 		})
 	}
 
-	// Run session/prompt asynchronously so callers are not blocked while permission callbacks arrive.
-	go func() {
-		res, err := s.callRPCInternal(s.sessCtx, "session/prompt", map[string]any{
-			"sessionId": sid,
-			"prompt":    promptBlocks,
-		}, true)
-
+	// Register tracked prompt goroutine before emitting EventTurnStart so Close() never races.
+	s.wgMu.Lock()
+	if s.stopping {
+		s.wgMu.Unlock()
 		s.stateMu.Lock()
-		s.inTurn = false
-		mergedText := s.textBuf.String()
-		mergedThink := s.thinkBuf.String()
-		applied := s.model
-		if applied == "" {
-			applied = curModel
+		if s.activeTurn == turn {
+			s.activeTurn = nil
 		}
 		s.stateMu.Unlock()
+		return errors.New("acp session closed")
+	}
+	s.promptWG.Add(1)
+	started = true
+	s.wgMu.Unlock()
 
-		stopReason := "end_turn"
-		var usage *TokenUsage
-		if err != nil {
-			stopReason = "error: " + err.Error()
-		} else if len(res) > 0 {
-			var pr struct {
-				StopReason string         `json:"stopReason"`
-				Model      string         `json:"model"`
-				Usage      map[string]any `json:"usage"`
-			}
-			if json.Unmarshal(res, &pr) == nil {
-				if pr.StopReason != "" {
-					stopReason = pr.StopReason
-				}
-				if pr.Model != "" {
-					applied = pr.Model
-				}
-				if pr.Usage != nil {
-					usage = parseACPUsage(pr.Usage)
-				}
-			}
-		}
+	s.emit(AgentEvent{
+		Type:     EventTurnStart,
+		TurnID:   input.TurnID,
+		UserText: input.Text,
+	})
 
-		s.emit(AgentEvent{
-			Type:           EventTurnComplete,
-			TurnID:         input.TurnID,
-			ModelApplied:   applied,
-			MergedThinking: mergedThink,
-			MergedText:     mergedText,
-			StopReason:     stopReason,
-			Usage:          usage,
-		})
+	// Run session/prompt asynchronously so callers are not blocked while permission callbacks arrive.
+	// Use session-scoped s.sessCtx (cancelled on Close/readLoop exit); callRPCWithHook handles nil safely.
+	promptCtx := s.sessCtx
+	go func() {
+		defer s.promptWG.Done()
+		res, callErr := s.ensureRPC().callRPCWithHook(
+			promptCtx,
+			"session/prompt",
+			map[string]any{
+				"sessionId": sid,
+				"prompt":    promptBlocks,
+			},
+			func(idKey string) {
+				s.stateMu.Lock()
+				if s.activeTurn == turn {
+					turn.rpcKey = idKey
+				}
+				s.stateMu.Unlock()
+			},
+		)
+		s.finishPromptTurn(turn, res, callErr)
 	}()
 
 	return nil
@@ -594,10 +635,20 @@ func (s *acpSession) RespondPermission(ctx context.Context, dec PermissionDecisi
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	s.rpcMu.Lock()
+	s.permMu.Lock()
+	if waiter, ok := s.fsPermWaiters[dec.RequestID]; ok {
+		delete(s.fsPermWaiters, dec.RequestID)
+		s.permMu.Unlock()
+		select {
+		case waiter.Ch <- dec:
+		default:
+		}
+		return nil
+	}
 	req, ok := s.permRequests[dec.RequestID]
 	delete(s.permRequests, dec.RequestID)
-	s.rpcMu.Unlock()
+	s.permMu.Unlock()
+
 	rawID := req.RawID
 	if !ok || len(rawID) == 0 {
 		rawID = json.RawMessage(fmt.Sprintf("%q", dec.RequestID))
@@ -613,17 +664,48 @@ func (s *acpSession) RespondPermission(ctx context.Context, dec PermissionDecisi
 	})
 }
 
+func (s *acpSession) cancelAllFSPermWaiters(reason string, emitCancelled bool) {
+	s.permMu.Lock()
+	pendingFS := make(map[string]acpFSPermWaiter, len(s.fsPermWaiters))
+	for reqID, w := range s.fsPermWaiters {
+		pendingFS[reqID] = w
+		delete(s.fsPermWaiters, reqID)
+	}
+	s.permMu.Unlock()
+
+	var curTurn string
+	if emitCancelled {
+		s.stateMu.Lock()
+		curTurn = s.turnID
+		s.stateMu.Unlock()
+	}
+	for reqID, w := range pendingFS {
+		select {
+		case w.Ch <- PermissionDecision{RequestID: reqID, Allow: false, Reason: reason}:
+		default:
+		}
+		if emitCancelled {
+			s.emit(AgentEvent{
+				Type:      EventPermissionCancelled,
+				TurnID:    curTurn,
+				RequestID: reqID,
+				Reason:    reason,
+			})
+		}
+	}
+}
+
 func (s *acpSession) Interrupt(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	s.rpcMu.Lock()
+	s.permMu.Lock()
 	pendingPerms := make(map[string]acpPermRequest, len(s.permRequests))
 	for reqID, req := range s.permRequests {
 		pendingPerms[reqID] = req
 		delete(s.permRequests, reqID)
 	}
-	s.rpcMu.Unlock()
+	s.permMu.Unlock()
 
 	s.stateMu.Lock()
 	sid := s.nativeID
@@ -650,6 +732,8 @@ func (s *acpSession) Interrupt(ctx context.Context) error {
 		})
 	}
 
+	s.cancelAllFSPermWaiters("interrupted", true)
+
 	return s.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "session/cancel",
@@ -666,11 +750,27 @@ func (s *acpSession) Close() error {
 	s.closed = true
 	s.stateMu.Unlock()
 
+	s.wgMu.Lock()
+	s.stopping = true
+	s.wgMu.Unlock()
+
 	if s.sessCancel != nil {
 		s.sessCancel()
 	}
-	_ = s.stdin.Close()
-	err := s.pg.Kill()
+	s.cancelAllFSPermWaiters("closed", false)
+	s.ensureRPC().failAllPendingRPC("acp session closed")
+	if s.stream != nil {
+		s.stream.SignalDone()
+	}
+	if s.stdin != nil {
+		_ = s.stdin.Close()
+	}
+	var err error
+	if s.pg != nil {
+		err = s.pg.Kill()
+	}
+	s.promptWG.Wait()
+	s.bgWG.Wait()
 	cleanupAllPaths(s.cleanupDirs)
 	return err
 }
@@ -685,19 +785,21 @@ func (s *acpSession) waitStderrDiag() string {
 
 func (s *acpSession) readLoop(stdout io.Reader) {
 	defer func() {
+		s.wgMu.Lock()
+		s.stopping = true
+		s.wgMu.Unlock()
+
+		if s.sessCancel != nil {
+			s.sessCancel()
+		}
+		s.cancelAllFSPermWaiters("exited", false)
+		s.ensureRPC().failAllPendingRPC("acp process exited")
+		s.promptWG.Wait()
+		s.bgWG.Wait()
+
 		waitErr := s.pg.Wait()
 		close(s.waitDone)
-		code := 0
-		reason := ""
-		if waitErr != nil {
-			var exitErr *exec.ExitError
-			if errors.As(waitErr, &exitErr) {
-				code = exitErr.ExitCode()
-			} else {
-				code = 1
-			}
-			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
-		}
+		code, reason := exitStatusFromWaitErr(waitErr, s.stderrBuf, s.gatewayToken)
 		s.emit(AgentEvent{
 			Type:     EventExited,
 			ExitCode: &code,
@@ -707,8 +809,7 @@ func (s *acpSession) readLoop(stdout io.Reader) {
 		cleanupAllPaths(s.cleanupDirs)
 	}()
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	scanner := newNDJSONScanner(stdout)
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -722,22 +823,24 @@ func (s *acpSession) readLoop(stdout io.Reader) {
 
 		// Response to client -> agent RPC
 		if len(msg.ID) > 0 && msg.Method == "" {
-			key := strings.Trim(string(msg.ID), `" `)
-			// Mark turn ended synchronously on readLoop before reading subsequent stdout lines
-			// so post-end_turn notifications deterministically carry OutsideTurn=true.
+			key := rpcIDKey(msg.ID)
 			s.stateMu.Lock()
-			if s.promptRPCKey != "" && s.promptRPCKey == key {
-				s.inTurn = false
-				s.promptRPCKey = ""
+			var finishedTurn *acpActiveTurn
+			if s.activeTurn != nil && s.activeTurn.rpcKey == key {
+				finishedTurn = s.activeTurn
 			}
 			s.stateMu.Unlock()
 
-			s.rpcMu.Lock()
-			ch := s.pendingRPC[key]
-			s.rpcMu.Unlock()
-			if ch != nil {
-				ch <- msg
+			if finishedTurn != nil {
+				var rpcErr error
+				if msg.Error != nil {
+					rpcErr = fmt.Errorf("acp session/prompt (%d): %s", msg.Error.Code, msg.Error.Message)
+				}
+				// Emit EventTurnComplete synchronously on readLoop BEFORE reading subsequent
+				// stdout lines so post-end_turn OutsideTurn events ALWAYS follow EventTurnComplete.
+				s.finishPromptTurn(finishedTurn, msg.Result, rpcErr)
 			}
+			s.ensureRPC().resolvePendingRPC(msg)
 			continue
 		}
 
@@ -851,7 +954,7 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 		}
 
 	case "session/request_permission":
-		reqID := strings.Trim(string(msg.ID), `" `)
+		reqID := rpcIDKey(msg.ID)
 		opts := parseACPPermissionOptions(params["options"])
 		s.stateMu.Lock()
 		autoApprove := s.permMode == PermAuto
@@ -866,12 +969,15 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 			})
 			return
 		}
-		s.rpcMu.Lock()
+		s.permMu.Lock()
+		if s.permRequests == nil {
+			s.permRequests = make(map[string]acpPermRequest)
+		}
 		s.permRequests[reqID] = acpPermRequest{
 			RawID:   append(json.RawMessage(nil), msg.ID...),
 			Options: opts,
 		}
-		s.rpcMu.Unlock()
+		s.permMu.Unlock()
 		toolCall, _ := params["toolCall"].(map[string]any)
 		toolName := "tool"
 		cmdOrPath := ""
@@ -899,32 +1005,55 @@ func (s *acpSession) handleACPInbound(msg rpcMessage) {
 
 	case "$/cancel_request", "$/cancelRequest":
 		reqID := strings.Trim(fmt.Sprintf("%v", params["id"]), `" `)
-		s.rpcMu.Lock()
+		s.permMu.Lock()
 		delete(s.permRequests, reqID)
-		s.rpcMu.Unlock()
-		s.emit(AgentEvent{
-			Type:      EventPermissionCancelled,
-			TurnID:    tid,
-			RequestID: reqID,
-			Reason:    "cancelled_by_agent",
-		})
+		var cancelledFS []string
+		for fsReqID, w := range s.fsPermWaiters {
+			if fsReqID == reqID || w.RPCID == reqID {
+				delete(s.fsPermWaiters, fsReqID)
+				cancelledFS = append(cancelledFS, fsReqID)
+				select {
+				case w.Ch <- PermissionDecision{RequestID: fsReqID, Allow: false, Reason: "cancelled_by_agent"}:
+				default:
+				}
+			}
+		}
+		s.permMu.Unlock()
+		if len(cancelledFS) > 0 {
+			for _, fsReqID := range cancelledFS {
+				s.emit(AgentEvent{
+					Type:      EventPermissionCancelled,
+					TurnID:    tid,
+					RequestID: fsReqID,
+					Reason:    "cancelled_by_agent",
+				})
+			}
+		} else {
+			s.emit(AgentEvent{
+				Type:      EventPermissionCancelled,
+				TurnID:    tid,
+				RequestID: reqID,
+				Reason:    "cancelled_by_agent",
+			})
+		}
 
 	case "fs/read_text_file":
-		s.handleFSReadTextFile(msg.ID, params)
+		idCopy := append(json.RawMessage(nil), msg.ID...)
+		s.startTrackedGoroutine(&s.bgWG, func() {
+			s.handleFSReadTextFile(idCopy, params)
+		})
 
 	case "fs/write_text_file":
-		s.handleFSWriteTextFile(msg.ID, params)
+		idCopy := append(json.RawMessage(nil), msg.ID...)
+		s.startTrackedGoroutine(&s.bgWG, func() {
+			s.handleFSWriteTextFile(idCopy, params)
+		})
 
 	default:
 		if hasRPCRequestID(msg.ID) && msg.Method != "" {
 			_ = s.writeRPCError(msg.ID, -32601, fmt.Sprintf("method not found: %s", msg.Method))
 		}
 	}
-}
-
-func hasRPCRequestID(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	return trimmed != "" && trimmed != "null"
 }
 
 const maxACPReadFileBytes = 4 << 20 // 4 MiB cap to prevent OOM on large workspace files
@@ -969,6 +1098,68 @@ func (s *acpSession) handleFSWriteTextFile(id json.RawMessage, params map[string
 		_ = s.writeRPCError(id, -32001, err.Error())
 		return
 	}
+
+	s.stateMu.Lock()
+	mode := s.permMode
+	tid := s.turnID
+	outsideTurn := !s.inTurn
+	s.stateMu.Unlock()
+
+	// Enforce permission mode fail-closed: only PermAuto and PermAcceptEdits permit immediate writes.
+	if mode != PermAuto && mode != PermAcceptEdits {
+		waitCtx := s.sessCtx
+		if waitCtx == nil {
+			waitCtx = context.Background()
+		}
+		if waitCtx.Err() != nil {
+			_ = s.writeRPCError(id, -32003, "permission denied")
+			return
+		}
+		reqID := fmt.Sprintf("fs-write-%d", s.fsPermSeq.Add(1))
+		decCh := make(chan PermissionDecision, 1)
+		s.permMu.Lock()
+		if s.fsPermWaiters == nil {
+			s.fsPermWaiters = make(map[string]acpFSPermWaiter)
+		}
+		s.fsPermWaiters[reqID] = acpFSPermWaiter{
+			RPCID: rpcIDKey(id),
+			Ch:    decCh,
+		}
+		s.permMu.Unlock()
+		defer func() {
+			s.permMu.Lock()
+			delete(s.fsPermWaiters, reqID)
+			s.permMu.Unlock()
+		}()
+
+		s.emit(AgentEvent{
+			Type:          EventPermissionRequest,
+			TurnID:        tid,
+			RequestID:     reqID,
+			ToolName:      "fs/write_text_file",
+			CommandOrPath: TruncatePreview(targetPath, 512),
+			OutsideTurn:   outsideTurn,
+		})
+
+		var allowed bool
+		var streamDone <-chan struct{}
+		if s.stream != nil {
+			streamDone = s.stream.Done()
+		}
+		select {
+		case dec := <-decCh:
+			allowed = dec.Allow
+		case <-waitCtx.Done():
+			allowed = false
+		case <-streamDone:
+			allowed = false
+		}
+		if !allowed {
+			_ = s.writeRPCError(id, -32003, "permission denied")
+			return
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o750); err != nil {
 		_ = s.writeRPCError(id, -32002, err.Error())
 		return
@@ -1045,14 +1236,7 @@ func (s *acpSession) resolveWorktreeSafePath(rawPath string) (string, error) {
 }
 
 func (s *acpSession) writeRPCError(id json.RawMessage, code int, message string) error {
-	return s.writeJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	})
+	return s.ensureRPC().writeRPCError(id, code, message)
 }
 
 func isACPRedactedThinking(raw any) bool {
@@ -1088,33 +1272,14 @@ func extractACPContentText(raw any) string {
 }
 
 func parseACPUsage(m map[string]any) *TokenUsage {
-	if len(m) == 0 {
-		return nil
-	}
-	u := &TokenUsage{}
-	hasAny := false
-	read := func(keys ...string) *int {
-		for _, k := range keys {
-			if v, ok := m[k]; ok {
-				if f, ok := v.(float64); ok {
-					hasAny = true
-					n := int(f)
-					return &n
-				}
-			}
-		}
-		return nil
-	}
-	u.Input = read("inputTokens", "input_tokens", "promptTokenCount")
-	u.Output = read("outputTokens", "output_tokens", "candidatesTokenCount")
-	u.Reasoning = read("reasoningTokens", "thoughtsTokenCount")
-	u.CacheRead = read("cachedTokens", "cachedContentTokenCount")
-	u.ContextUsed = read("contextUsed", "totalTokenCount")
-	u.ContextWindow = read("contextWindow")
-	if !hasAny {
-		return nil
-	}
-	return u
+	return parseTokenUsageMap(m, tokenUsageKeys{
+		Input:         []string{"inputTokens", "input_tokens", "promptTokenCount"},
+		Output:        []string{"outputTokens", "output_tokens", "candidatesTokenCount"},
+		Reasoning:     []string{"reasoningTokens", "thoughtsTokenCount"},
+		CacheRead:     []string{"cachedTokens", "cachedContentTokenCount"},
+		ContextUsed:   []string{"contextUsed", "totalTokenCount"},
+		ContextWindow: []string{"contextWindow"},
+	})
 }
 
 func cleanupAllPaths(paths []string) {

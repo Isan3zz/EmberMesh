@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"embermesh/internal/workbench/procutil"
@@ -39,24 +37,7 @@ func (d *CodexDriver) binary() string {
 }
 
 func (d *CodexDriver) Detect(ctx context.Context) BinaryStatus {
-	resolved, err := ResolveBinary(KindCodex, d.binary())
-	if err != nil {
-		return BinaryStatus{Kind: KindCodex, Available: false, Error: err.Error()}
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(probeCtx, resolved, "--version")
-	procutil.HideWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return BinaryStatus{Kind: KindCodex, Available: true, Path: resolved, Error: err.Error()}
-	}
-	return BinaryStatus{
-		Kind:      KindCodex,
-		Available: true,
-		Path:      resolved,
-		Version:   strings.TrimSpace(string(out)),
-	}
+	return detectBinaryVersion(ctx, KindCodex, d.binary(), true)
 }
 
 func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
@@ -112,15 +93,16 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 		return nil, fmt.Errorf("codex: start process: %w", err)
 	}
 
+	stream := newEventStream(128)
 	s := &codexSession{
 		pg:           pg,
 		stdin:        stdin,
+		rpc:          newJSONRPCConn(stdin, stream.Done(), "rpc", "codex session closed"),
 		workDir:      opts.WorkDir,
 		stderrBuf:    stderrBuf,
 		gatewayToken: opts.GatewayToken,
 		waitDone:     make(chan struct{}),
-		stream:       newEventStream(128),
-		pendingRPC:   make(map[string]chan rpcMessage),
+		stream:       stream,
 		permRequests: make(map[string]json.RawMessage),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
@@ -201,42 +183,28 @@ func (d *CodexDriver) StartSession(ctx context.Context, opts StartOptions) (Sess
 	return s, nil
 }
 
-type rpcMessage struct {
-	JSONRPC string          `json:"jsonrpc,omitempty"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
 type codexSession struct {
 	pg           *procutil.ProcessGroup
 	stdin        io.WriteCloser
+	rpc          *jsonRPCConn
 	workDir      string
 	stderrBuf    *stderrTailBuffer
 	gatewayToken string
 	waitDone     chan struct{}
 	stream       *eventStream
 
-	writeMu sync.Mutex
-	rpcMu   sync.Mutex
+	permMu  sync.Mutex
 	stateMu sync.Mutex
 
-	rpcSeq       atomic.Uint64
-	pendingRPC   map[string]chan rpcMessage
 	permRequests map[string]json.RawMessage // requestID -> raw JSON-RPC id
 	permMode     PermissionMode
 	nativeID     string
 	nativeTurnID string
+	turnIDReady  chan struct{}
 	model        string
 	effort       string
 	turnID       string
+	inTurn       bool
 	closed       bool
 }
 
@@ -253,52 +221,17 @@ func (s *codexSession) emit(ev AgentEvent) {
 }
 
 func (s *codexSession) writeJSON(payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(raw)
-	return err
+	return s.rpc.writeJSON(payload)
 }
 
 func (s *codexSession) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	idNum := s.rpcSeq.Add(1)
-	idKey := fmt.Sprintf("%d", idNum)
-	ch := make(chan rpcMessage, 1)
+	return s.rpc.callRPC(ctx, method, params)
+}
 
-	s.rpcMu.Lock()
-	s.pendingRPC[idKey] = ch
-	s.rpcMu.Unlock()
-
-	defer func() {
-		s.rpcMu.Lock()
-		delete(s.pendingRPC, idKey)
-		s.rpcMu.Unlock()
-	}()
-
-	req := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      idNum,
-		"method":  method,
-		"params":  params,
-	}
-	if err := s.writeJSON(req); err != nil {
-		return nil, err
-	}
-
-	select {
-	case msg := <-ch:
-		if msg.Error != nil {
-			return nil, fmt.Errorf("rpc %s (%d): %s", method, msg.Error.Code, msg.Error.Message)
-		}
-		return msg.Result, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-s.stream.Done():
-		return nil, errors.New("codex session closed")
+func (s *codexSession) signalTurnIDReadyLocked() {
+	if s.turnIDReady != nil {
+		close(s.turnIDReady)
+		s.turnIDReady = nil
 	}
 }
 
@@ -349,6 +282,9 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 	permMode := s.permMode
 	s.turnID = input.TurnID
 	s.nativeTurnID = ""
+	s.inTurn = true
+	s.signalTurnIDReadyLocked()
+	s.turnIDReady = make(chan struct{})
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{
@@ -390,14 +326,28 @@ func (s *codexSession) SendPrompt(ctx context.Context, input PromptInput) error 
 	}
 
 	res, err := s.callRPC(ctx, "turn/start", params)
-	if err == nil {
-		if ntid := extractCodexTurnID(res); ntid != "" {
-			s.stateMu.Lock()
-			s.nativeTurnID = ntid
-			s.stateMu.Unlock()
-		}
+	if err != nil {
+		s.stateMu.Lock()
+		s.inTurn = false
+		s.signalTurnIDReadyLocked()
+		s.stateMu.Unlock()
+		// Close out the already-emitted EventTurnStart with an error completion so the UI never sticks streaming.
+		s.emit(AgentEvent{
+			Type:       EventTurnComplete,
+			TurnID:     input.TurnID,
+			IsError:    true,
+			ErrorMsg:   err.Error(),
+			StopReason: "error: " + err.Error(),
+		})
+		return err
 	}
-	return err
+	if ntid := extractCodexTurnID(res); ntid != "" {
+		s.stateMu.Lock()
+		s.nativeTurnID = ntid
+		s.signalTurnIDReadyLocked()
+		s.stateMu.Unlock()
+	}
+	return nil
 }
 
 // SetModel updates the active model in memory so the very next turn/start applies it with zero restart.
@@ -417,10 +367,10 @@ func (s *codexSession) RespondPermission(ctx context.Context, dec PermissionDeci
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	s.rpcMu.Lock()
+	s.permMu.Lock()
 	rawID, ok := s.permRequests[dec.RequestID]
 	delete(s.permRequests, dec.RequestID)
-	s.rpcMu.Unlock()
+	s.permMu.Unlock()
 	if !ok {
 		rawID = json.RawMessage(fmt.Sprintf("%q", dec.RequestID))
 	}
@@ -444,13 +394,13 @@ func (s *codexSession) RespondPermission(ctx context.Context, dec PermissionDeci
 
 func (s *codexSession) Interrupt(ctx context.Context) error {
 	// Auto-decline any pending approval prompts so the CLI is unblocked before turn/interrupt.
-	s.rpcMu.Lock()
+	s.permMu.Lock()
 	pendingPerms := make(map[string]json.RawMessage, len(s.permRequests))
 	for reqID, rawID := range s.permRequests {
 		pendingPerms[reqID] = rawID
 		delete(s.permRequests, reqID)
 	}
-	s.rpcMu.Unlock()
+	s.permMu.Unlock()
 
 	curTurn := s.currentTurnID()
 	for reqID, rawID := range pendingPerms {
@@ -470,30 +420,28 @@ func (s *codexSession) Interrupt(ctx context.Context) error {
 	s.stateMu.Lock()
 	tid := s.nativeID
 	nativeTurn := s.nativeTurnID
+	readyCh := s.turnIDReady
 	s.stateMu.Unlock()
 
-	if nativeTurn == "" {
-		deadline := time.NewTimer(400 * time.Millisecond)
-		defer deadline.Stop()
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		for nativeTurn == "" {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-s.stream.Done():
-				return errors.New("codex session closed")
-			case <-deadline.C:
-				goto sendInterrupt
-			case <-ticker.C:
-				s.stateMu.Lock()
-				nativeTurn = s.nativeTurnID
-				s.stateMu.Unlock()
-			}
+	if nativeTurn == "" && readyCh != nil {
+		waitTimer := time.NewTimer(400 * time.Millisecond)
+		defer waitTimer.Stop()
+		select {
+		case <-readyCh:
+			s.stateMu.Lock()
+			nativeTurn = s.nativeTurnID
+			s.stateMu.Unlock()
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.stream.Done():
+			return errors.New("codex session closed")
+		case <-waitTimer.C:
+			s.stateMu.Lock()
+			nativeTurn = s.nativeTurnID
+			s.stateMu.Unlock()
 		}
 	}
 
-sendInterrupt:
 	if nativeTurn == "" {
 		return errors.New("codex: no active turnId to interrupt")
 	}
@@ -511,10 +459,18 @@ func (s *codexSession) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.inTurn = false
+	s.signalTurnIDReadyLocked()
 	s.stateMu.Unlock()
 
-	_ = s.stdin.Close()
-	return s.pg.Kill()
+	s.rpc.failAllPendingRPC("codex session closed")
+	if s.stdin != nil {
+		_ = s.stdin.Close()
+	}
+	if s.pg != nil {
+		return s.pg.Kill()
+	}
+	return nil
 }
 
 func (s *codexSession) currentTurnID() string {
@@ -531,21 +487,42 @@ func (s *codexSession) waitStderrDiag() string {
 	return s.stderrBuf.Summary(s.gatewayToken)
 }
 
+type codexReadState struct {
+	textBuf               strings.Builder
+	thinkBuf              strings.Builder
+	sawTextDelta          map[string]bool
+	sawThinkDelta         map[string]bool
+	currentReasoningID    string
+	currentAgentMessageID string
+}
+
+func newCodexReadState() *codexReadState {
+	return &codexReadState{
+		sawTextDelta:  make(map[string]bool),
+		sawThinkDelta: make(map[string]bool),
+	}
+}
+
+func (st *codexReadState) resetTurn() {
+	st.textBuf.Reset()
+	st.thinkBuf.Reset()
+	clear(st.sawTextDelta)
+	clear(st.sawThinkDelta)
+	st.currentReasoningID = ""
+	st.currentAgentMessageID = ""
+}
+
 func (s *codexSession) readLoop(stdout io.Reader) {
 	defer func() {
+		s.stateMu.Lock()
+		s.inTurn = false
+		s.signalTurnIDReadyLocked()
+		s.stateMu.Unlock()
+		s.rpc.failAllPendingRPC("codex process exited")
+
 		waitErr := s.pg.Wait()
 		close(s.waitDone)
-		code := 0
-		reason := ""
-		if waitErr != nil {
-			var exitErr *exec.ExitError
-			if errors.As(waitErr, &exitErr) {
-				code = exitErr.ExitCode()
-			} else {
-				code = 1
-			}
-			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
-		}
+		code, reason := exitStatusFromWaitErr(waitErr, s.stderrBuf, s.gatewayToken)
 		s.emit(AgentEvent{
 			Type:     EventExited,
 			ExitCode: &code,
@@ -554,10 +531,8 @@ func (s *codexSession) readLoop(stdout io.Reader) {
 		s.stream.Close()
 	}()
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8<<20)
-
-	var textBuf, thinkBuf strings.Builder
+	scanner := newNDJSONScanner(stdout)
+	st := newCodexReadState()
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -571,21 +546,15 @@ func (s *codexSession) readLoop(stdout io.Reader) {
 
 		// Response to a client->server RPC call (has ID and no Method).
 		if len(msg.ID) > 0 && msg.Method == "" {
-			key := strings.Trim(string(msg.ID), `" `)
-			s.rpcMu.Lock()
-			ch := s.pendingRPC[key]
-			s.rpcMu.Unlock()
-			if ch != nil {
-				ch <- msg
-			}
+			s.rpc.resolvePendingRPC(msg)
 			continue
 		}
 
-		s.handleNotificationOrRequest(msg, &textBuf, &thinkBuf)
+		s.handleNotificationOrRequest(msg, st)
 	}
 }
 
-func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thinkBuf *strings.Builder) {
+func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, st *codexReadState) {
 	var params map[string]any
 	_ = json.Unmarshal(msg.Params, &params)
 	tid := s.currentTurnID()
@@ -595,6 +564,7 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		if ntid := extractCodexTurnIDFromMap(params); ntid != "" {
 			s.stateMu.Lock()
 			s.nativeTurnID = ntid
+			s.signalTurnIDReadyLocked()
 			s.stateMu.Unlock()
 		}
 
@@ -611,7 +581,15 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		delta, _ := params["delta"].(string)
 		msgID, _ := params["itemId"].(string)
 		if delta != "" {
-			textBuf.WriteString(delta)
+			itemKey := msgID
+			if itemKey == "" {
+				itemKey = st.currentAgentMessageID
+			}
+			st.sawTextDelta[itemKey] = true
+			if msgID != "" {
+				st.sawTextDelta[msgID] = true
+			}
+			st.textBuf.WriteString(delta)
 			s.emit(AgentEvent{
 				Type:      EventTextDelta,
 				TurnID:    tid,
@@ -621,8 +599,8 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		}
 
 	case "item/reasoning/summaryPartAdded":
-		if thinkBuf.Len() > 0 && !strings.HasSuffix(thinkBuf.String(), "\n\n") {
-			thinkBuf.WriteString("\n\n")
+		if st.thinkBuf.Len() > 0 && !strings.HasSuffix(st.thinkBuf.String(), "\n\n") {
+			st.thinkBuf.WriteString("\n\n")
 			msgID, _ := params["itemId"].(string)
 			s.emit(AgentEvent{
 				Type:         EventThinkingDelta,
@@ -640,7 +618,15 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		if delta == "" {
 			kind = "empty"
 		} else {
-			thinkBuf.WriteString(delta)
+			itemKey := msgID
+			if itemKey == "" {
+				itemKey = st.currentReasoningID
+			}
+			st.sawThinkDelta[itemKey] = true
+			if msgID != "" {
+				st.sawThinkDelta[msgID] = true
+			}
+			st.thinkBuf.WriteString(delta)
 		}
 		s.emit(AgentEvent{
 			Type:         EventThinkingDelta,
@@ -658,12 +644,18 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		itemType, _ := item["type"].(string)
 		if itemType == "reasoning" {
 			msgID, _ := item["id"].(string)
+			st.currentReasoningID = msgID
 			s.emit(AgentEvent{
 				Type:         EventThinkingDelta,
 				TurnID:       tid,
 				MessageID:    msgID,
 				ThinkingKind: "empty",
 			})
+			return
+		}
+		if itemType == "agentMessage" {
+			msgID, _ := item["id"].(string)
+			st.currentAgentMessageID = msgID
 			return
 		}
 		if itemType == "commandExecution" || itemType == "fileChange" || itemType == "mcpToolCall" {
@@ -698,34 +690,15 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		itemType, _ := item["type"].(string)
 		if itemType == "reasoning" {
 			msgID, _ := item["id"].(string)
-			if thinkBuf.Len() == 0 {
-				var parts []string
-				if rawSum, ok := item["summary"].([]any); ok {
-					for _, entry := range rawSum {
-						switch v := entry.(type) {
-						case string:
-							if strings.TrimSpace(v) != "" {
-								parts = append(parts, v)
-							}
-						case map[string]any:
-							if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
-								parts = append(parts, t)
-							}
-						}
-					}
-				}
-				if len(parts) == 0 {
-					if rawContent, ok := item["content"].([]any); ok {
-						for _, entry := range rawContent {
-							if sVal, ok := entry.(string); ok && strings.TrimSpace(sVal) != "" {
-								parts = append(parts, sVal)
-							}
-						}
-					}
-				}
+			if !st.sawThinkDelta[msgID] {
+				parts := extractCodexReasoningParts(item)
 				if len(parts) > 0 {
 					joined := strings.Join(parts, "\n")
-					thinkBuf.WriteString(joined)
+					if st.thinkBuf.Len() > 0 && !strings.HasSuffix(st.thinkBuf.String(), "\n\n") {
+						joined = "\n\n" + joined
+					}
+					st.sawThinkDelta[msgID] = true
+					st.thinkBuf.WriteString(joined)
 					s.emit(AgentEvent{
 						Type:         EventThinkingDelta,
 						TurnID:       tid,
@@ -739,6 +712,22 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 						TurnID:       tid,
 						MessageID:    msgID,
 						ThinkingKind: "redacted",
+					})
+				}
+			}
+			return
+		}
+		if itemType == "agentMessage" {
+			msgID, _ := item["id"].(string)
+			if !st.sawTextDelta[msgID] {
+				if txt := extractCodexAgentMessageText(item); txt != "" {
+					st.sawTextDelta[msgID] = true
+					st.textBuf.WriteString(txt)
+					s.emit(AgentEvent{
+						Type:      EventTextDelta,
+						TurnID:    tid,
+						MessageID: msgID,
+						Delta:     txt,
 					})
 				}
 			}
@@ -775,10 +764,10 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			})
 			return
 		}
-		reqID := strings.Trim(string(msg.ID), `" `)
-		s.rpcMu.Lock()
+		reqID := rpcIDKey(msg.ID)
+		s.permMu.Lock()
 		s.permRequests[reqID] = append(json.RawMessage(nil), msg.ID...)
-		s.rpcMu.Unlock()
+		s.permMu.Unlock()
 		toolName := "commandExecution"
 		if strings.Contains(msg.Method, "fileChange") {
 			toolName = "fileChange"
@@ -798,9 +787,9 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 
 	case "$/cancelRequest":
 		reqID := strings.Trim(fmt.Sprintf("%v", params["id"]), `" `)
-		s.rpcMu.Lock()
+		s.permMu.Lock()
 		delete(s.permRequests, reqID)
-		s.rpcMu.Unlock()
+		s.permMu.Unlock()
 		s.emit(AgentEvent{
 			Type:      EventPermissionCancelled,
 			TurnID:    tid,
@@ -824,6 +813,7 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 		usageRaw := params["usage"]
 		mod, _ := params["model"].(string)
 		stopReason, _ := params["status"].(string)
+		errObj := params["error"]
 		if turnObj, ok := params["turn"].(map[string]any); ok && turnObj != nil {
 			if usageRaw == nil {
 				usageRaw = turnObj["usage"]
@@ -834,23 +824,114 @@ func (s *codexSession) handleNotificationOrRequest(msg rpcMessage, textBuf, thin
 			if stopReason == "" {
 				stopReason, _ = turnObj["status"].(string)
 			}
+			if errObj == nil {
+				errObj = turnObj["error"]
+			}
+		}
+		var isErr bool
+		var errMsg string
+		if strings.EqualFold(stopReason, "failed") || errObj != nil {
+			isErr = true
+			errMsg = extractCodexTurnError(errObj, stopReason)
+			if !strings.HasPrefix(stopReason, "error:") {
+				stopReason = "error: " + errMsg
+			}
 		}
 		usage := parseCodexUsage(usageRaw)
 		s.stateMu.Lock()
 		s.nativeTurnID = ""
+		s.inTurn = false
+		s.signalTurnIDReadyLocked()
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Type:           EventTurnComplete,
 			TurnID:         tid,
 			ModelApplied:   mod,
-			MergedThinking: thinkBuf.String(),
-			MergedText:     textBuf.String(),
+			MergedThinking: st.thinkBuf.String(),
+			MergedText:     st.textBuf.String(),
 			StopReason:     stopReason,
+			IsError:        isErr,
+			ErrorMsg:       errMsg,
 			Usage:          usage,
 		})
-		textBuf.Reset()
-		thinkBuf.Reset()
+		st.resetTurn()
 	}
+}
+
+func extractCodexReasoningParts(item map[string]any) []string {
+	var parts []string
+	if rawSum, ok := item["summary"].([]any); ok {
+		for _, entry := range rawSum {
+			switch v := entry.(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					parts = append(parts, v)
+				}
+			case map[string]any:
+				if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		if rawContent, ok := item["content"].([]any); ok {
+			for _, entry := range rawContent {
+				switch v := entry.(type) {
+				case string:
+					if strings.TrimSpace(v) != "" {
+						parts = append(parts, v)
+					}
+				case map[string]any:
+					if t, _ := v["text"].(string); strings.TrimSpace(t) != "" {
+						parts = append(parts, t)
+					}
+				}
+			}
+		}
+	}
+	return parts
+}
+
+func extractCodexAgentMessageText(item map[string]any) string {
+	if txt, _ := item["text"].(string); txt != "" {
+		return txt
+	}
+	if rawContent, ok := item["content"].([]any); ok {
+		var b strings.Builder
+		for _, entry := range rawContent {
+			switch v := entry.(type) {
+			case string:
+				b.WriteString(v)
+			case map[string]any:
+				if t, _ := v["text"].(string); t != "" {
+					b.WriteString(t)
+				}
+			}
+		}
+		return b.String()
+	}
+	if txt, _ := item["content"].(string); txt != "" {
+		return txt
+	}
+	return ""
+}
+
+func extractCodexTurnError(raw any, fallbackStatus string) string {
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	case map[string]any:
+		if msg := firstStringVal(v, "message", "error", "detail"); msg != "" {
+			return msg
+		}
+	}
+	if strings.TrimSpace(fallbackStatus) != "" {
+		return strings.TrimSpace(fallbackStatus)
+	}
+	return "codex turn failed"
 }
 
 func extractCodexTurnID(raw json.RawMessage) string {
@@ -880,32 +961,12 @@ func extractCodexTurnIDFromMap(params map[string]any) string {
 }
 
 func parseCodexUsage(raw any) *TokenUsage {
-	m, ok := raw.(map[string]any)
-	if !ok || m == nil {
-		return nil
-	}
-	u := &TokenUsage{}
-	hasAny := false
-	read := func(keys ...string) *int {
-		for _, k := range keys {
-			if v, exists := m[k]; exists {
-				if f, ok := v.(float64); ok {
-					hasAny = true
-					n := int(f)
-					return &n
-				}
-			}
-		}
-		return nil
-	}
-	u.Input = read("inputTokens", "input_tokens")
-	u.Output = read("outputTokens", "output_tokens")
-	u.Reasoning = read("reasoningOutputTokens", "reasoning_tokens")
-	u.CacheRead = read("cachedInputTokens", "cache_read_tokens")
-	u.ContextUsed = read("contextUsed", "totalTokens")
-	u.ContextWindow = read("modelContextWindow", "context_window")
-	if !hasAny {
-		return nil
-	}
-	return u
+	return parseTokenUsageMap(raw, tokenUsageKeys{
+		Input:         []string{"inputTokens", "input_tokens"},
+		Output:        []string{"outputTokens", "output_tokens"},
+		Reasoning:     []string{"reasoningOutputTokens", "reasoning_tokens"},
+		CacheRead:     []string{"cachedInputTokens", "cache_read_tokens"},
+		ContextUsed:   []string{"contextUsed", "totalTokens"},
+		ContextWindow: []string{"modelContextWindow", "context_window"},
+	})
 }

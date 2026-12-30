@@ -1064,9 +1064,10 @@ func TestACPFSSandboxSizeLimitSymlinkAndPerm(t *testing.T) {
 
 	var out strings.Builder
 	sess := &acpSession{
-		workDir: root,
-		stdin:   nopWriteCloser{&out},
-		stream:  newEventStream(16),
+		workDir:  root,
+		stdin:    nopWriteCloser{&out},
+		stream:   newEventStream(16),
+		permMode: PermAcceptEdits,
 	}
 
 	// 1. Oversized file (>4 MiB) must fail with -32002.
@@ -1110,16 +1111,15 @@ func TestACPFSSandboxSizeLimitSymlinkAndPerm(t *testing.T) {
 
 func TestACPSetModelDedupAndConcurrentAntigravitySettings(t *testing.T) {
 	// 1. SendPrompt with unchanged model must NOT invoke onSetModel or send redundant session/set_model RPC.
-	var out strings.Builder
+	out := &syncMemPipe{}
 	var onSetCalls int
 	sessCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sess := &acpSession{
-		stdin:        nopWriteCloser{&out},
+		stdin:        out,
 		sessCtx:      sessCtx,
 		sessCancel:   cancel,
 		stream:       newEventStream(16),
-		pendingRPC:   make(map[string]chan rpcMessage),
 		permRequests: make(map[string]acpPermRequest),
 		nativeID:     "acp-dedup-1",
 		model:        "gemini-4-neon-high",
@@ -1135,6 +1135,21 @@ func TestACPSetModelDedupAndConcurrentAntigravitySettings(t *testing.T) {
 		t.Fatalf("expected no set_model for unchanged model, onSetCalls=%d wire=%s", onSetCalls, out.String())
 	}
 
+	// Finish t1 cleanly so t2 is not rejected as an overlapping concurrent prompt.
+	waitForSubstring(t, out, `"method":"session/prompt"`, time.Second)
+	sess.stateMu.Lock()
+	turn := sess.activeTurn
+	key := ""
+	if turn != nil {
+		key = turn.rpcKey
+	}
+	sess.stateMu.Unlock()
+	if key != "" {
+		sess.finishPromptTurn(turn, json.RawMessage(`{"stopReason":"end_turn"}`), nil)
+		sess.ensureRPC().resolvePendingRPC(rpcMessage{ID: json.RawMessage(key), Result: json.RawMessage(`{"stopReason":"end_turn"}`)})
+	}
+	sess.promptWG.Wait()
+
 	// Changing to a new model MUST invoke onSetModel and send session/set_model RPC.
 	out.Reset()
 	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -1143,6 +1158,7 @@ func TestACPSetModelDedupAndConcurrentAntigravitySettings(t *testing.T) {
 	if onSetCalls != 1 || !strings.Contains(out.String(), `"method":"session/set_model"`) || !strings.Contains(out.String(), `"gemini-4-carbon"`) {
 		t.Fatalf("expected set_model RPC for changed model, onSetCalls=%d wire=%s", onSetCalls, out.String())
 	}
+	_ = sess.Close()
 
 	// 2. Concurrent SetModel calls on AntigravityDriver serialize settings.json RMW without losing entries.
 	ctx, tCancel := context.WithTimeout(context.Background(), 10*time.Second)
