@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1600,5 +1601,111 @@ func TestInboundOnActiveChangedSerializedAndOrdered(t *testing.T) {
 	}
 	if finalLen != 0 {
 		t.Fatalf("expected final OnActiveChanged snapshot to be empty (0 active streams), got %d", finalLen)
+	}
+}
+
+type failingAfterPrefixReader struct {
+	prefix []byte
+	sent   bool
+	err    error
+}
+
+func (f *failingAfterPrefixReader) Read(p []byte) (int, error) {
+	if !f.sent {
+		n := copy(p, f.prefix)
+		f.prefix = f.prefix[n:]
+		if len(f.prefix) == 0 {
+			f.sent = true
+		}
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestLocalServerDecomposedEdgeCases(t *testing.T) {
+	now := time.Now()
+	cfg := config.Default()
+	cfg.RoutingMode = config.RoutingModeFailover
+	cfg.TargetNodeID = "self"
+	cfg.ApproveExternalNode("peer-1")
+
+	selfSt := quota.NodeStatus{
+		NodeID:   "self",
+		Hostname: "em-local",
+		Providers: []quota.ProviderStatus{{
+			Provider:           "codex",
+			AvailableForCaller: true,
+			Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 80, ResetAtUnix: now.Add(time.Hour).Unix()}},
+		}},
+	}
+	peers := []quota.PeerNode{{
+		NodeID: "peer-1", Hostname: "em-peer-1", TailscaleIP: "100.64.0.50", Online: true, ConnectionMode: "p2p", LatencyMs: 10,
+		Status: &quota.NodeStatus{Providers: []quota.ProviderStatus{{
+			Provider:           "codex",
+			AvailableForCaller: true,
+			Windows:            []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 70, ResetAtUnix: now.Add(time.Hour).Unix()}},
+		}}},
+	}}
+
+	outboundCalls := 0
+	local := NewLocalServer(LocalGatewayDeps{
+		GetConfig:     cfg.Clone,
+		GetSelfStatus: func() quota.NodeStatus { return selfSt },
+		GetPeers:      func() []quota.PeerNode { return peers },
+		OnOutboundStart: func(RouteCandidate, RequestMeta, bool) func(int, string, float64) {
+			outboundCalls++
+			return func(int, string, float64) {}
+		},
+	})
+
+	// 1. Control endpoint when ControlHandler is nil -> 404 control_unavailable.
+	recCtrl := httptest.NewRecorder()
+	local.ServeHTTP(recCtrl, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17890/_embermesh/control/ping", nil))
+	if recCtrl.Code != http.StatusNotFound || !strings.Contains(recCtrl.Body.String(), "control_unavailable") {
+		t.Fatalf("expected 404 control_unavailable, got %d body=%s", recCtrl.Code, recCtrl.Body.String())
+	}
+
+	// 2. Malformed /_s/ and /_node/ prefixes -> 400 invalid_route_prefix.
+	for _, badPath := range []string{"/_s/only-session", "/_s//v1/responses", "/_node/only-node"} {
+		recBad := httptest.NewRecorder()
+		local.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890"+badPath, nil))
+		if recBad.Code != http.StatusBadRequest || !strings.Contains(recBad.Body.String(), "invalid_route_prefix") {
+			t.Fatalf("%s: expected 400 invalid_route_prefix, got %d body=%s", badPath, recBad.Code, recBad.Body.String())
+		}
+	}
+
+	// 3. Body read error during multi-candidate failover buffering -> 400 without invoking upstream/OnOutboundStart.
+	//    Prefix must exceed modelPeekBytes (4 KiB) so peekRequestBody does not hit EOF before prepareAttemptBody.
+	prefixPayload := `{"model":"gpt-5.3-codex","pad":"` + strings.Repeat("a", modelPeekBytes+64)
+	bodyReader := &failingAfterPrefixReader{
+		prefix: []byte(prefixPayload),
+		err:    errors.New("simulated client reset"),
+	}
+	reqErr := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890/v1/responses", io.NopCloser(bodyReader))
+	recErr := httptest.NewRecorder()
+	local.ServeHTTP(recErr, reqErr)
+	if recErr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on request body read failure, got %d body=%s", recErr.Code, recErr.Body.String())
+	}
+	if outboundCalls != 0 {
+		t.Fatalf("expected zero upstream dispatches on body read error, got %d", outboundCalls)
+	}
+
+	// 4. prepareAttemptBody releases prep buffers and preserves exact payload in single-shot mode.
+	prep := &preparedRequest{
+		prefixBuf:     []byte("hello "),
+		bodyRest:      strings.NewReader("world"),
+		bodyExhausted: false,
+	}
+	buf, singleShot, canRetry, err := prepareAttemptBody(prep, false)
+	if err != nil || canRetry || buf != nil {
+		t.Fatalf("expected single-shot streaming reader, got buf=%v canRetry=%v err=%v", buf, canRetry, err)
+	}
+	if prep.prefixBuf != nil || prep.bodyRest != nil {
+		t.Fatal("expected prepareAttemptBody to clear prep buffers immediately")
+	}
+	gotAll, err := io.ReadAll(singleShot)
+	if err != nil || string(gotAll) != "hello world" {
+		t.Fatalf("unexpected single-shot payload: %q err=%v", string(gotAll), err)
 	}
 }
