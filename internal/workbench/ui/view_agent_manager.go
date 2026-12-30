@@ -64,12 +64,14 @@ func (c *StudioController) openAgentManagerModal() {
 
 	m := &c.state.AgentMgr
 	c.stopAgentManagerOAuthPoll()
+	c.stopAgentManagerCopyTimers()
 	m.ErrorText = ""
 	m.NoticeText = ""
 	m.OAuth = nil
 	m.OAuthStatus = ""
-	m.OAuthAgentKind = ""
 	m.OAuthCallbackURL = ""
+	m.OAuthCopiedURL = false
+	m.OAuthCopiedCode = false
 	m.ShowCustomACPForm = false
 	m.ColorDlgOpen = false
 	c.state.NewAgentError = ""
@@ -92,15 +94,16 @@ func (c *StudioController) openAgentManagerModal() {
 
 func (c *StudioController) closeAgentManagerModal() {
 	c.stopAgentManagerOAuthPoll()
+	c.stopAgentManagerCopyTimers()
 	m := &c.state.AgentMgr
 	m.ScanSeq++
 	m.Scanning = false
 	m.BusyAction = false
-	m.SyncingAgentKind = ""
 	m.OAuth = nil
 	m.OAuthStatus = ""
-	m.OAuthAgentKind = ""
 	m.OAuthCallbackURL = ""
+	m.OAuthCopiedURL = false
+	m.OAuthCopiedCode = false
 	m.ColorDlgOpen = false
 	m.ShowCustomACPForm = false
 	c.state.ShowAddAgentDlg = false
@@ -114,6 +117,55 @@ func (c *StudioController) stopAgentManagerOAuthPoll() {
 	if stop != nil {
 		stop()
 	}
+}
+
+func (c *StudioController) stopAgentManagerCopyTimers() {
+	c.oauthMu.Lock()
+	if c.oauthCopyURLTimer != nil {
+		c.oauthCopyURLTimer.Stop()
+		c.oauthCopyURLTimer = nil
+	}
+	if c.oauthCopyCodeTimer != nil {
+		c.oauthCopyCodeTimer.Stop()
+		c.oauthCopyCodeTimer = nil
+	}
+	c.oauthMu.Unlock()
+}
+
+func (c *StudioController) armOAuthCopyURLReset() {
+	c.oauthMu.Lock()
+	if c.oauthCopyURLTimer != nil {
+		c.oauthCopyURLTimer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(1500*time.Millisecond, func() {
+		c.oauthMu.Lock()
+		if c.oauthCopyURLTimer == timer {
+			c.oauthCopyURLTimer = nil
+		}
+		c.oauthMu.Unlock()
+		c.postUI(func() { c.state.AgentMgr.OAuthCopiedURL = false })
+	})
+	c.oauthCopyURLTimer = timer
+	c.oauthMu.Unlock()
+}
+
+func (c *StudioController) armOAuthCopyCodeReset() {
+	c.oauthMu.Lock()
+	if c.oauthCopyCodeTimer != nil {
+		c.oauthCopyCodeTimer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(1500*time.Millisecond, func() {
+		c.oauthMu.Lock()
+		if c.oauthCopyCodeTimer == timer {
+			c.oauthCopyCodeTimer = nil
+		}
+		c.oauthMu.Unlock()
+		c.postUI(func() { c.state.AgentMgr.OAuthCopiedCode = false })
+	})
+	c.oauthCopyCodeTimer = timer
+	c.oauthMu.Unlock()
 }
 
 func (c *StudioController) scanAgentManagerAsync() {
@@ -301,7 +353,6 @@ func (c *StudioController) syncAgentAccountAsync(ag AgentDescriptor) {
 	m := &c.state.AgentMgr
 	seq := m.ScanSeq
 	m.BusyAction = true
-	m.SyncingAgentKind = ag.Kind
 	m.ErrorText = ""
 	m.NoticeText = ""
 	providerKey := ag.ProviderKey
@@ -317,7 +368,6 @@ func (c *StudioController) syncAgentAccountAsync(ag AgentDescriptor) {
 				return
 			}
 			c.state.AgentMgr.BusyAction = false
-			c.state.AgentMgr.SyncingAgentKind = ""
 			c.state.AgentMgr.LocalCreds = creds
 			c.state.AgentMgr.DetectedAuths = detected
 			if snap != nil {
@@ -346,7 +396,6 @@ func (c *StudioController) startAgentOAuthAsync(ag AgentDescriptor) {
 	m := &c.state.AgentMgr
 	seq := m.ScanSeq
 	m.BusyAction = true
-	m.SyncingAgentKind = ag.Kind
 	m.ErrorText = ""
 	m.NoticeText = ""
 	providerKey := ag.ProviderKey
@@ -359,7 +408,6 @@ func (c *StudioController) startAgentOAuthAsync(ag AgentDescriptor) {
 				return
 			}
 			c.state.AgentMgr.BusyAction = false
-			c.state.AgentMgr.SyncingAgentKind = ""
 			if err != nil {
 				c.state.AgentMgr.ErrorText = err.Error()
 				return
@@ -368,7 +416,6 @@ func (c *StudioController) startAgentOAuthAsync(ag AgentDescriptor) {
 				c.state.AgentMgr.ErrorText = "未能启动浏览器授权流程"
 				return
 			}
-			c.state.AgentMgr.OAuthAgentKind = ag.Kind
 			c.state.AgentMgr.OAuth = res
 			c.state.AgentMgr.OAuthCallbackURL = ""
 			if res.Flow == "device" || res.UserCode != "" {
@@ -420,7 +467,6 @@ func (c *StudioController) startAgentManagerOAuthPoll(stateToken string, ag Agen
 					c.stopAgentManagerOAuthPoll()
 					c.state.AgentMgr.OAuth = nil
 					c.state.AgentMgr.OAuthStatus = ""
-					c.state.AgentMgr.OAuthAgentKind = ""
 					c.state.AgentMgr.ErrorText = fmt.Sprintf("「%s」授权超时，请重新发起登录", ag.Name)
 				})
 				return
@@ -434,7 +480,6 @@ func (c *StudioController) startAgentManagerOAuthPoll(stateToken string, ag Agen
 						c.stopAgentManagerOAuthPoll()
 						c.state.AgentMgr.OAuth = nil
 						c.state.AgentMgr.OAuthStatus = ""
-						c.state.AgentMgr.OAuthAgentKind = ""
 						c.state.AgentMgr.OAuthCallbackURL = ""
 						c.state.AgentMgr.ErrorText = ""
 						c.refreshAgentManagerAccountsAsync(fmt.Sprintf("「%s」账号已登录就绪", ag.Name), true)
@@ -450,7 +495,6 @@ func (c *StudioController) startAgentManagerOAuthPoll(stateToken string, ag Agen
 						c.stopAgentManagerOAuthPoll()
 						c.state.AgentMgr.OAuth = nil
 						c.state.AgentMgr.OAuthStatus = ""
-						c.state.AgentMgr.OAuthAgentKind = ""
 						c.state.AgentMgr.ErrorText = "授权失败：" + errText
 					})
 					return
@@ -487,7 +531,6 @@ func (c *StudioController) submitAgentOAuthCallbackAsync() {
 			c.stopAgentManagerOAuthPoll()
 			c.state.AgentMgr.OAuth = nil
 			c.state.AgentMgr.OAuthStatus = ""
-			c.state.AgentMgr.OAuthAgentKind = ""
 			c.state.AgentMgr.OAuthCallbackURL = ""
 			c.refreshAgentManagerAccountsAsync("回调验证通过，账号已就绪", true)
 		})
@@ -947,9 +990,7 @@ func (c *StudioController) renderAgentManagerOAuthBanner(pal emui.EmberPalette, 
 				if emui.SmallActionBtn(pal, urlLbl, false, false, false).Clicked() {
 					_ = vapp.SetClipboardText(oauth.URL)
 					m.OAuthCopiedURL = true
-					time.AfterFunc(1500*time.Millisecond, func() {
-						c.postUI(func() { c.state.AgentMgr.OAuthCopiedURL = false })
-					})
+					c.armOAuthCopyURLReset()
 				}
 			})
 
@@ -968,9 +1009,7 @@ func (c *StudioController) renderAgentManagerOAuthBanner(pal emui.EmberPalette, 
 						if emui.SmallActionBtn(pal, codeLbl, true, false, false).Clicked() {
 							_ = vapp.SetClipboardText(oauth.UserCode)
 							m.OAuthCopiedCode = true
-							time.AfterFunc(1500*time.Millisecond, func() {
-								c.postUI(func() { c.state.AgentMgr.OAuthCopiedCode = false })
-							})
+							c.armOAuthCopyCodeReset()
 						}
 					})
 			}

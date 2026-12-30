@@ -14,6 +14,7 @@ import (
 	"embermesh/internal/cpa"
 	"embermesh/internal/quota"
 	emui "embermesh/internal/ui"
+	"embermesh/internal/workbench/domain"
 	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
 )
@@ -34,83 +35,61 @@ type AgentDescriptor struct {
 // BuiltinAgents returns the three core first-class Agent harnesses aligned with EmberMesh's
 // three subscription quota pools (Claude Code, OpenAI Codex, Google Antigravity).
 func BuiltinAgents() []AgentDescriptor {
-	return []AgentDescriptor{
-		{
-			Kind:         "claude",
-			Name:         "Claude Code",
-			ShortName:    "Claude",
-			ShortGlyph:   "C",
-			Icon:         IconBrandClaude,
-			ProviderKey:  "claude",
-			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentClaude },
-		},
-		{
-			Kind:         "codex",
-			Name:         "Codex",
-			ShortName:    "Codex",
-			ShortGlyph:   "X",
-			Icon:         IconBrandOpenai,
-			ProviderKey:  "codex",
-			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentCodex },
-		},
-		{
-			Kind:         "antigravity",
-			Name:         "Antigravity",
-			ShortName:    "Antigravity",
-			ShortGlyph:   "A",
-			Icon:         IconBrandAntigravity,
-			ProviderKey:  "gemini",
-			StudioAccent: func(sp StudioPalette) gfx.Color { return sp.AgentAntigravity },
-		},
+	metas := domain.BuiltinAgentsMeta()
+	out := make([]AgentDescriptor, 0, len(metas))
+	for _, m := range metas {
+		desc := AgentDescriptor{
+			Kind:        m.Kind,
+			Name:        m.Name,
+			ShortName:   m.ShortName,
+			ShortGlyph:  m.ShortGlyph,
+			ProviderKey: m.ProviderKey,
+		}
+		switch m.Kind {
+		case "claude":
+			desc.Icon = IconBrandClaude
+			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentClaude }
+		case "codex":
+			desc.Icon = IconBrandOpenai
+			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentCodex }
+		case "antigravity":
+			desc.Icon = IconBrandAntigravity
+			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentAntigravity }
+		default:
+			desc.Icon = IconBrandAcp
+			desc.StudioAccent = func(sp StudioPalette) gfx.Color { return sp.AgentCustom }
+		}
+		out = append(out, desc)
 	}
+	return out
 }
 
 // DefaultModelsForProvider supplies conservative fallback model options when a remote peer
 // runs an older version that does not publish ProviderStatus.AvailableModels yet.
 func DefaultModelsForProvider(providerKey string) []string {
-	switch config.NormalizeProviderKey(providerKey) {
-	case "claude":
-		return []string{"claude-opus-4-7", "claude-sonnet-4-6"}
-	case "codex":
-		return []string{"gpt-5.4", "gpt-5.3-codex"}
-	case "gemini":
-		return []string{"gemini-4-neon-high", "gemini-4-carbon", "gemini-2.5-pro"}
-	default:
-		return []string{"default"}
-	}
+	return domain.DefaultModelsForProvider(providerKey)
 }
 
 // DraftChatState holds the ephemeral in-memory context of the direct New Chat page
 // before the first message materializes a Worktree/Direct thread.
-type DraftChatState struct {
-	ProjectID         string
-	BaseBranch        string
-	AvailableBranches []string
-	WorkspaceMode     store.WorkspaceMode
-	Model             string
-	Effort            string
-	RouteScope        string // "failover" | "manual" | "smart_burn"
-	TargetNodeID      string // "" or "self" or peer NodeID
-	FailoverEnabled   bool
-	PermissionMode    string // "ask" | "accept_edits" | "auto"
-}
+type DraftChatState = domain.DraftChatSpec
 
 // ToolCardItem represents one collapsible tool call inside an assistant turn.
 type ToolCardItem struct {
-	Key           string // composite (agent_path, call_id)
-	AgentPath     []string
-	CallID        string
-	MCPServer     string
-	ToolKind      string // "shell" | "read" | "write" | "edit" | "search" | "web" | "mcp" | "tool"
-	ToolName      string
-	InputSummary  string
-	RawInput      string
-	OutputPreview string
-	IsError       bool
-	Done          bool
-	DurationMs    int64
-	StartedAt     time.Time
-	Expanded      bool
+	Key           string    `json:"key"` // composite (agent_path, call_id)
+	AgentPath     []string  `json:"agent_path,omitempty"`
+	CallID        string    `json:"call_id,omitempty"`
+	MCPServer     string    `json:"mcp_server,omitempty"`
+	ToolKind      string    `json:"tool_kind,omitempty"` // "shell" | "read" | "write" | "edit" | "search" | "web" | "mcp" | "tool"
+	ToolName      string    `json:"tool_name,omitempty"`
+	InputSummary  string    `json:"input_summary,omitempty"`
+	RawInput      string    `json:"raw_input,omitempty"`
+	OutputPreview string    `json:"output_preview,omitempty"`
+	IsError       bool      `json:"is_error,omitempty"`
+	Done          bool      `json:"done,omitempty"`
+	DurationMs    int64     `json:"duration_ms,omitempty"`
+	StartedAt     time.Time `json:"-"`
+	Expanded      bool      `json:"-"`
 }
 
 // PermissionCardItem represents an inline interactive tool approval card.
@@ -137,12 +116,12 @@ type QuotaAttributionBadge struct {
 }
 
 // TurnSegmentKind classifies an ordered segment within an interleaved assistant turn.
-type TurnSegmentKind string
+type TurnSegmentKind = domain.TurnSegmentKind
 
 const (
-	SegmentThinking TurnSegmentKind = "thinking"
-	SegmentText     TurnSegmentKind = "text"
-	SegmentTools    TurnSegmentKind = "tools"
+	SegmentThinking = domain.SegmentThinking
+	SegmentText     = domain.SegmentText
+	SegmentTools    = domain.SegmentTools
 )
 
 // TurnSegment represents one chronological block (thinking, tool burst, or text prose) inside a turn.
@@ -208,21 +187,19 @@ type ComplianceRequest struct {
 // AgentManagerState holds ephemeral UI state for the '+' local Agent scan, login/sync,
 // enablement modal, and its standalone per-agent session accent color popup dialog.
 type AgentManagerState struct {
-	Scanning         bool
-	ScanSeq          uint64
-	BinaryStatuses   map[string]harness.BinaryStatus // agentKind -> latest probe status
-	LocalCreds       []cpa.CredentialSummary
-	DetectedAuths    []cpa.DetectedLocalAuth
-	Selected         map[string]*bool // stable *bool per agentKind for ui.Checkbox
-	SelectionInited  bool
-	BusyAction       bool
-	SyncingAgentKind string
-	ErrorText        string
-	NoticeText       string
-	NoticeOK         bool
+	Scanning        bool
+	ScanSeq         uint64
+	BinaryStatuses  map[string]harness.BinaryStatus // agentKind -> latest probe status
+	LocalCreds      []cpa.CredentialSummary
+	DetectedAuths   []cpa.DetectedLocalAuth
+	Selected        map[string]*bool // stable *bool per agentKind for ui.Checkbox
+	SelectionInited bool
+	BusyAction      bool
+	ErrorText       string
+	NoticeText      string
+	NoticeOK        bool
 
 	// Active inline OAuth flow inside Agent Manager modal
-	OAuthAgentKind   string
 	OAuth            *cpa.OAuthStartResult
 	OAuthStatus      string
 	OAuthCallbackURL string
@@ -244,6 +221,7 @@ type AgentManagerState struct {
 // StudioHooks connects Phase 2 (Harness), Phase 3 (Worktree/Diff/Terminal), and Phase 4 (ACP/Hunk)
 // engines cleanly into the Viva Studio shell without coupling UI layout to backend implementations.
 type StudioHooks struct {
+	Backend               domain.StudioBackend
 	ListBranches          func(projectPath string) []string
 	CreateOrImportProject func(isCreate bool, name, dirPath string, initGit bool, initBranch string) (store.Project, error)
 	DetectAgents          func() map[string]harness.BinaryStatus
@@ -329,6 +307,7 @@ type StudioState struct {
 	NewProjInitGit    bool
 	NewProjBranch     string
 	NewProjPicking    bool
+	NewProjBusy       bool
 	NewProjError      string
 
 	// Add Custom ACP Agent modal form state
@@ -339,9 +318,8 @@ type StudioState struct {
 	NewAgentError        string
 
 	// Feedback / status banners
-	ToastText     string
-	ToastOK       bool
-	FailoverToast *quota.FailoverEvent
+	ToastText string
+	ToastOK   bool
 }
 
 func (s *StudioState) allAgents() []AgentDescriptor {

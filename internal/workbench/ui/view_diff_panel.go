@@ -20,20 +20,21 @@ import (
 // Per TECH_SPEC_WORKBENCH §5.2 & §7.2: Snapshot.ReadOnly=true, ShowCaret=false, and Diff.Text=nil
 // so the diff viewer never steals IME/text input focus from the chat composer.
 type DiffPanelState struct {
-	mu           sync.Mutex
-	threadID     string
-	workDir      string
-	baseBranch   string
-	mode         worktree.DiffMode
-	layout       components.CodeDiffLayout
-	files        []worktree.DiffFileSummary
-	selectedPath string
-	content      worktree.FileDiffContent
-	result       components.CodeDiffResult
-	hunks        []components.CodeDiffHunk
-	activeRow    int
-	loading      bool
-	errText      string
+	mu               sync.Mutex
+	threadID         string
+	workDir          string
+	baseBranch       string
+	mode             worktree.DiffMode
+	layout           components.CodeDiffLayout
+	files            []worktree.DiffFileSummary
+	selectedPath     string
+	content          worktree.FileDiffContent
+	result           components.CodeDiffResult
+	hunks            []components.CodeDiffHunk
+	pendingRevealRow int
+	hasPendingReveal bool
+	loading          bool
+	errText          string
 
 	// Optional Phase 4 callbacks for single-hunk revert and quick git actions.
 	OnRevertHunk        func(workDir, relPath string, hunkIndex int) error
@@ -62,7 +63,12 @@ func (d *DiffPanelState) SetThread(th *store.ThreadMeta, onUpdated func()) {
 		d.selectedPath = ""
 		d.result = components.CodeDiffResult{}
 		d.hunks = nil
+		d.pendingRevealRow = 0
+		d.hasPendingReveal = false
 		d.mu.Unlock()
+		if onUpdated != nil {
+			onUpdated()
+		}
 		return
 	}
 	changed := d.threadID != th.ID || d.workDir != th.WorkDir
@@ -73,6 +79,8 @@ func (d *DiffPanelState) SetThread(th *store.ThreadMeta, onUpdated func()) {
 		d.selectedPath = ""
 		d.result = components.CodeDiffResult{}
 		d.hunks = nil
+		d.pendingRevealRow = 0
+		d.hasPendingReveal = false
 	}
 	d.mu.Unlock()
 	d.RefreshAsync(onUpdated)
@@ -145,8 +153,11 @@ func (d *DiffPanelState) RefreshAsync(onUpdated func()) {
 			d.loading = false
 			d.errText = ""
 			if len(hunks) > 0 {
-				d.activeRow = hunks[0].Start
-				d.diffCtrl.Code.RevealRow(hunks[0].Start)
+				d.pendingRevealRow = hunks[0].Start
+				d.hasPendingReveal = true
+			} else {
+				d.pendingRevealRow = 0
+				d.hasPendingReveal = false
 			}
 		}
 		d.mu.Unlock()
@@ -166,6 +177,9 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 	content := d.content
 	res := d.result
 	hunks := append([]components.CodeDiffHunk(nil), d.hunks...)
+	pendingRevealRow := d.pendingRevealRow
+	hasPendingReveal := d.hasPendingReveal
+	d.hasPendingReveal = false
 	errText := d.errText
 	workDir := d.workDir
 	baseBranch := d.baseBranch
@@ -364,6 +378,9 @@ func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onU
 				ReadOnly:     true,
 				ShowCaret:    false,
 				Actions:      actions,
+			}
+			if hasPendingReveal {
+				d.diffCtrl.Code.RevealRow(pendingRevealRow)
 			}
 			if len(actions) > 0 {
 				d.diffCtrl.Pointer = func(ev gfx.PointerEvent) gfx.EventResult {

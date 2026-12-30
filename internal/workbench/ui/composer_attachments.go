@@ -62,6 +62,8 @@ func (c *StudioController) browseComposerAttachments() {
 		return
 	}
 	c.state.ComposerPickingFiles = true
+	existing := c.existingAttachmentPaths()
+	curCount := len(c.state.ComposerAttachments)
 	picker := c.hooks.PickFiles
 	if picker == nil {
 		picker = func(title string) ([]string, error) {
@@ -74,17 +76,21 @@ func (c *StudioController) browseComposerAttachments() {
 
 	go func() {
 		paths, err := picker("选择要上传的文件或图片")
-		c.postUI(func() {
-			c.state.ComposerPickingFiles = false
-			if err != nil {
+		if err != nil {
+			c.postUI(func() {
+				c.state.ComposerPickingFiles = false
 				if errors.Is(err, vapp.ErrCanceled) {
 					return
 				}
 				c.state.ToastText = "打开文件选择框失败：" + err.Error()
 				c.state.ToastOK = false
-				return
-			}
-			c.addComposerAttachments(paths)
+			})
+			return
+		}
+		added, skippedDir, lastErr := inspectAttachmentPaths(paths, existing, curCount, false)
+		c.postUI(func() {
+			c.state.ComposerPickingFiles = false
+			c.appendComposerAttachments(added, skippedDir, lastErr)
 		})
 	}()
 }
@@ -103,18 +109,24 @@ func (c *StudioController) removeComposerAttachment(path string) {
 	c.state.ComposerAttachments = out
 }
 
-func (c *StudioController) addComposerAttachments(paths []string) int {
-	if len(paths) == 0 {
-		return 0
-	}
+func (c *StudioController) existingAttachmentPaths() map[string]struct{} {
 	existing := make(map[string]struct{}, len(c.state.ComposerAttachments))
 	for _, att := range c.state.ComposerAttachments {
 		existing[filepath.Clean(att.Path)] = struct{}{}
 	}
-	added := 0
-	var lastErr string
+	return existing
+}
+
+func inspectAttachmentPaths(paths []string, existing map[string]struct{}, currentCount int, skipDirs bool) (added []harness.Attachment, skippedDir bool, lastErr string) {
+	if len(paths) == 0 {
+		return nil, false, ""
+	}
+	seen := make(map[string]struct{}, len(existing)+len(paths))
+	for k := range existing {
+		seen[k] = struct{}{}
+	}
 	for _, raw := range paths {
-		if len(c.state.ComposerAttachments) >= harness.MaxAttachmentsPerMessage {
+		if currentCount+len(added) >= harness.MaxAttachmentsPerMessage {
 			lastErr = fmt.Sprintf("单条消息最多上传 %d 个附件", harness.MaxAttachmentsPerMessage)
 			break
 		}
@@ -128,14 +140,17 @@ func (c *StudioController) addComposerAttachments(paths []string) int {
 			continue
 		}
 		clean := filepath.Clean(abs)
-		if _, dup := existing[clean]; dup {
+		if _, dup := seen[clean]; dup {
 			continue
 		}
 		att, err := harness.InspectAttachment(clean)
 		if err != nil {
 			switch {
 			case strings.Contains(err.Error(), "directory"):
-				lastErr = fmt.Sprintf("暂不支持上传文件夹：%s", filepath.Base(clean))
+				skippedDir = true
+				if !skipDirs {
+					lastErr = fmt.Sprintf("暂不支持上传文件夹：%s", filepath.Base(clean))
+				}
 			case strings.Contains(err.Error(), "20 MiB"):
 				lastErr = fmt.Sprintf("附件超过 20 MiB 上限：%s", filepath.Base(clean))
 			default:
@@ -143,15 +158,57 @@ func (c *StudioController) addComposerAttachments(paths []string) int {
 			}
 			continue
 		}
-		existing[att.Path] = struct{}{}
+		seen[filepath.Clean(att.Path)] = struct{}{}
+		added = append(added, att)
+	}
+	return added, skippedDir, lastErr
+}
+
+func (c *StudioController) appendComposerAttachments(added []harness.Attachment, skippedDir bool, lastErr string) int {
+	existing := c.existingAttachmentPaths()
+	appended := 0
+	for _, att := range added {
+		if len(c.state.ComposerAttachments) >= harness.MaxAttachmentsPerMessage {
+			if lastErr == "" {
+				lastErr = fmt.Sprintf("单条消息最多上传 %d 个附件", harness.MaxAttachmentsPerMessage)
+			}
+			break
+		}
+		clean := filepath.Clean(att.Path)
+		if _, dup := existing[clean]; dup {
+			continue
+		}
+		existing[clean] = struct{}{}
 		c.state.ComposerAttachments = append(c.state.ComposerAttachments, att)
-		added++
+		appended++
 	}
 	if lastErr != "" {
 		c.state.ToastText = lastErr
 		c.state.ToastOK = false
+	} else if appended == 0 && skippedDir && c.state.ToastText == "" {
+		c.state.ToastText = "暂不支持直接拖入文件夹，请选择具体文件或图片"
+		c.state.ToastOK = false
 	}
-	return added
+	return appended
+}
+
+func (c *StudioController) addComposerAttachmentsAsync(paths []string, skipDirs, preSkippedDir bool) {
+	if len(paths) == 0 {
+		if preSkippedDir && c.state.ToastText == "" {
+			c.state.ToastText = "暂不支持直接拖入文件夹，请选择具体文件或图片"
+			c.state.ToastOK = false
+		}
+		return
+	}
+	pathsCopy := append([]string(nil), paths...)
+	existing := c.existingAttachmentPaths()
+	curCount := len(c.state.ComposerAttachments)
+	go func() {
+		added, skippedDir, lastErr := inspectAttachmentPaths(pathsCopy, existing, curCount, skipDirs)
+		c.postUI(func() {
+			c.appendComposerAttachments(added, skippedDir || preSkippedDir, lastErr)
+		})
+	}()
 }
 
 func (c *StudioController) attachmentsDir() string {
@@ -161,14 +218,13 @@ func (c *StudioController) attachmentsDir() string {
 	return filepath.Join(os.TempDir(), "embermesh-attachments")
 }
 
-func (c *StudioController) savePastedImagePNG(pngBytes []byte) (string, error) {
+func savePastedImagePNGToDir(dir string, pngBytes []byte) (string, error) {
 	if len(pngBytes) == 0 {
 		return "", errors.New("empty clipboard image")
 	}
 	if len(pngBytes) > harness.MaxAttachmentBytes {
 		return "", errors.New("粘贴的图片超过 20 MiB 上限")
 	}
-	dir := c.attachmentsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("创建附件目录失败: %w", err)
 	}
@@ -180,10 +236,10 @@ func (c *StudioController) savePastedImagePNG(pngBytes []byte) (string, error) {
 }
 
 // tryPasteClipboardAttachments checks clipboard files first (Explorer/Finder copy),
-// then clipboard screenshots (PNG), attaching them to the composer when present.
+// then clipboard screenshots (PNG), performing disk inspection and PNG persistence off the UI thread.
 func (c *StudioController) tryPasteClipboardAttachments() bool {
 	if paths, err := vapp.ClipboardFiles(); err == nil && len(paths) > 0 {
-		c.addComposerAttachments(paths)
+		c.addComposerAttachmentsAsync(paths, false, false)
 		return true
 	}
 	if !vapp.HasClipboardImage() {
@@ -198,13 +254,37 @@ func (c *StudioController) tryPasteClipboardAttachments() bool {
 		}
 		return false
 	}
-	savedPath, err := c.savePastedImagePNG(pngBytes)
-	if err != nil {
-		c.state.ToastText = err.Error()
+	if len(pngBytes) == 0 {
+		return false
+	}
+	if len(pngBytes) > harness.MaxAttachmentBytes {
+		c.state.ToastText = "粘贴的图片超过 20 MiB 上限"
 		c.state.ToastOK = false
 		return true
 	}
-	c.addComposerAttachments([]string{savedPath})
+	dir := c.attachmentsDir()
+	dataCopy := append([]byte(nil), pngBytes...)
+	go func() {
+		savedPath, saveErr := savePastedImagePNGToDir(dir, dataCopy)
+		if saveErr != nil {
+			c.postUI(func() {
+				c.state.ToastText = saveErr.Error()
+				c.state.ToastOK = false
+			})
+			return
+		}
+		att, inspErr := harness.InspectAttachment(savedPath)
+		if inspErr != nil {
+			c.postUI(func() {
+				c.state.ToastText = fmt.Sprintf("无法读取附件 %s：%v", filepath.Base(savedPath), inspErr)
+				c.state.ToastOK = false
+			})
+			return
+		}
+		c.postUI(func() {
+			c.appendComposerAttachments([]harness.Attachment{att}, false, "")
+		})
+	}()
 	return true
 }
 
@@ -232,17 +312,9 @@ func (c *StudioController) handleFileDrop(ev gfx.FileDropEvent) gfx.EventResult 
 				skippedDir = true
 				continue
 			}
-			if info, err := os.Stat(p); err == nil && info.IsDir() {
-				skippedDir = true
-				continue
-			}
 			filePaths = append(filePaths, p)
 		}
-		added := c.addComposerAttachments(filePaths)
-		if added == 0 && skippedDir && c.state.ToastText == "" {
-			c.state.ToastText = "暂不支持直接拖入文件夹，请选择具体文件或图片"
-			c.state.ToastOK = false
-		}
+		c.addComposerAttachmentsAsync(filePaths, true, skippedDir)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	default:
 		return gfx.EventResult{}

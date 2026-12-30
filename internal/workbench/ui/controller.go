@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"embermesh/internal/ui/assets"
 	"embermesh/internal/workbench/bridge"
 	"embermesh/internal/workbench/harness"
+	"embermesh/internal/workbench/highlight"
 	"embermesh/internal/workbench/store"
 	"embermesh/internal/workbench/worktree"
 )
@@ -42,14 +44,15 @@ const (
 	DefaultDiffWidth  = 396
 	DefaultTermHeight = 172
 
-	defaultDiffSplitPos   = 634
-	defaultTermSplitPos   = 575
-	diffSplitRefTotalW    = defaultDiffSplitPos + DefaultDiffWidth
-	termSplitRefTotalH    = defaultTermSplitPos + DefaultTermHeight
-	minCenterPaneWidth    = 360
-	minDiffPaneWidth      = 280
-	minChatPaneHeight     = 240
-	minTerminalPaneHeight = 140
+	defaultDiffSplitPos      = 634
+	defaultTermSplitPos      = 575
+	diffSplitRefTotalW       = defaultDiffSplitPos + DefaultDiffWidth
+	termSplitRefTotalH       = defaultTermSplitPos + DefaultTermHeight
+	minCenterPaneWidth       = 360
+	minDiffPaneWidth         = 280
+	minChatPaneHeight        = 240
+	minTerminalPaneHeight    = 140
+	studioSplitterHandleSize = 8
 )
 
 // StudioController drives the native Viva GPU EmberMesh Studio workbench window.
@@ -58,6 +61,9 @@ type StudioController struct {
 	st    *store.Store
 	hooks StudioHooks
 
+	diffPanel *DiffPanelState
+	termPanel *TerminalPanelState
+
 	vivaApp        *vapp.Application
 	window         *vapp.Window
 	wake           vapp.Invalidator
@@ -65,28 +71,38 @@ type StudioController struct {
 	deliveryMu     sync.Mutex
 	activeDelivery *vapp.Delivery
 
-	snapSlot   *vapp.Latest
-	streamSlot *vapp.Latest
+	snapSlot       *vapp.Latest
+	streamSlot     *vapp.Latest
+	streamMu       sync.Mutex
+	pendingStreams map[string]func()
 
 	theme        gfx.Theme
 	palette      emui.EmberPalette
 	studio       StudioPalette
 	settingsHost *emui.SettingsHost
 
-	sidebarSplit ui.SplitterState
-	diffSplit    ui.SplitterState
-	termSplit    ui.SplitterState
-	composerID   gfx.ID
+	sidebarSplit      ui.SplitterState
+	diffSplit         ui.SplitterState
+	termSplit         ui.SplitterState
+	workspaceTotalW   float32
+	workspaceTotalH   float32
+	desiredDiffW      float32
+	desiredTermH      float32
+	lastSyncedDiffPos float32
+	lastSyncedTermPos float32
+	composerID        gfx.ID
 
 	state StudioState
 
-	unsubBridge    func()
-	stopThemeWatch func()
-	pendingAllow   func()
-	oauthMu        sync.Mutex
-	oauthStop      context.CancelFunc
-	closeMu        sync.Mutex
-	closed         bool
+	unsubBridge        func()
+	stopThemeWatch     func()
+	pendingAllow       func()
+	oauthMu            sync.Mutex
+	oauthStop          context.CancelFunc
+	oauthCopyURLTimer  *time.Timer
+	oauthCopyCodeTimer *time.Timer
+	closeMu            sync.Mutex
+	closed             bool
 }
 
 // NewStudioController constructs a StudioController wired to the given bridge and local store.
@@ -169,19 +185,39 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 		}
 	}
 
+	if hooks.HighlightCode == nil {
+		hooks.HighlightCode = highlight.MarkdownHighlighter()
+	}
+
+	initDiffW := prefs.DiffWidth
+	if initDiffW <= 0 {
+		initDiffW = DefaultDiffWidth
+	}
+	initTermH := prefs.TerminalHeight
+	if initTermH <= 0 {
+		initTermH = DefaultTermHeight
+	}
+	initDiffPos := diffSplitPosFromWidth(initDiffW)
+	initTermPos := termSplitPosFromHeight(initTermH)
+
 	c := &StudioController{
-		br:    br,
-		st:    st,
-		hooks: hooks,
+		br:             br,
+		st:             st,
+		hooks:          hooks,
+		pendingStreams: make(map[string]func()),
 		sidebarSplit: ui.SplitterState{
 			Pos: maxFloat32(prefs.SidebarWidth, 210),
 		},
 		diffSplit: ui.SplitterState{
-			Pos: diffSplitPosFromWidth(prefs.DiffWidth),
+			Pos: initDiffPos,
 		},
 		termSplit: ui.SplitterState{
-			Pos: termSplitPosFromHeight(prefs.TerminalHeight),
+			Pos: initTermPos,
 		},
+		desiredDiffW:      initDiffW,
+		desiredTermH:      initTermH,
+		lastSyncedDiffPos: initDiffPos,
+		lastSyncedTermPos: initTermPos,
 		state: StudioState{
 			Snapshot:              snap,
 			Config:                cfg,
@@ -219,6 +255,37 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
+	// When wired via domain.StudioBackend, StudioController owns DiffPanelState and TerminalPanelState
+	// directly so internal/workbench stays free of UI imports and repaints route via InvalidateUI().
+	if backend := hooks.Backend; backend != nil {
+		if hooks.RenderDiffPane == nil {
+			c.diffPanel = NewDiffPanelState()
+			c.diffPanel.OnRevertHunk = backend.RevertWorkingHunk
+			c.diffPanel.OnRevertHunkByLines = backend.RevertWorkingHunkByLines
+			c.diffPanel.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
+				switch action {
+				case "commit":
+					return backend.QuickGitCommit(workDir, commitMsg)
+				case "merge":
+					return backend.QuickGitMergeBack(workDir, baseBranch)
+				default:
+					return fmt.Errorf("unsupported git action: %s", action)
+				}
+			}
+		}
+		if hooks.RenderTerminalPane == nil {
+			c.termPanel = NewTerminalPanelState(
+				func() string {
+					if c.br != nil && c.br.GatewayBaseURL() != "" {
+						return c.br.GatewayBaseURL()
+					}
+					return "http://127.0.0.1:17890"
+				},
+				c.InvalidateUI,
+			)
+		}
+	}
+
 	// Ensure ActiveThreadID exists and belongs to an enabled Agent; otherwise open Direct New Chat Draft.
 	if len(enabledKinds) == 0 {
 		c.state.ActiveThreadID = ""
@@ -254,12 +321,6 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 				}
 				c.postLatestSnapshot(func() {
 					c.ApplySnapshotOnUI(s)
-				})
-			},
-			OnFailover: func(ev quota.FailoverEvent) {
-				cp := ev
-				c.postUI(func() {
-					c.state.FailoverToast = &cp
 				})
 			},
 			OnLoginURL: func(url string) {
@@ -305,7 +366,11 @@ func (c *StudioController) selectDraftProject(projectID string) {
 		c.state.Draft.BaseBranch = ""
 		return
 	}
-	branches := c.listProjectBranches(proj)
+	c.applyDraftProjectWithBranches(proj, c.listProjectBranches(proj))
+}
+
+func (c *StudioController) applyDraftProjectWithBranches(proj store.Project, branches []string) {
+	c.state.Draft.ProjectID = proj.ID
 	c.state.Draft.AvailableBranches = branches
 	if len(branches) > 0 {
 		c.state.Draft.BaseBranch = branches[0]
@@ -384,7 +449,7 @@ func (c *StudioController) ConfigurePage(page *ui.Page, cfg vapp.Config) vapp.Co
 			}
 			if ev.Kind == vapp.TextPaste && !c.hasBlockingModal() {
 				if paths, err := vapp.ClipboardFiles(); err == nil && len(paths) > 0 {
-					c.addComposerAttachments(paths)
+					c.addComposerAttachmentsAsync(paths, false, false)
 					st := vapp.TextStateOf(ed)
 					st.Redraw = true
 					return st, nil
@@ -419,12 +484,17 @@ func (c *StudioController) PostUI(fn func()) {
 	c.postUI(fn)
 }
 
+// InvalidateUI requests a pure visual repaint without touching streaming mutation slots.
+// Safe to call from any background goroutine (e.g. PTY output or Diff refresh completion).
+func (c *StudioController) InvalidateUI() {
+	c.wake.Invalidate()
+}
+
 func (c *StudioController) bindAppDelivery(d *vapp.Delivery) {
 	if d == nil {
 		return
 	}
 	c.deliveryMu.Lock()
-	defer c.deliveryMu.Unlock()
 	if c.snapSlot != nil {
 		c.snapSlot.Release()
 	}
@@ -434,21 +504,88 @@ func (c *StudioController) bindAppDelivery(d *vapp.Delivery) {
 	c.activeDelivery = d
 	c.snapSlot = d.NewLatest()
 	c.streamSlot = d.NewLatest()
+	slot := c.streamSlot
+	c.deliveryMu.Unlock()
+
+	c.streamMu.Lock()
+	hasPending := len(c.pendingStreams) > 0
+	c.streamMu.Unlock()
+	if hasPending && slot != nil {
+		d.PostLatest(slot, c.drainCoalescedStreams)
+	}
 }
 
-// PostLatestStream coalesces high-frequency streaming updates (text_delta / Diff / PTY) to at most once per frame.
-func (c *StudioController) PostLatestStream(fn func()) {
+func (c *StudioController) postCoalescedStream(key string, fn func()) {
+	if fn == nil {
+		return
+	}
+	c.streamMu.Lock()
+	if c.pendingStreams == nil {
+		c.pendingStreams = make(map[string]func())
+	}
+	c.pendingStreams[key] = fn
+	c.streamMu.Unlock()
+	c.scheduleStreamDrain()
+}
+
+func (c *StudioController) clearCoalescedStreams(keys ...string) {
+	c.streamMu.Lock()
+	for _, k := range keys {
+		delete(c.pendingStreams, k)
+	}
+	c.streamMu.Unlock()
+}
+
+func (c *StudioController) scheduleStreamDrain() {
 	c.deliveryMu.Lock()
 	d, slot := c.activeDelivery, c.streamSlot
 	c.deliveryMu.Unlock()
 	if d != nil && slot != nil {
-		d.PostLatest(slot, func() {
-			fn()
-			c.wake.Invalidate()
-		})
+		d.PostLatest(slot, c.drainCoalescedStreams)
 		return
 	}
-	c.postUI(fn)
+	c.postUI(c.drainCoalescedStreams)
+}
+
+func (c *StudioController) drainCoalescedStreams() {
+	c.streamMu.Lock()
+	if len(c.pendingStreams) == 0 {
+		c.streamMu.Unlock()
+		return
+	}
+	batch := c.pendingStreams
+	c.pendingStreams = make(map[string]func(), len(batch))
+	c.streamMu.Unlock()
+
+	if len(batch) == 1 {
+		for _, fn := range batch {
+			if fn != nil {
+				fn()
+			}
+		}
+	} else {
+		keys := make([]string, 0, len(batch))
+		for k := range batch {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if fn := batch[k]; fn != nil {
+				fn()
+			}
+		}
+	}
+	c.wake.Invalidate()
+}
+
+// PostLatestStream coalesces high-frequency streaming updates under the default stream key.
+// Prefer StudioUISink per-thread streaming methods and InvalidateUI() for pure repaints.
+func (c *StudioController) PostLatestStream(fn func()) {
+	if fn == nil {
+		c.InvalidateUI()
+		return
+	}
+	c.postCoalescedStream("__default__", fn)
 }
 
 func (c *StudioController) postUI(fn func()) {
@@ -693,12 +830,14 @@ func (c *StudioController) persistLayoutPrefs() {
 			}
 		}
 	}
+	diffW := c.currentDiffWidth()
+	termH := c.currentTermHeight()
 	_ = c.st.UpdatePreferences(func(p *store.StudioPreferences) {
 		p.ActiveAgentKind = c.state.ActiveAgentKind
 		p.ActiveThreadID = c.state.ActiveThreadID
 		p.SidebarWidth = c.sidebarSplit.Pos
-		p.DiffWidth = diffWidthFromSplitPos(c.diffSplit.Pos)
-		p.TerminalHeight = termHeightFromSplitPos(c.termSplit.Pos)
+		p.DiffWidth = diffW
+		p.TerminalHeight = termH
 		p.DiffOpen = c.state.DiffOpen
 		p.TerminalOpen = c.state.TerminalOpen
 		p.AgentRailInitialized = c.state.AgentRailInitialized
@@ -707,7 +846,7 @@ func (c *StudioController) persistLayoutPrefs() {
 	})
 }
 
-// Close releases subscriptions, settings OAuth pollers, and closes the underlying bridge.
+// Close releases subscriptions, settings OAuth pollers, timers, PTYs, and closes the underlying bridge.
 func (c *StudioController) Close() {
 	c.closeMu.Lock()
 	if c.closed {
@@ -718,6 +857,10 @@ func (c *StudioController) Close() {
 	c.closeMu.Unlock()
 
 	c.stopAgentManagerOAuthPoll()
+	c.stopAgentManagerCopyTimers()
+	if c.termPanel != nil {
+		c.termPanel.CloseAll()
+	}
 	if c.stopThemeWatch != nil {
 		c.stopThemeWatch()
 		c.stopThemeWatch = nil
@@ -1232,50 +1375,92 @@ func (c *StudioController) browseProjectDirectory() {
 	}()
 }
 
+func (c *StudioController) setThreadPermissionModeAsync(th store.ThreadMeta, mode string) {
+	if c.st == nil || th.ID == "" {
+		return
+	}
+	st := c.st
+	threadID := th.ID
+	go func() {
+		if err := st.MutateThread(threadID, func(cur *store.ThreadMeta) {
+			cur.PermissionMode = mode
+		}); err != nil {
+			c.postUI(func() {
+				c.state.ToastText = "保存审批策略失败：" + err.Error()
+				c.state.ToastOK = false
+			})
+		}
+	}()
+}
+
 func (c *StudioController) submitNewProject() {
+	if c.state.NewProjBusy {
+		return
+	}
 	rawPath := strings.TrimSpace(c.state.NewProjPath)
 	rawName := strings.TrimSpace(c.state.NewProjName)
 	if rawPath == "" {
 		c.state.NewProjError = "请输入项目路径"
 		return
 	}
+	isCreate := c.state.NewProjModeCreate
 	fullPath := rawPath
-	if c.state.NewProjModeCreate && rawName != "" && filepath.Base(rawPath) != rawName {
+	if isCreate && rawName != "" && filepath.Base(rawPath) != rawName {
 		fullPath = filepath.Join(rawPath, rawName)
 	}
 	if rawName == "" {
 		rawName = filepath.Base(fullPath)
 	}
+	initGit := c.state.NewProjInitGit
+	initBranch := strings.TrimSpace(c.state.NewProjBranch)
+	createFn := c.hooks.CreateOrImportProject
+	if createFn == nil {
+		createFn = worktree.CreateOrImportProject
+	}
+	st := c.st
 
-	var proj store.Project
-	var err error
-	if c.hooks.CreateOrImportProject != nil {
-		proj, err = c.hooks.CreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
-	} else {
-		proj, err = worktree.CreateOrImportProject(c.state.NewProjModeCreate, rawName, fullPath, c.state.NewProjInitGit, strings.TrimSpace(c.state.NewProjBranch))
-	}
-	if err != nil {
-		c.state.NewProjError = err.Error()
-		return
-	}
-	if c.st != nil {
-		saved, saveErr := c.st.UpsertProject(proj)
-		if saveErr != nil {
-			c.state.NewProjError = saveErr.Error()
+	c.state.NewProjBusy = true
+	c.state.NewProjError = ""
+
+	go func() {
+		proj, err := createFn(isCreate, rawName, fullPath, initGit, initBranch)
+		if err != nil {
+			c.postUI(func() {
+				c.state.NewProjBusy = false
+				c.state.NewProjError = err.Error()
+			})
 			return
 		}
-		proj = saved
-		c.state.Projects = c.st.ListProjects()
-	} else {
-		c.state.Projects = append(c.state.Projects, proj)
-	}
-	c.state.ShowNewProjectDlg = false
-	c.state.NewProjError = ""
-	c.state.NewProjName = ""
-	c.state.NewProjPath = ""
-	c.selectDraftProject(proj.ID)
-	c.state.ToastText = fmt.Sprintf("已添加项目「%s」", proj.Name)
-	c.state.ToastOK = true
+		var allProjects []store.Project
+		if st != nil {
+			saved, saveErr := st.UpsertProject(proj)
+			if saveErr != nil {
+				c.postUI(func() {
+					c.state.NewProjBusy = false
+					c.state.NewProjError = saveErr.Error()
+				})
+				return
+			}
+			proj = saved
+			allProjects = st.ListProjects()
+		}
+		branches := c.listProjectBranches(proj)
+		c.postUI(func() {
+			c.state.NewProjBusy = false
+			if st != nil {
+				c.state.Projects = allProjects
+			} else {
+				c.state.Projects = append(c.state.Projects, proj)
+			}
+			c.state.ShowNewProjectDlg = false
+			c.state.NewProjError = ""
+			c.state.NewProjName = ""
+			c.state.NewProjPath = ""
+			c.applyDraftProjectWithBranches(proj, branches)
+			c.state.ToastText = fmt.Sprintf("已添加项目「%s」", proj.Name)
+			c.state.ToastOK = true
+		})
+	}()
 }
 
 func (c *StudioController) sendComposerMessage() {
@@ -1450,6 +1635,9 @@ func (c *StudioController) deleteThread(threadID string) {
 		_ = c.st.DeleteThread(threadID)
 		c.state.Threads = c.st.ListThreads("")
 	}
+	if c.termPanel != nil {
+		c.termPanel.CloseThread(threadID)
+	}
 	if c.br != nil && target.SessionID != "" {
 		go func() { _ = c.br.DeleteSessionRoute(target.SessionID) }()
 	}
@@ -1586,6 +1774,9 @@ func (c *StudioController) openSettingsModal(tab SettingsTab) {
 
 // renderRoot paints the full Studio layout: 42px custom titlebar + (52px Agent rail | Sidebar | Workspace | Diff) + drawers/modals.
 func (c *StudioController) renderRoot() {
+	if pb := ui.PageBounds(); pb.Width > 0 && pb.Height > 0 {
+		c.syncWorkspaceLayoutBounds(pb.Width, pb.Height)
+	}
 	pal := c.palette
 	sp := c.studioPalette()
 	ui.Stack().Fill().Background(sp.BgApp).Children(func() {
@@ -1653,30 +1844,121 @@ func clampFloat32(v, lo, hi float32) float32 {
 	return v
 }
 
+func (c *StudioController) syncWorkspaceLayoutBounds(pageW, pageH float32) {
+	if c.workspaceTotalW > 0 && c.state.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
+		c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, c.workspaceTotalW)
+		c.lastSyncedDiffPos = c.diffSplit.Pos
+	} else if c.workspaceTotalW == 0 && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
+		c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, diffSplitRefTotalW)
+	}
+
+	if c.workspaceTotalH > 0 && c.state.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
+		c.desiredTermH = termHeightFromSplitPosIn(c.termSplit.Pos, c.workspaceTotalH)
+		c.lastSyncedTermPos = c.termSplit.Pos
+	} else if c.workspaceTotalH == 0 && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
+		c.desiredTermH = termHeightFromSplitPosIn(c.termSplit.Pos, termSplitRefTotalH)
+	}
+
+	availW := pageW - StudioAgentRailW - 1
+	if c.state.SidebarOpen {
+		availW -= c.sidebarSplit.Pos + studioSplitterHandleSize
+	}
+	if c.state.DiffOpen {
+		availW -= studioSplitterHandleSize
+	}
+	availH := pageH - StudioTitlebarH - 1
+	if c.state.TerminalOpen {
+		availH -= studioSplitterHandleSize
+	}
+	if availW < minCenterPaneWidth+minDiffPaneWidth {
+		availW = minCenterPaneWidth + minDiffPaneWidth
+	}
+	if availH < minChatPaneHeight+minTerminalPaneHeight {
+		availH = minChatPaneHeight + minTerminalPaneHeight
+	}
+
+	if availW != c.workspaceTotalW {
+		c.workspaceTotalW = availW
+		c.diffSplit.Pos = diffSplitPosFromWidthIn(c.desiredDiffW, availW)
+		c.lastSyncedDiffPos = c.diffSplit.Pos
+	}
+	if availH != c.workspaceTotalH {
+		c.workspaceTotalH = availH
+		c.termSplit.Pos = termSplitPosFromHeightIn(c.desiredTermH, availH)
+		c.lastSyncedTermPos = c.termSplit.Pos
+	}
+}
+
+func (c *StudioController) currentDiffWidth() float32 {
+	if c.workspaceTotalW > 0 {
+		if c.state.DiffOpen && c.diffSplit.Pos > 0 && c.diffSplit.Pos != c.lastSyncedDiffPos {
+			c.desiredDiffW = diffWidthFromSplitPosIn(c.diffSplit.Pos, c.workspaceTotalW)
+			c.lastSyncedDiffPos = c.diffSplit.Pos
+		}
+		return c.desiredDiffW
+	}
+	return diffWidthFromSplitPosIn(c.diffSplit.Pos, diffSplitRefTotalW)
+}
+
+func (c *StudioController) currentTermHeight() float32 {
+	if c.workspaceTotalH > 0 {
+		if c.state.TerminalOpen && c.termSplit.Pos > 0 && c.termSplit.Pos != c.lastSyncedTermPos {
+			c.desiredTermH = termHeightFromSplitPosIn(c.termSplit.Pos, c.workspaceTotalH)
+			c.lastSyncedTermPos = c.termSplit.Pos
+		}
+		return c.desiredTermH
+	}
+	return termHeightFromSplitPosIn(c.termSplit.Pos, termSplitRefTotalH)
+}
+
 func diffSplitPosFromWidth(diffW float32) float32 {
+	return diffSplitPosFromWidthIn(diffW, diffSplitRefTotalW)
+}
+
+func diffSplitPosFromWidthIn(diffW, totalW float32) float32 {
 	if diffW <= 0 {
 		diffW = DefaultDiffWidth
 	}
-	return clampFloat32(diffSplitRefTotalW-diffW, minCenterPaneWidth, diffSplitRefTotalW-minDiffPaneWidth)
+	if totalW <= 0 {
+		totalW = diffSplitRefTotalW
+	}
+	hi := maxFloat32(minCenterPaneWidth, totalW-minDiffPaneWidth)
+	return clampFloat32(totalW-diffW, minCenterPaneWidth, hi)
 }
 
-func diffWidthFromSplitPos(pos float32) float32 {
+func diffWidthFromSplitPosIn(pos, totalW float32) float32 {
 	if pos <= 0 {
 		return DefaultDiffWidth
 	}
-	return clampFloat32(diffSplitRefTotalW-pos, minDiffPaneWidth, diffSplitRefTotalW-minCenterPaneWidth)
+	if totalW <= 0 {
+		totalW = diffSplitRefTotalW
+	}
+	hi := maxFloat32(minDiffPaneWidth, totalW-minCenterPaneWidth)
+	return clampFloat32(totalW-pos, minDiffPaneWidth, hi)
 }
 
 func termSplitPosFromHeight(termH float32) float32 {
+	return termSplitPosFromHeightIn(termH, termSplitRefTotalH)
+}
+
+func termSplitPosFromHeightIn(termH, totalH float32) float32 {
 	if termH <= 0 {
 		termH = DefaultTermHeight
 	}
-	return clampFloat32(termSplitRefTotalH-termH, minChatPaneHeight, termSplitRefTotalH-minTerminalPaneHeight)
+	if totalH <= 0 {
+		totalH = termSplitRefTotalH
+	}
+	hi := maxFloat32(minChatPaneHeight, totalH-minTerminalPaneHeight)
+	return clampFloat32(totalH-termH, minChatPaneHeight, hi)
 }
 
-func termHeightFromSplitPos(pos float32) float32 {
+func termHeightFromSplitPosIn(pos, totalH float32) float32 {
 	if pos <= 0 {
 		return DefaultTermHeight
 	}
-	return clampFloat32(termSplitRefTotalH-pos, minTerminalPaneHeight, termSplitRefTotalH-minChatPaneHeight)
+	if totalH <= 0 {
+		totalH = termSplitRefTotalH
+	}
+	hi := maxFloat32(minTerminalPaneHeight, totalH-minChatPaneHeight)
+	return clampFloat32(totalH-pos, minTerminalPaneHeight, hi)
 }

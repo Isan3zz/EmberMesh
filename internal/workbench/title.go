@@ -10,9 +10,17 @@ import (
 	"time"
 
 	"embermesh/internal/config"
+	"embermesh/internal/workbench/domain"
 	"embermesh/internal/workbench/store"
-	wbui "embermesh/internal/workbench/ui"
 )
+
+var titleHTTPClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
 
 func cleanInitialThreadTitle(text string) string {
 	s := strings.ReplaceAll(text, "\r\n", "\n")
@@ -95,7 +103,7 @@ func pickTitleSummaryModel(providerKey, threadModel string, available []string) 
 	if len(available) > 0 {
 		return strings.TrimSpace(available[0])
 	}
-	defs := wbui.DefaultModelsForProvider(providerKey)
+	defs := domain.DefaultModelsForProvider(providerKey)
 	if len(defs) > 0 {
 		return defs[0]
 	}
@@ -122,16 +130,8 @@ func (s *StudioService) applyThreadTitle(threadID, rawTitle, source string) {
 	if !updated {
 		return
 	}
-	s.withCtrl(func(c *wbui.StudioController) {
-		c.PostUI(func() {
-			for i := range c.State().Threads {
-				if c.State().Threads[i].ID == threadID {
-					c.State().Threads[i].Title = clean
-					c.State().Threads[i].TitleSource = source
-					return
-				}
-			}
-		})
+	s.withSink(func(sink domain.StudioUISink) {
+		sink.OnThreadTitleUpdated(threadID, clean, source)
 	})
 }
 
@@ -144,7 +144,7 @@ func truncateRunes(s string, max int) string {
 }
 
 func (s *StudioService) providerKeyForAgentKind(agentKind string) string {
-	for _, ag := range wbui.BuiltinAgents() {
+	for _, ag := range domain.BuiltinAgentsMeta() {
 		if ag.Kind == agentKind {
 			return ag.ProviderKey
 		}
@@ -162,6 +162,19 @@ func (s *StudioService) providerKeyForAgentKind(agentKind string) string {
 	return "gemini"
 }
 
+func titleEndpointAndToken(gatewayBaseURL, fallbackAPIKey string, th store.ThreadMeta) (string, string) {
+	base := strings.TrimRight(strings.TrimSpace(gatewayBaseURL), "/")
+	if base == "" {
+		return "", ""
+	}
+	sid := strings.TrimSpace(th.SessionID)
+	tok := strings.TrimSpace(th.SessionToken)
+	if sid != "" && tok != "" {
+		return base + "/_s/" + sid + "~term", tok
+	}
+	return base, strings.TrimSpace(fallbackAPIKey)
+}
+
 func (s *StudioService) maybeAutoSummarizeTitle(th store.ThreadMeta, userText, assistantText string, delay time.Duration) {
 	if s.st == nil || s.br == nil || strings.TrimSpace(userText) == "" {
 		return
@@ -174,12 +187,13 @@ func (s *StudioService) maybeAutoSummarizeTitle(th store.ThreadMeta, userText, a
 		return
 	}
 
+	baseCtx := s.baseContext()
 	go func() {
 		defer s.titleInFlight.Delete(th.ID)
 		if delay > 0 {
 			timer := time.NewTimer(delay)
 			select {
-			case <-s.ctx.Done():
+			case <-baseCtx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
@@ -189,8 +203,8 @@ func (s *StudioService) maybeAutoSummarizeTitle(th store.ThreadMeta, userText, a
 		if !ok || latest.TitleSource != "placeholder" {
 			return
 		}
-		baseURL := strings.TrimRight(strings.TrimSpace(s.br.GatewayBaseURL()), "/")
-		if baseURL == "" {
+		endpointBase, apiKey := titleEndpointAndToken(s.br.GatewayBaseURL(), s.br.GetConfig().LocalGatewayAPIKey, latest)
+		if endpointBase == "" {
 			return
 		}
 		provKey := s.providerKeyForAgentKind(latest.AgentKind)
@@ -207,10 +221,9 @@ func (s *StudioService) maybeAutoSummarizeTitle(th store.ThreadMeta, userText, a
 		if model == "" {
 			return
 		}
-		apiKey := strings.TrimSpace(s.br.GetConfig().LocalGatewayAPIKey)
-		ctx, cancel := context.WithTimeout(s.ctx, 12*time.Second)
+		ctx, cancel := context.WithTimeout(baseCtx, 12*time.Second)
 		defer cancel()
-		title, err := requestSummaryTitle(ctx, baseURL, apiKey, model, userText, assistantText)
+		title, err := requestSummaryTitle(ctx, endpointBase, apiKey, model, userText, assistantText)
 		if err != nil || title == "" {
 			return
 		}
@@ -237,7 +250,8 @@ func requestSummaryTitle(ctx context.Context, baseURL, apiKey, model, userText, 
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	url := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/v1/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -245,11 +259,11 @@ func requestSummaryTitle(ctx context.Context, baseURL, apiKey, model, userText, 
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	resp, err := titleHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil
 	}

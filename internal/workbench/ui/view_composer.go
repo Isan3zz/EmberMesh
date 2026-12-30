@@ -204,9 +204,7 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 						c.state.ShowPermissionPopover = false
 						if th := c.state.activeThread(); th != nil {
 							th.PermissionMode = o.id
-							if c.st != nil {
-								_, _ = c.st.UpsertThread(*th)
-							}
+							c.setThreadPermissionModeAsync(*th, o.id)
 						} else {
 							c.state.Draft.PermissionMode = o.id
 						}
