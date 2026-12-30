@@ -172,7 +172,7 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 						if emui.SmallActionBtn(pal, "订阅账号", c.state.SettingsTab == SettingsTabAccounts, false, false).Clicked() {
 							c.openSettingsModal(SettingsTabAccounts)
 						}
-						if emui.SmallActionBtn(pal, "网络与配对", c.state.SettingsTab == SettingsTabNetwork, false, false).Clicked() {
+						if emui.SmallActionBtn(pal, "远程设备连接", c.state.SettingsTab == SettingsTabNetwork, false, false).Clicked() {
 							c.openSettingsModal(SettingsTabNetwork)
 						}
 					})

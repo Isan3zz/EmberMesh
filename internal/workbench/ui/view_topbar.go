@@ -70,12 +70,13 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 
 func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 	snap := c.state.Snapshot
-	onlineNodes := 1
+	running := snap != nil && snap.MeshState == "Running"
+	onlinePeers := 0
 	bestLatency := 0
-	if snap != nil {
+	if running {
 		for _, p := range snap.Peers {
-			if p.Online {
-				onlineNodes++
+			if p.Online && !p.IsSelf {
+				onlinePeers++
 				if p.LatencyMs > 0 && (bestLatency == 0 || p.LatencyMs < bestLatency) {
 					bestLatency = p.LatencyMs
 				}
@@ -83,20 +84,29 @@ func (c *StudioController) renderCenterMeshPill(sp StudioPalette) {
 		}
 	}
 
-	dotCol := sp.AccEmerald
+	dotCol := sp.AccAmber
+	label := "未连接远程 · 点击组网"
 	meta := ""
-	if bestLatency > 0 {
-		meta = fmt.Sprintf("%dms", bestLatency)
+	if running {
+		dotCol = sp.AccEmerald
+		if onlinePeers == 0 {
+			label = "本机已组网 · + 连接远程"
+		} else {
+			label = fmt.Sprintf("已连 %d 台远程", onlinePeers)
+			if bestLatency > 0 {
+				meta = fmt.Sprintf("%dms", bestLatency)
+			}
+		}
 	}
 
 	btn := ui.Row().Height(28).PadX(10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
 		Hit(ui.ID(), "打开网络与节点配对设置").
-		Tooltip("查看网格状态与节点配对设置").
+		Tooltip("查看组网状态与远程设备连接").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	btn.Children(func() {
 		ui.Row().Items(ui.Center).Gap(6).Children(func() {
 			emui.StatusDot(6, dotCol)
-			ui.Text(fmt.Sprintf("Mesh · %d 节点", onlineNodes)).FontSize(11.5).Color(sp.Ink2)
+			ui.Text(label).FontSize(11.5).Color(sp.Ink2)
 		})
 		if meta != "" {
 			ui.Text("·").FontSize(11.5).Color(sp.Ink4)

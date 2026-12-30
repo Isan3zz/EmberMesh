@@ -443,6 +443,19 @@ func (c *StudioController) renderComputePopoverBody(
 					}
 				})
 			})
+
+			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+			connectRow := ui.Row().FillWidth().PadX(12).PadY(9).Items(ui.Center).Justify(ui.Between).Gap(8).
+				Hit(ui.ID(), "弹窗底部连接远程设备").
+				Hover(ui.Look{}.Background(sp.BgHover))
+			connectRow.Children(func() {
+				ui.Text("+ 连接其他电脑 / 共享给好友").FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.AccSky)
+				ui.Text("去配置 →").FontSize(11.5).Color(sp.Ink3)
+			})
+			if connectRow.Clicked() {
+				c.closeComputePopover()
+				c.openSettingsModal(SettingsTabNetwork)
+			}
 		}) // end left column
 
 		if showSubEffort && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0 {

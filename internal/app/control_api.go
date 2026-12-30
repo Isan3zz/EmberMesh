@@ -38,7 +38,6 @@ func (s *AppService) ControlHandler() http.Handler {
 	mux.HandleFunc("POST /_embermesh/control/peers/{id}/block", s.handleControlBlockPeer)
 	mux.HandleFunc("PUT /_embermesh/control/nodes/{id}/alias", s.handleControlPutNodeAlias)
 	mux.HandleFunc("PUT /_embermesh/control/network", s.handleControlPutNetwork)
-	mux.HandleFunc("POST /_embermesh/control/pairing-secret", s.handleControlPairingSecret)
 	mux.HandleFunc("POST /_embermesh/control/tailscale/login", s.handleControlTailscaleLogin)
 
 	mux.HandleFunc("GET /_embermesh/control/credentials", s.handleControlListCredentials)
@@ -294,15 +293,6 @@ func (s *AppService) handleControlPutNetwork(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeControlJSON(w, http.StatusOK, s.buildSnapshot())
-}
-
-func (s *AppService) handleControlPairingSecret(w http.ResponseWriter, _ *http.Request) {
-	secret, err := s.GeneratePairingSecret()
-	if err != nil {
-		writeControlError(w, http.StatusInternalServerError, "secret_error", err.Error())
-		return
-	}
-	writeControlJSON(w, http.StatusOK, map[string]any{"pairing_secret": secret})
 }
 
 func (s *AppService) handleControlTailscaleLogin(w http.ResponseWriter, _ *http.Request) {

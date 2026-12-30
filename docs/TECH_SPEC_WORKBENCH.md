@@ -306,8 +306,7 @@ type SessionRouteStore struct {
 | `POST /_embermesh/control/approve-nodes` | 单节点与批量合规确认 | Body: `{node_ids: [...]}`（统一解析为 `NodeID` 落盘，同时覆盖单节点点选确认与存量升级批量确认） |
 | `POST /_embermesh/control/peers/{id}/block` | `SetPeerBlocked` | Body: `{blocked: bool}`；拉黑时同步掐断该节点在途借用流 |
 | `PUT /_embermesh/control/nodes/{id}/alias` | 设置/清空节点别名 | Body: `{alias}`；更新 `config.NodeAliases` 并广播最新 `MeshSnapshot` |
-| `PUT /_embermesh/control/network` | `UpdateNetworkConfig` | Body: `app.NetworkConfigInput`；热更新双代理、配对密钥与跨协议兜底 |
-| `POST /_embermesh/control/pairing-secret` | `GeneratePairingSecret` | 生成并返回新 `em_pair_*` 密钥 |
+| `PUT /_embermesh/control/network` | `UpdateNetworkConfig` | Body: `app.NetworkConfigInput`；热更新双代理、节点备注名与跨渠道兜底 |
 | `POST /_embermesh/control/tailscale/login` | `StartTailscaleLogin` | 内核以 `openBrowser=false` 获取登录 URL 返回，由调用方 GUI 自行调用 `vapp.OpenURL` |
 | `GET /_embermesh/control/credentials` | `ListLocalCredentials` | 返回内嵌 CPA 已托管的 `[]cpa.CredentialSummary` |
 | `GET /_embermesh/control/credentials/detect` | `DetectLocalCredentials` | 扫描宿主机已登录 CLI 凭证（零原始 Token 暴露） |

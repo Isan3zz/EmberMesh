@@ -84,7 +84,7 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 		t.Fatalf("expected persisted approval and target, got %+v", loaded)
 	}
 
-	// Update host policy & pairing secret generation.
+	// Update host policy.
 	if err := svc.UpdateHostPolicy(HostPolicyInput{
 		LendingMode:          string(config.LendingModeExpiringOnly),
 		ReservePrimaryPct:    20,
@@ -95,10 +95,6 @@ func TestAppServiceRoutingComplianceAndHostPolicy(t *testing.T) {
 		OwnerLabel:           "家里主机",
 	}); err != nil {
 		t.Fatalf("UpdateHostPolicy failed: %v", err)
-	}
-	secret, err := svc.GeneratePairingSecret()
-	if err != nil || len(secret) < 16 {
-		t.Fatalf("GeneratePairingSecret failed: secret=%q err=%v", secret, err)
 	}
 	if len(emittedEvents) == 0 || latestSnap == nil {
 		t.Fatal("expected mesh:peers_updated events and typed OnSnapshot callback to be emitted")

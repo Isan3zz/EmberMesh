@@ -403,7 +403,7 @@ func (s *LocalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishOutbound = s.deps.OnOutboundStart(cand, meta, i > 0)
 		}
 
-		resp, err := s.dispatchCandidate(reqCtx, r, forwardPath, cand, effCfg, selfStatus.NodeID, bodyReader, contentLen)
+		resp, err := s.dispatchCandidate(reqCtx, r, forwardPath, cand, selfStatus.NodeID, bodyReader, contentLen)
 		lastCandidate = cand
 
 		shouldRetry := false
@@ -598,7 +598,6 @@ func (s *LocalServer) dispatchCandidate(
 	orig *http.Request,
 	forwardPath string,
 	cand RouteCandidate,
-	cfg config.Config,
 	selfNodeID string,
 	body io.Reader,
 	contentLength int64,
@@ -659,7 +658,9 @@ func (s *LocalServer) dispatchCandidate(
 		if cand.TargetProvider != "" {
 			outReq.Header.Set(mesh.HeaderTargetProvider, cand.TargetProvider)
 		}
-		mesh.SignRequest(outReq, cfg.PairingSecret, selfNodeID, time.Now())
+		if src := strings.TrimSpace(selfNodeID); src != "" {
+			outReq.Header.Set(mesh.HeaderSourceNode, src)
+		}
 	}
 
 	return client.Do(outReq)

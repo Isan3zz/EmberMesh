@@ -52,7 +52,6 @@ type Node struct {
 	selfNodeID      string
 	selfUserID      tailcfg.UserID
 	selfIP          string
-	pairingSecret   string
 	blockedIDs      map[string]struct{}
 	peers           map[string]quota.PeerNode
 	onLoginRequired func(string)
@@ -100,9 +99,8 @@ func (n *Node) SetCallbacks(onLoginRequired func(string), onPeersUpdated func())
 	n.mu.Unlock()
 }
 
-func (n *Node) UpdateAuthConfig(pairingSecret string, blockedIDs []string) {
+func (n *Node) UpdateAuthConfig(blockedIDs []string) {
 	n.mu.Lock()
-	n.pairingSecret = strings.TrimSpace(pairingSecret)
 	n.blockedIDs = make(map[string]struct{}, len(blockedIDs))
 	for _, id := range blockedIDs {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -121,14 +119,8 @@ func (n *Node) UpdateAuthConfig(pairingSecret string, blockedIDs []string) {
 	n.mu.Unlock()
 
 	if guard != nil {
-		guard.UpdatePolicy(pairingSecret, blockedIDs)
+		guard.UpdatePolicy(blockedIDs)
 	}
-}
-
-func (n *Node) PairingSecret() string {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.pairingSecret
 }
 
 // Start brings up tsnet non-blockingly via LocalClient + WatchIPNBus (never calls blocking Up).
@@ -167,7 +159,7 @@ func (n *Node) Start(parentCtx context.Context, inboundHandler http.Handler) err
 		blockedSlice = append(blockedSlice, id)
 	}
 	n.lc = lc
-	n.guard = NewGuard(lc, n.selfUserID, n.pairingSecret, blockedSlice)
+	n.guard = NewGuard(lc, n.selfUserID, blockedSlice)
 	n.transport = transport
 	n.statusClient = &http.Client{Transport: transport}
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -507,7 +499,6 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 func (n *Node) fetchPeerStatus(ctx context.Context, peerIP string) (*quota.NodeStatus, error) {
 	n.mu.RLock()
 	client := n.statusClient
-	secret := n.pairingSecret
 	selfNodeID := n.selfNodeID
 	if selfNodeID == "" {
 		selfNodeID = n.Hostname
@@ -524,7 +515,9 @@ func (n *Node) fetchPeerStatus(ctx context.Context, peerIP string) (*quota.NodeS
 	if err != nil {
 		return nil, err
 	}
-	SignRequest(req, secret, selfNodeID, time.Now())
+	if src := strings.TrimSpace(selfNodeID); src != "" {
+		req.Header.Set(HeaderSourceNode, src)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {

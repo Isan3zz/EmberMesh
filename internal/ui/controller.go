@@ -57,6 +57,7 @@ type Controller struct {
 	customPostUI          func(func())
 	onExternalThemeChange func(config.ThemeMode)
 	embeddedClose         func()
+	openURL               func(string) error
 	shellHooks            ShellHooks
 
 	theme   gfx.Theme
@@ -87,6 +88,7 @@ func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Cont
 		baseTrayIcon:  baseTrayIcon,
 		lightTrayIcon: emapp.AdaptTrayIconForLightSurface(baseTrayIcon),
 		startSilent:   startSilent,
+		openURL:       vapp.OpenURL,
 		state:         newUIState(cfg, snap),
 	}
 	c.activeDelivery = &c.delivery

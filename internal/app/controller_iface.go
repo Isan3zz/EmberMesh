@@ -25,7 +25,6 @@ type MeshController interface {
 	ApproveExternalNodes(nodeIDs []string) error
 	SetNodeAlias(nodeID, alias string) error
 
-	GeneratePairingSecret() (string, error)
 	UpdateNetworkConfig(input NetworkConfigInput) error
 	StartTailscaleLogin(openBrowser bool) (string, error)
 

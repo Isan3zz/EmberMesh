@@ -152,7 +152,6 @@ func (f *fakeBridge) ClearProviderRoutingPolicy(string) error                   
 func (f *fakeBridge) PatchHostPolicy(emapp.HostPolicyPatch) error                    { return nil }
 func (f *fakeBridge) KillBorrowedStreams() (int, error)                              { return 0, nil }
 func (f *fakeBridge) SetPeerBlocked(string, bool) error                              { return nil }
-func (f *fakeBridge) GeneratePairingSecret() (string, error)                         { return "em_pair_test", nil }
 func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error             { return nil }
 func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)                       { return "", nil }
 func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error)         { return nil, nil }
@@ -229,6 +228,9 @@ func (f *fakeBridge) Subscribe(cb bridge.EventCallbacks) func() {
 func openHeadlessStudio(t *testing.T, br *fakeBridge, st *store.Store, hooks StudioHooks) (*StudioController, *vapp.Driver) {
 	t.Helper()
 	ctrl := NewStudioController(br, st, hooks)
+	if ctrl.settingsHost != nil {
+		ctrl.settingsHost.SetOpenURL(func(string) error { return nil })
+	}
 	t.Cleanup(ctrl.Close)
 
 	page := ui.NewPage(ctrl.PageConfig())
@@ -1320,5 +1322,59 @@ func TestStudioHeadlessComposerFileDropAndClipboardPaste(t *testing.T) {
 	_ = driver.Pump()
 	if ctrl.State().ComposerText != "pasted text" {
 		t.Fatalf("expected normal text paste intact, got %q", ctrl.State().ComposerText)
+	}
+}
+
+func TestStudioHeadlessRemoteConnectPillAndComputePopoverEntry(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := newFakeBridge()
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+
+	// 1. Remote-connected snapshot (2 online peers, best latency 12ms).
+	if !studioHasText(driver, "已连 2 台远程") || !studioHasText(driver, "12ms") {
+		t.Fatal("expected topbar center pill to display '已连 2 台远程' and '12ms'")
+	}
+
+	// 2. Self-only Running snapshot (0 remote peers).
+	ctrl.PostUI(func() {
+		cp := *ctrl.State().Snapshot
+		cp.MeshState = "Running"
+		cp.Peers = nil
+		ctrl.ApplySnapshotOnUI(&cp)
+	})
+	if !studioHasText(driver, "本机已组网 · + 连接远程") {
+		t.Fatal("expected topbar center pill to display '本机已组网 · + 连接远程' when 0 peers online")
+	}
+
+	// 3. Unlogged / Not Running snapshot.
+	ctrl.PostUI(func() {
+		cp := *ctrl.State().Snapshot
+		cp.MeshState = "NeedsLogin"
+		ctrl.ApplySnapshotOnUI(&cp)
+	})
+	if !studioHasText(driver, "未连接远程 · 点击组网") {
+		t.Fatal("expected topbar center pill to display '未连接远程 · 点击组网' when not running")
+	}
+
+	// 4. Open Compute Selector Popover and click footer "+ 连接其他电脑 / 共享给好友" entry.
+	ctrl.PostUI(func() {
+		ctrl.State().ShowComputePopover = true
+	})
+	if !studioHasText(driver, "+ 连接其他电脑 / 共享给好友") || !studioHasText(driver, "去配置 →") {
+		t.Fatal("expected remote device connect footer inside compute selector popover")
+	}
+	studioClickHit(t, driver, "弹窗底部连接远程设备")
+	if ctrl.State().ShowComputePopover {
+		t.Fatal("expected compute popover closed after clicking remote connect footer")
+	}
+	if !ctrl.State().ShowSettingsModal || ctrl.State().SettingsTab != SettingsTabNetwork {
+		t.Fatalf("expected Remote Connect settings modal open, got show=%v tab=%v", ctrl.State().ShowSettingsModal, ctrl.State().SettingsTab)
+	}
+	if !studioHasText(driver, "远程设备连接") || !studioHasText(driver, "一键浏览器登录") {
+		t.Fatal("expected Remote Connection view rendered inside Studio settings modal")
 	}
 }

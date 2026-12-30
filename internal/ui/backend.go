@@ -59,7 +59,7 @@ func (h *SettingsHost) RefreshAccounts() {
 	h.ctrl.loadAccountsDataAsync()
 }
 
-// SyncNetworkForm reloads the Network & Pairing form fields from the backend config.
+// SyncNetworkForm reloads the Remote Connection form fields and snapshot from the backend.
 func (h *SettingsHost) SyncNetworkForm() {
 	if h == nil || h.ctrl == nil {
 		return
@@ -68,6 +68,12 @@ func (h *SettingsHost) SyncNetworkForm() {
 	h.ctrl.state.Config = cfg
 	h.ctrl.state.NetMsg = ""
 	h.ctrl.state.syncNetworkFormFromConfig(cfg)
+	if snap, err := h.ctrl.svc.GetMeshSnapshot(); err == nil && snap != nil {
+		h.ctrl.state.Snapshot = snap
+		if snap.MeshAuthURL != "" {
+			h.ctrl.state.LoginURL = snap.MeshAuthURL
+		}
+	}
 }
 
 // ApplySnapshot refreshes the shared settings host state from a new MeshSnapshot.
@@ -80,6 +86,22 @@ func (h *SettingsHost) ApplySnapshot(snap *emapp.MeshSnapshot) {
 		h.ctrl.state.LoginURL = snap.MeshAuthURL
 	}
 	h.ctrl.state.Config = h.ctrl.svc.GetConfig()
+}
+
+// ApplyLoginURL updates the pending Tailscale interactive login URL inside the shared settings host.
+func (h *SettingsHost) ApplyLoginURL(url string) {
+	if h == nil || h.ctrl == nil || url == "" {
+		return
+	}
+	h.ctrl.state.LoginURL = url
+}
+
+// SetOpenURL overrides the external URL launcher (used by headless tests to avoid spawning a browser).
+func (h *SettingsHost) SetOpenURL(fn func(string) error) {
+	if h == nil || h.ctrl == nil {
+		return
+	}
+	h.ctrl.openURL = fn
 }
 
 // RenderAccounts renders the shared Accounts & OAuth panel (without tray drawer header).

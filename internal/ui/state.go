@@ -77,19 +77,21 @@ type UIState struct {
 	AgentStatusOK  bool
 	AgentCopiedID  string
 
-	// Network & Pairing drawer form state
-	NetOwnerLabel    string
-	NetPairingSecret string
-	NetUpstreamProxy string
-	NetMeshProxy     string
-	NetControlURL    string
-	NetAuthKey       string
-	NetLocalAPIKey   string
-	NetCrossProto    bool
-	NetSaving        bool
-	NetMsg           string
-	NetMsgOK         bool
-	NetCopiedSecret  bool
+	// Remote Connection & Network drawer form state
+	NetOwnerLabel     string
+	NetUpstreamProxy  string
+	NetMeshProxy      string
+	NetControlURL     string
+	NetAuthKey        string
+	NetLocalAPIKey    string
+	NetCrossProto     bool
+	NetCrossProtoLast bool
+	NetShowAdvanced   bool
+	NetSaving         bool
+	NetMsg            string
+	NetMsgOK          bool
+	NetCopiedHost     bool
+	NetCopiedLogin    bool
 }
 
 func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {
@@ -119,11 +121,11 @@ func (st *UIState) syncPolicyInputsFromConfig(cfg config.Config) {
 
 func (st *UIState) syncNetworkFormFromConfig(cfg config.Config) {
 	st.NetOwnerLabel = cfg.OwnerLabel
-	st.NetPairingSecret = cfg.PairingSecret
 	st.NetUpstreamProxy = cfg.UpstreamAIProxyURL
 	st.NetMeshProxy = cfg.EnterpriseMeshProxyURL
 	st.NetControlURL = cfg.TailscaleControlURL
 	st.NetAuthKey = cfg.TailscaleAuthKey
 	st.NetLocalAPIKey = cfg.LocalGatewayAPIKey
 	st.NetCrossProto = cfg.AllowCrossProtocolFallback
+	st.NetCrossProtoLast = cfg.AllowCrossProtocolFallback
 }

@@ -204,6 +204,16 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 					c.state.FailoverToast = &cp
 				})
 			},
+			OnLoginURL: func(url string) {
+				if url == "" {
+					return
+				}
+				c.postUI(func() {
+					if c.settingsHost != nil {
+						c.settingsHost.ApplyLoginURL(url)
+					}
+				})
+			},
 		})
 	}
 
@@ -1520,6 +1530,9 @@ func (c *StudioController) openSettingsModal(tab SettingsTab) {
 			c.settingsHost.RefreshAccounts()
 		} else {
 			c.settingsHost.SyncNetworkForm()
+			if c.state.Snapshot != nil {
+				c.settingsHost.ApplySnapshot(c.state.Snapshot)
+			}
 		}
 	}
 }

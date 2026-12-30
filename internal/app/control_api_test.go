@@ -237,10 +237,6 @@ func TestControlPlaneAuthAndEndpoints(t *testing.T) {
 	if svc.GetConfig().LendingMode != config.LendingModeLocked {
 		t.Fatalf("expected lending locked after kill-borrowed, got %q", svc.GetConfig().LendingMode)
 	}
-
-	if rec := doReq(http.MethodPost, "/_embermesh/control/pairing-secret", nil, auth, "", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "em_pair_") {
-		t.Fatalf("POST pairing-secret failed: %d %s", rec.Code, rec.Body.String())
-	}
 }
 
 func TestLegacyComplianceMigrationAndPendingComplianceSnapshot(t *testing.T) {

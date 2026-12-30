@@ -62,7 +62,7 @@ func (c *StudioController) renderAgentRail() {
 				}
 				gearBtn := ui.Row().Size(36, 36).Center().Radius(10).
 					Hit(ui.ID(), "账号与网络设置").
-					Tooltip("设置（订阅账号、网络与配对配置）").
+					Tooltip("设置（订阅账号、远程设备连接）").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				if gearActive {
 					gearBtn.Background(sp.BgActive)
