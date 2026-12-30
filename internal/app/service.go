@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,7 +105,6 @@ type NetworkConfigInput struct {
 	OwnerLabel                 *string `json:"owner_label,omitempty"`
 	UpstreamAIProxyURL         string  `json:"upstream_ai_proxy_url"`
 	EnterpriseMeshProxyURL     string  `json:"enterprise_mesh_proxy_url"`
-	PairingSecret              string  `json:"pairing_secret"`
 	TailscaleAuthKey           string  `json:"tailscale_auth_key"`
 	TailscaleControlURL        string  `json:"tailscale_control_url"`
 	LocalGatewayAPIKey         string  `json:"local_gateway_api_key"`
@@ -324,7 +321,7 @@ func (s *AppService) attachRuntime(node *mesh.Node, engine *cpa.EmbeddedEngine) 
 	s.mu.Unlock()
 
 	if node != nil {
-		node.UpdateAuthConfig(cfg.PairingSecret, cfg.BlockedNodeIDs)
+		node.UpdateAuthConfig(cfg.BlockedNodeIDs)
 		node.SetCallbacks(
 			func(authURL string) {
 				s.emit("mesh:login_required", authURL)
@@ -1011,7 +1008,7 @@ func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
 	s.mu.Unlock()
 
 	if node := s.runtimeNode(); node != nil {
-		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
+		node.UpdateAuthConfig(cfgCopy.BlockedNodeIDs)
 	}
 	if blocked && s.inbound != nil {
 		s.inbound.KillStreamsByNode(id)
@@ -1023,29 +1020,7 @@ func (s *AppService) SetPeerBlocked(nodeID string, blocked bool) error {
 	return nil
 }
 
-func (s *AppService) GeneratePairingSecret() (string, error) {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	secret := "em_pair_" + hex.EncodeToString(buf)
-
-	s.mu.Lock()
-	s.cfg.PairingSecret = secret
-	cfgCopy := s.cfg
-	s.mu.Unlock()
-
-	if node := s.runtimeNode(); node != nil {
-		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
-	}
-	if err := s.saveCurrentConfig(); err != nil {
-		return "", err
-	}
-	s.emitMeshSnapshot()
-	return secret, nil
-}
-
-// UpdateNetworkConfig hot-updates split-proxy URLs, pairing secret, Tailscale settings, owner label, and fallback flags atomically.
+// UpdateNetworkConfig hot-updates split-proxy URLs, Tailscale settings, owner label, and fallback flags atomically.
 func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	upstreamProxy := strings.TrimSpace(input.UpstreamAIProxyURL)
 	meshProxy := strings.TrimSpace(input.EnterpriseMeshProxyURL)
@@ -1071,7 +1046,6 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	}
 	s.cfg.UpstreamAIProxyURL = upstreamProxy
 	s.cfg.EnterpriseMeshProxyURL = meshProxy
-	s.cfg.PairingSecret = strings.TrimSpace(input.PairingSecret)
 	s.cfg.TailscaleAuthKey = strings.TrimSpace(input.TailscaleAuthKey)
 	s.cfg.TailscaleControlURL = strings.TrimSpace(input.TailscaleControlURL)
 	s.cfg.LocalGatewayAPIKey = strings.TrimSpace(input.LocalGatewayAPIKey)
@@ -1081,7 +1055,7 @@ func (s *AppService) UpdateNetworkConfig(input NetworkConfigInput) error {
 	s.mu.Unlock()
 
 	if node := s.runtimeNode(); node != nil {
-		node.UpdateAuthConfig(cfgCopy.PairingSecret, cfgCopy.BlockedNodeIDs)
+		node.UpdateAuthConfig(cfgCopy.BlockedNodeIDs)
 	}
 	if err := s.saveCurrentConfig(); err != nil {
 		return err

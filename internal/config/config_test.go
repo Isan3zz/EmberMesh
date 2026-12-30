@@ -222,13 +222,13 @@ func TestSaveAtomicLeavesNoTempFiles(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 
 	first := Default()
-	first.PairingSecret = "secret-v1"
+	first.OwnerLabel = "desk-v1"
 	if err := Save(path, first); err != nil {
 		t.Fatalf("first Save failed: %v", err)
 	}
 
 	second := first
-	second.PairingSecret = "secret-v2"
+	second.OwnerLabel = "desk-v2"
 	if err := Save(path, second); err != nil {
 		t.Fatalf("second Save failed: %v", err)
 	}
@@ -237,8 +237,8 @@ func TestSaveAtomicLeavesNoTempFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after overwrite failed: %v", err)
 	}
-	if got.PairingSecret != "secret-v2" {
-		t.Fatalf("expected updated PairingSecret secret-v2, got %q", got.PairingSecret)
+	if got.OwnerLabel != "desk-v2" {
+		t.Fatalf("expected updated OwnerLabel desk-v2, got %q", got.OwnerLabel)
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -252,10 +252,31 @@ func TestSaveAtomicLeavesNoTempFiles(t *testing.T) {
 	}
 }
 
+func TestLoadIgnoresLegacyPairingSecretField(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacyJSON := `{
+  "local_gateway_port": 17890,
+  "owner_label": "旧版节点",
+  "pairing_secret": "em_pair_legacy_ignored_1234",
+  "routing_mode": "failover"
+}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy config with pairing_secret failed: %v", err)
+	}
+	if got.OwnerLabel != "旧版节点" || got.RoutingMode != RoutingModeFailover {
+		t.Fatalf("unexpected loaded legacy config: %+v", got)
+	}
+}
+
 func TestLoadCorruptJSONCreatesBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	corruptRaw := `{"pairing_secret":"keep-me","broken":`
+	corruptRaw := `{"owner_label":"keep-me","broken":`
 	if err := os.WriteFile(path, []byte(corruptRaw), 0o600); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}

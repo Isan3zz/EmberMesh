@@ -227,9 +227,9 @@ func (g *Guard) AuthMiddleware(next http.Handler) http.Handler {
 }
 ```
 
-- **HMAC 签名规则**：
-  - 请求头 `X-EM-Timestamp`：Unix 秒级时间戳，允许 ±60 秒时钟偏移防重放；
-  - 请求头 `X-EM-Signature`：`hex(HMAC-SHA256(pairingSecret, timestamp + "\n" + r.Method + "\n" + r.URL.Path))`。
+- **零口令鉴权规则**：
+  - 所有入站 P2P 请求均经 `tsnet.WhoIs` 校验 WireGuard 节点身份并过滤本机拉黑列表（`blocked_node_ids`）；
+  - 同个人账号设备标记 `IsPartner = false`，Tailscale Node Sharing 共享好友或 Tagged 节点标记 `IsPartner = true`，不再要求额外的共享配对密钥或 HMAC 请求头；请求仅附带 `X-EM-Source-Node` 来源节点标识。
 
 ---
 

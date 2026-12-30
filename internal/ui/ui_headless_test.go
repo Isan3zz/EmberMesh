@@ -47,6 +47,7 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 
 	ctrl := NewController(svc, iconBytes, false)
 	ctrl.BindHooks(hooks)
+	ctrl.openURL = func(string) error { return nil }
 	t.Cleanup(func() {
 		ctrl.stopPolicyTunerTimer()
 		ctrl.stopAccountsOAuthPoll()
@@ -255,9 +256,9 @@ func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
 	}
 	clickHitByLabel(t, driver, "返回主面板")
 
-	clickHitByLabel(t, driver, "网络与搭子配对设置")
-	if !screenContainsText(driver, "网络与配对设置") || !screenContainsText(driver, "界面外观") {
-		t.Fatal("expected NetworkView with appearance selector")
+	clickHitByLabel(t, driver, "远程设备连接")
+	if !screenContainsText(driver, "远程设备连接") || !screenContainsText(driver, "界面外观") {
+		t.Fatal("expected Remote Connection view with appearance selector")
 	}
 	// Switch to Dark Mode inside NetworkView
 	clickHitByLabel(t, driver, "深色模式")
@@ -397,27 +398,107 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
 
-	clickHitByLabel(t, driver, "网络与搭子配对设置")
-	if ctrl.state.Drawer != DrawerNetwork {
-		t.Fatalf("expected DrawerNetwork, got %v", ctrl.state.Drawer)
+	var openedURL string
+	ctrl.openURL = func(u string) error {
+		openedURL = u
+		return nil
 	}
 
-	// Focus "节点备注名" TextField and input Chinese text
+	// 1. Dashboard home entry card opens DrawerNetwork ("远程设备连接") directly.
+	if !screenContainsText(driver, "+ 连接其他电脑 / 共享给好友") {
+		t.Fatal("expected home entry card for remote device connection on dashboard")
+	}
+	clickHitByLabel(t, driver, "首页连接远程设备")
+	if ctrl.state.Drawer != DrawerNetwork {
+		t.Fatalf("expected DrawerNetwork after clicking home entry card, got %v", ctrl.state.Drawer)
+	}
+
+	// 2. Unlogged state shows one-click login CTA and collapsed Advanced Network drawer.
+	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "一键浏览器登录") {
+		t.Fatal("expected unlogged Tailscale login CTA in Remote Connection view")
+	}
+	if ctrl.state.NetShowAdvanced || screenContainsText(driver, "AI 出站代理（仅用于海外模型 API）") {
+		t.Fatal("expected Advanced Network section collapsed by default")
+	}
+
+	// 3. Inject online mesh snapshot with local em- hostname and peers; verify badge, guide interpolation & inline owner name save.
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		Self: quota.PeerNode{
+			NodeID:      "self-1",
+			Hostname:    "em-hyc-pc",
+			TailscaleIP: "100.64.0.1",
+			IsSelf:      true,
+			Online:      true,
+		},
+		Peers: []quota.PeerNode{
+			{
+				NodeID:    "peer-own",
+				Hostname:  "em-mbp",
+				Online:    true,
+				LatencyMs: 11,
+				Status:    &quota.NodeStatus{OwnerLabel: "客厅 MacBook"},
+			},
+			{
+				NodeID:    "peer-friend",
+				Hostname:  "em-alex",
+				IsPartner: true,
+				Online:    true,
+				LatencyMs: 26,
+			},
+		},
+	})
+	_ = driver.Pump()
+	if !screenContainsText(driver, "组网在线") || !screenContainsText(driver, "em-hyc-pc") {
+		t.Fatal("expected online status badge with em-hyc-pc")
+	}
+	if !screenContainsText(driver, "客厅 MacBook") || !screenContainsText(driver, "我的设备") || !screenContainsText(driver, "好友共享") {
+		t.Fatal("expected connected peers with role labels inside Card 1")
+	}
+	if !screenContainsText(driver, "在后台认准 em-hyc-pc") {
+		t.Fatal("expected guide card to interpolate local em- hostname")
+	}
+
+	// Clicking Tailscale Admin button invokes injectable openURL without spawning a real browser.
+	clickHitByLabel(t, driver, "打开 Tailscale 机器后台")
+	if openedURL != tailscaleMachinesAdminURL {
+		t.Fatalf("expected openURL %q, got %q", tailscaleMachinesAdminURL, openedURL)
+	}
+
+	// Focus inline "节点备注名" TextField, input Chinese text, and save via inline button.
 	clickHitByLabel(t, driver, "节点备注名")
 	if err := driver.Type("家里主力机"); err != nil {
 		t.Fatalf("Type Chinese label failed: %v", err)
 	}
 	_ = driver.Pump()
-
-	// Click Generate Pairing Secret
-	clickHitByLabel(t, driver, "生成配对密钥")
+	clickHitByLabel(t, driver, "保存本机名称")
 	waitCondition(t, driver, func() bool {
-		return strings.HasPrefix(ctrl.state.NetPairingSecret, "em_pair_")
-	}, "generated pairing secret")
+		return !ctrl.state.NetSaving && svc.GetConfig().OwnerLabel == "家里主力机"
+	}, "inline owner label saved")
 
-	// Scroll down inside NetworkView to reveal the masked local gateway API key & cross-protocol switch
-	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 300, DeltaY: 320, Precise: true}); err != nil {
+	// 4. Scroll down, toggle cross-channel fallback (auto-saves), expand Advanced Network, enter proxy + masked local API key, and save.
+	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 320, DeltaY: 420, Precise: true}); err != nil {
 		t.Fatalf("Scroll NetworkView failed: %v", err)
+	}
+	clickHitByLabel(t, driver, "允许跨渠道兜底")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.state.NetSaving && svc.GetConfig().AllowCrossProtocolFallback
+	}, "auto-save cross-channel fallback switch")
+
+	clickHitByLabel(t, driver, "展开高级网络设置")
+	if !ctrl.state.NetShowAdvanced {
+		t.Fatal("expected Advanced Network section to expand on click")
+	}
+	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 360, DeltaY: 420, Precise: true}); err != nil {
+		t.Fatalf("Scroll expanded Advanced Network failed: %v", err)
+	}
+
+	const proxyURL = "socks5://127.0.0.1:7890"
+	clickHitByLabel(t, driver, "AI 出站代理")
+	if err := driver.Type(proxyURL); err != nil {
+		t.Fatalf("Type UpstreamAIProxyURL failed: %v", err)
 	}
 	const localSecret = "em_local_secret_masked_9876"
 	clickHitByLabel(t, driver, "本地网关鉴权密钥")
@@ -440,16 +521,15 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clickHitByLabel(t, driver, "允许跨协议兜底")
-	clickHitByLabel(t, driver, "保存更改")
+	clickHitByLabel(t, driver, "保存高级网络设置")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && ctrl.state.NetMsg != ""
+		return !ctrl.state.NetSaving && svc.GetConfig().LocalGatewayAPIKey == localSecret
 	}, "saveNetworkConfigAsync completed")
 	saved := svc.GetConfig()
-	if saved.OwnerLabel != "家里主力机" || !strings.HasPrefix(saved.PairingSecret, "em_pair_") ||
+	if saved.OwnerLabel != "家里主力机" || saved.UpstreamAIProxyURL != proxyURL ||
 		saved.LocalGatewayAPIKey != localSecret || !saved.AllowCrossProtocolFallback {
-		t.Fatalf("unexpected saved config: OwnerLabel=%q (ui=%q) PairingSecret=%q LocalKey=%q CrossProto=%v (ui=%v) NetMsg=%q",
-			saved.OwnerLabel, ctrl.state.NetOwnerLabel, saved.PairingSecret, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.state.NetCrossProto, ctrl.state.NetMsg)
+		t.Fatalf("unexpected saved config: OwnerLabel=%q Proxy=%q LocalKey=%q CrossProto=%v NetMsg=%q",
+			saved.OwnerLabel, saved.UpstreamAIProxyURL, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.state.NetMsg)
 	}
 	if saved.LendingMode != config.LendingModeSharedWithReserve || !saved.KeepAwake {
 		t.Fatalf("saving network settings clobbered concurrent host policy: mode=%q keepAwake=%v",

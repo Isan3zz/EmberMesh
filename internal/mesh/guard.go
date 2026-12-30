@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
@@ -39,25 +38,22 @@ func CallerIdentityFromContext(ctx context.Context) (CallerIdentity, bool) {
 	return id, ok
 }
 
-// Guard enforces Tailscale WhoIs identity verification, peer blocklisting,
-// personal-tailnet passwordless trust, and partner HMAC-SHA256 pairing verification.
+// Guard enforces Tailscale WireGuard WhoIs identity verification and per-node blocklisting.
+// Any peer authenticated by WhoIs over the tsnet listener (either own personal Tailscale device
+// or a peer shared via Tailscale Node Sharing) is admitted unless explicitly blocklisted.
 type Guard struct {
 	whoIs WhoIsClient
-	nowFn func() time.Time
 
-	mu            sync.RWMutex
-	selfUserID    tailcfg.UserID
-	pairingSecret string
-	blocked       map[string]struct{}
+	mu         sync.RWMutex
+	selfUserID tailcfg.UserID
+	blocked    map[string]struct{}
 }
 
-func NewGuard(whoIs WhoIsClient, selfUserID tailcfg.UserID, pairingSecret string, blockedIDs []string) *Guard {
+func NewGuard(whoIs WhoIsClient, selfUserID tailcfg.UserID, blockedIDs []string) *Guard {
 	g := &Guard{
-		whoIs:         whoIs,
-		nowFn:         time.Now,
-		selfUserID:    selfUserID,
-		pairingSecret: strings.TrimSpace(pairingSecret),
-		blocked:       make(map[string]struct{}, len(blockedIDs)),
+		whoIs:      whoIs,
+		selfUserID: selfUserID,
+		blocked:    make(map[string]struct{}, len(blockedIDs)),
 	}
 	for _, id := range blockedIDs {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -73,10 +69,9 @@ func (g *Guard) SetSelfUserID(id tailcfg.UserID) {
 	g.mu.Unlock()
 }
 
-func (g *Guard) UpdatePolicy(pairingSecret string, blockedIDs []string) {
+func (g *Guard) UpdatePolicy(blockedIDs []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pairingSecret = strings.TrimSpace(pairingSecret)
 	g.blocked = make(map[string]struct{}, len(blockedIDs))
 	for _, id := range blockedIDs {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -117,7 +112,7 @@ func (g *Guard) AuthMiddleware(next http.Handler) http.Handler {
 		}
 		callerLogin := strings.TrimSpace(who.UserProfile.LoginName)
 
-		// 1. Blocklist check (revoke individual partner device at any time).
+		// 1. Blocklist check (revoke individual device at any time).
 		if g.isBlocked(callerNodeID, callerName) {
 			w.Header().Set(HeaderRejectReason, quota.RejectCallerBlocked)
 			http.Error(w, "caller blocked", http.StatusForbidden)
@@ -126,23 +121,11 @@ func (g *Guard) AuthMiddleware(next http.Handler) http.Handler {
 
 		g.mu.RLock()
 		selfUID := g.selfUserID
-		secret := g.pairingSecret
 		g.mu.RUnlock()
 
-		// 2. Same personal Tailscale account (non-tagged device): passwordless mutual trust.
+		// 2. Classify caller: same personal Tailscale account (non-tagged) vs shared partner/tagged peer.
+		// WireGuard + Tailscale WhoIs already cryptographically authenticates both.
 		isOwnPersonalDevice := !who.Node.IsTagged() && selfUID != 0 && who.UserProfile.ID == selfUID
-		if !isOwnPersonalDevice {
-			// 3. Shared partner device or tagged key: enforce HMAC-SHA256 pairing secret.
-			now := time.Now()
-			if g.nowFn != nil {
-				now = g.nowFn()
-			}
-			if err := VerifyRequest(r, secret, now); err != nil {
-				w.Header().Set(HeaderRejectReason, "invalid_pairing_signature")
-				http.Error(w, "invalid pairing signature", http.StatusUnauthorized)
-				return
-			}
-		}
 
 		ctx := WithCallerIdentity(r.Context(), CallerIdentity{
 			NodeID:    callerNodeID,

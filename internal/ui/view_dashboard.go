@@ -221,8 +221,16 @@ func (c *Controller) startTailscaleLoginAsync() {
 		c.postUI(func() {
 			if err != nil {
 				c.state.ErrorToast = err.Error()
+				if c.state.Drawer == DrawerNetwork || c.embeddedClose != nil {
+					c.state.NetMsg = err.Error()
+					c.state.NetMsgOK = false
+				}
 			} else if url != "" {
 				c.state.LoginURL = url
+				if c.state.Drawer == DrawerNetwork || c.embeddedClose != nil {
+					c.state.NetMsg = "已打开浏览器登录，完成后将自动在线"
+					c.state.NetMsgOK = true
+				}
 			}
 			c.wake.Invalidate()
 		})
@@ -337,7 +345,7 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 					c.cycleThemeAsync()
 				}
 
-				if ToolbarIconBtn(pal, IconSliders, 13, "网络与搭子配对设置", false, false).Clicked() {
+				if ToolbarIconBtn(pal, IconSliders, 13, "远程设备连接", false, false).Clicked() {
 					c.openDrawer(DrawerNetwork)
 				}
 
@@ -840,6 +848,23 @@ func (c *Controller) renderRoutingAndNodes(pal EmberPalette, snap *emapp.MeshSna
 			for _, node := range orderedNodes {
 				n := node
 				c.renderNodeCard(pal, n, selectedProv, effCfg, hasSplit)
+			}
+
+			// Home entry card for Zero-Secret Remote Device Connection
+			connectCard := ui.Row().FillWidth().PadX(11).PadY(9).Items(ui.Center).Justify(ui.Between).Gap(8).Radius(10).
+				Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle).
+				Hit(ui.ID(), "首页连接远程设备").
+				Hover(ui.Look{}.Background(pal.SurfaceHover).Border(pal.BorderCard))
+			connectCard.Children(func() {
+				ui.Column().Grow(1).Gap(2).Children(func() {
+					ui.Text("+ 连接其他电脑 / 共享给好友").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
+					ui.Text("免填任何密钥口令 · 登录或 Share 即互通").FontSize(10).Color(pal.TextMuted)
+				})
+				ui.Text("→").FontSize(11.5).Color(pal.TextMuted).
+					StateFrom(connectCard).Hover(ui.Look{}.Color(pal.TextPrimary))
+			})
+			if connectCard.Clicked() {
+				c.openDrawer(DrawerNetwork)
 			}
 		})
 	})

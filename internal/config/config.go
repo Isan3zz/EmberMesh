@@ -78,7 +78,6 @@ type Config struct {
 	KeepAwake                  bool                           `json:"keep_awake"`
 	UpstreamAIProxyURL         string                         `json:"upstream_ai_proxy_url,omitempty"`
 	EnterpriseMeshProxyURL     string                         `json:"enterprise_mesh_proxy_url,omitempty"`
-	PairingSecret              string                         `json:"pairing_secret,omitempty"`
 	TailscaleAuthKey           string                         `json:"tailscale_auth_key,omitempty"`
 	TailscaleControlURL        string                         `json:"tailscale_control_url,omitempty"`
 	BlockedNodeIDs             []string                       `json:"blocked_node_ids,omitempty"`
@@ -151,7 +150,6 @@ func (c *Config) Normalize() {
 	c.LocalGatewayAPIKey = strings.TrimSpace(c.LocalGatewayAPIKey)
 	c.UpstreamAIProxyURL = strings.TrimSpace(c.UpstreamAIProxyURL)
 	c.EnterpriseMeshProxyURL = strings.TrimSpace(c.EnterpriseMeshProxyURL)
-	c.PairingSecret = strings.TrimSpace(c.PairingSecret)
 	c.TailscaleAuthKey = strings.TrimSpace(c.TailscaleAuthKey)
 	c.TailscaleControlURL = strings.TrimSpace(c.TailscaleControlURL)
 	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)

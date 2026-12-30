@@ -2,12 +2,12 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"sync"
 	"testing"
-	"time"
 
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
@@ -42,28 +42,6 @@ func TestProxyIsolationUpdate(t *testing.T) {
 	}
 }
 
-func TestHMACSignAndVerify(t *testing.T) {
-	now := time.Unix(1766564500, 0)
-	req := httptest.NewRequest(http.MethodPost, "http://100.64.0.2:80/internal/v1/proxy/v1/responses", nil)
-	SignRequest(req, "pair-secret-1", "em-work-mac", now)
-
-	if err := VerifyRequest(req, "pair-secret-1", now.Add(30*time.Second)); err != nil {
-		t.Fatalf("expected valid HMAC within ±60s, got %v", err)
-	}
-	if err := VerifyRequest(req, "wrong-secret", now); err == nil {
-		t.Fatal("expected error with wrong secret")
-	}
-	if err := VerifyRequest(req, "pair-secret-1", now.Add(90*time.Second)); err == nil {
-		t.Fatal("expected replay window skew error")
-	}
-	// Tampered path must fail.
-	reqTampered := req.Clone(context.Background())
-	reqTampered.URL.Path = "/internal/v1/proxy/v1/messages"
-	if err := VerifyRequest(reqTampered, "pair-secret-1", now); err == nil {
-		t.Fatal("expected tampered path to fail verification")
-	}
-}
-
 type fakeWhoIs struct {
 	resp *apitype.WhoIsResponse
 	err  error
@@ -74,57 +52,54 @@ func (f fakeWhoIs) WhoIs(_ context.Context, _ string) (*apitype.WhoIsResponse, e
 }
 
 func TestGuardAuthMiddleware(t *testing.T) {
-	now := time.Unix(1766564500, 0)
+	var gotID CallerIdentity
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := CallerIdentityFromContext(r.Context())
 		if !ok || id.NodeID == "" {
 			t.Error("expected CallerIdentity in context")
 		}
+		gotID = id
 		w.WriteHeader(http.StatusOK)
 	})
 
-	// 1. Same personal account (non-tagged): allowed without HMAC.
+	req := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:80/internal/v1/status", nil)
+
+	// 1. Same personal account (non-tagged): admitted with IsPartner=false without any pairing secret.
 	personalWho := &apitype.WhoIsResponse{
 		Node:        &tailcfg.Node{StableID: "node-work", ComputedName: "em-work"},
 		UserProfile: &tailcfg.UserProfile{ID: 42, LoginName: "me@example.com"},
 	}
-	guard := NewGuard(fakeWhoIs{resp: personalWho}, 42, "pair-sec", nil)
-	guard.nowFn = func() time.Time { return now }
-
+	guard := NewGuard(fakeWhoIs{resp: personalWho}, 42, nil)
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:80/internal/v1/status", nil)
 	guard.AuthMiddleware(okHandler).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected personal device 200, got %d", rec.Code)
+	if rec.Code != http.StatusOK || gotID.IsPartner || gotID.NodeID != "node-work" || gotID.NodeName != "em-work" {
+		t.Fatalf("expected personal device 200 IsPartner=false, got code=%d id=%+v", rec.Code, gotID)
 	}
 
-	// 2. Partner device without HMAC -> 401.
+	// 2. Shared-in partner device via Tailscale Node Sharing: admitted with IsPartner=true without any secret.
 	partnerWho := &apitype.WhoIsResponse{
 		Node:        &tailcfg.Node{StableID: "node-alex", ComputedName: "em-alex"},
 		UserProfile: &tailcfg.UserProfile{ID: 99, LoginName: "alex@example.com"},
 	}
-	guardPartner := NewGuard(fakeWhoIs{resp: partnerWho}, 42, "pair-sec", nil)
-	guardPartner.nowFn = func() time.Time { return now }
-
+	guardPartner := NewGuard(fakeWhoIs{resp: partnerWho}, 42, nil)
 	rec2 := httptest.NewRecorder()
 	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec2, req)
-	if rec2.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unsigned partner 401, got %d", rec2.Code)
+	if rec2.Code != http.StatusOK || !gotID.IsPartner || gotID.NodeID != "node-alex" || gotID.LoginName != "alex@example.com" {
+		t.Fatalf("expected shared partner 200 IsPartner=true, got code=%d id=%+v", rec2.Code, gotID)
 	}
 
-	// 3. Partner device with valid HMAC -> 200.
-	signedReq := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:80/internal/v1/status", nil)
-	SignRequest(signedReq, "pair-sec", "em-alex", now)
+	// 3. Unknown / unauthenticated WhoIs error -> 403 Forbidden.
+	guardErr := NewGuard(fakeWhoIs{err: errors.New("unknown peer")}, 42, nil)
 	rec3 := httptest.NewRecorder()
-	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec3, signedReq)
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("expected signed partner 200, got %d", rec3.Code)
+	guardErr.AuthMiddleware(okHandler).ServeHTTP(rec3, req)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("expected unauthenticated WhoIs error 403, got %d", rec3.Code)
 	}
 
 	// 4. Blocked partner device -> 403 with X-EM-Reject-Reason: caller_blocked.
-	guardPartner.UpdatePolicy("pair-sec", []string{"node-alex"})
+	guardPartner.UpdatePolicy([]string{"node-alex"})
 	rec4 := httptest.NewRecorder()
-	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec4, signedReq)
+	guardPartner.AuthMiddleware(okHandler).ServeHTTP(rec4, req)
 	if rec4.Code != http.StatusForbidden || rec4.Header().Get(HeaderRejectReason) != quota.RejectCallerBlocked {
 		t.Fatalf("expected blocked partner 403 + caller_blocked, got code=%d reason=%q", rec4.Code, rec4.Header().Get(HeaderRejectReason))
 	}

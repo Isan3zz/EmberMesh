@@ -209,8 +209,8 @@ sequenceDiagram
 #### 1) 查询节点多渠道动态额度快照
 - **路径**：`GET /internal/v1/status`
 - **鉴权规则**：
-  - 同 Tailnet 个人账号（`tsnet.WhoIs` 匹配同一 User ID）：默认放行；
-  - 跨账号搭子共享 / Tagged AuthKey 模式：强制校验 `X-EM-Timestamp`（±60s 防重放）与 `X-EM-Signature: HMAC-SHA256(pairing_secret, timestamp + caller_node + path)`，且调用方节点未被本机拉黑。
+  - 同 Tailnet 个人账号（`tsnet.WhoIs` 匹配同一 User ID）：默认放行（`IsPartner = false`）；
+  - 跨账号好友共享（Tailscale Node Sharing）：由 WireGuard 端到端加密与 `tsnet.WhoIs` 原生鉴权放行（`IsPartner = true`，免配对口令），且调用方节点未被本机拉黑；出借主权（`lending_mode` / 留底 / 并发上限）与外发合规确认仍完整生效。
 - **响应结构（多 Agent 渠道通用动态窗口模型）**：
 
 ```json
