@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/vivaui/viva/components"
@@ -27,6 +28,8 @@ type DiffPanelState struct {
 	mode             worktree.DiffMode
 	layout           components.CodeDiffLayout
 	files            []worktree.DiffFileSummary
+	workingStatus    map[string]string
+	lastTurnFiles    map[string]struct{}
 	selectedPath     string
 	content          worktree.FileDiffContent
 	result           components.CodeDiffResult
@@ -34,15 +37,54 @@ type DiffPanelState struct {
 	pendingRevealRow int
 	hasPendingReveal bool
 	loading          bool
+	gitBusy          bool
+	clearCommitMsg   bool
 	errText          string
+	refreshSeq       uint64
+	diffRev          uint64
 
 	// Optional Phase 4 callbacks for single-hunk revert and quick git actions.
 	OnRevertHunk        func(workDir, relPath string, hunkIndex int) error
 	OnRevertHunkByLines func(workDir, relPath string, rightStart, rightEnd int) error
 	OnQuickGit          func(action, workDir, baseBranch, commitMsg string) error
+	// Optional callback invoked when the user clicks "open in file viewer" on a changed file row.
+	OnOpenFile func(relPath string)
+	// Optional P1 callbacks for inline review comments and cross-panel workspace mutations.
+	OnReviewComment    func(formatted string, sendNow bool)
+	OnWorkspaceMutated func()
 
-	commitMsg string
-	diffCtrl  codeeditor.Diff
+	// UI-thread state.
+	commitMsg            string
+	diffCtrl             codeeditor.Diff
+	modeMenuOpen         bool
+	activeHunkIdx        int
+	lastDiffRev          uint64
+	lastThreadID         string
+	lastWorkDir          string
+	lastSelectedPath     string
+	lastMode             worktree.DiffMode
+	confirmDiscardPath   string
+	confirmDiscardStatus string
+	reviewDraft          ReviewCommentDraft
+}
+
+type diffRenderSnapshot struct {
+	threadID         string
+	mode             worktree.DiffMode
+	layout           components.CodeDiffLayout
+	files            []worktree.DiffFileSummary
+	selectedPath     string
+	content          worktree.FileDiffContent
+	result           components.CodeDiffResult
+	hunks            []components.CodeDiffHunk
+	pendingRevealRow int
+	hasPendingReveal bool
+	gitBusy          bool
+	clearCommitMsg   bool
+	errText          string
+	workDir          string
+	baseBranch       string
+	diffRev          uint64
 }
 
 func NewDiffPanelState() *DiffPanelState {
@@ -52,19 +94,115 @@ func NewDiffPanelState() *DiffPanelState {
 	}
 }
 
+// ChangedFileCount returns the number of changed files in the latest diff snapshot.
+func (d *DiffPanelState) ChangedFileCount() int {
+	d.mu.Lock()
+	n := len(d.files)
+	d.mu.Unlock()
+	return n
+}
+
+// DiffTotals returns the changed file count and aggregate added/deleted line counts.
+func (d *DiffPanelState) DiffTotals() (files, added, deleted int) {
+	d.mu.Lock()
+	files = len(d.files)
+	for _, f := range d.files {
+		added += f.Added
+		deleted += f.Deleted
+	}
+	d.mu.Unlock()
+	return files, added, deleted
+}
+
+// FileStatusMap returns a snapshot copy of working-tree relPath -> git status (e.g. "M", "A", "D", "?").
+func (d *DiffPanelState) FileStatusMap() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.workingStatus) > 0 {
+		out := make(map[string]string, len(d.workingStatus))
+		for k, v := range d.workingStatus {
+			out[k] = v
+		}
+		return out
+	}
+	if d.workingStatus == nil && d.mode == worktree.DiffModeWorking && len(d.files) > 0 {
+		out := make(map[string]string, len(d.files))
+		for _, f := range d.files {
+			out[f.Path] = f.Status
+		}
+		return out
+	}
+	return nil
+}
+
+// HasChangedFile reports whether relPath is present in the latest diff summary list.
+func (d *DiffPanelState) HasChangedFile(relPath string) bool {
+	target := normalizeDiffRelPath(relPath)
+	if target == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, f := range d.files {
+		if normalizeDiffRelPath(f.Path) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// SelectFile selects relPath if present in the current diff list and triggers RefreshAsync.
+func (d *DiffPanelState) SelectFile(relPath string, onUpdated func()) bool {
+	target := normalizeDiffRelPath(relPath)
+	if target == "" {
+		return false
+	}
+	d.mu.Lock()
+	matched := ""
+	for _, f := range d.files {
+		if normalizeDiffRelPath(f.Path) == target {
+			matched = f.Path
+			break
+		}
+	}
+	if matched == "" {
+		d.mu.Unlock()
+		return false
+	}
+	d.selectedPath = matched
+	d.refreshSeq++
+	d.mu.Unlock()
+	d.RefreshAsync(onUpdated)
+	return true
+}
+
+func normalizeDiffRelPath(relPath string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	s = strings.TrimPrefix(s, "./")
+	return s
+}
+
 // SetThread updates the active thread context and triggers an asynchronous diff refresh.
 func (d *DiffPanelState) SetThread(th *store.ThreadMeta, onUpdated func()) {
 	d.mu.Lock()
+	d.refreshSeq++
 	if th == nil {
 		d.threadID = ""
 		d.workDir = ""
 		d.baseBranch = ""
 		d.files = nil
+		d.workingStatus = nil
+		d.lastTurnFiles = nil
 		d.selectedPath = ""
+		d.content = worktree.FileDiffContent{}
 		d.result = components.CodeDiffResult{}
 		d.hunks = nil
 		d.pendingRevealRow = 0
 		d.hasPendingReveal = false
+		d.loading = false
+		d.clearCommitMsg = false
+		d.errText = ""
+		d.diffRev++
 		d.mu.Unlock()
 		if onUpdated != nil {
 			onUpdated()
@@ -76,11 +214,16 @@ func (d *DiffPanelState) SetThread(th *store.ThreadMeta, onUpdated func()) {
 	d.workDir = th.WorkDir
 	d.baseBranch = th.BaseBranch
 	if changed {
+		d.workingStatus = nil
+		d.lastTurnFiles = nil
 		d.selectedPath = ""
 		d.result = components.CodeDiffResult{}
 		d.hunks = nil
 		d.pendingRevealRow = 0
 		d.hasPendingReveal = false
+		d.clearCommitMsg = false
+		d.errText = ""
+		d.diffRev++
 	}
 	d.mu.Unlock()
 	d.RefreshAsync(onUpdated)
@@ -88,11 +231,24 @@ func (d *DiffPanelState) SetThread(th *store.ThreadMeta, onUpdated func()) {
 
 // RefreshAsync recomputes git diff summary and selected file full-file diff in the background.
 func (d *DiffPanelState) RefreshAsync(onUpdated func()) {
+	d.refreshAsync(onUpdated, false)
+}
+
+func (d *DiffPanelState) refreshAsync(onUpdated func(), preserveErr bool) {
 	d.mu.Lock()
+	d.refreshSeq++
+	seq := d.refreshSeq
 	workDir := d.workDir
 	baseBranch := d.baseBranch
 	mode := d.mode
 	selPath := d.selectedPath
+	var lastTurnSnap map[string]struct{}
+	if mode == worktree.DiffModeLastTurn && len(d.lastTurnFiles) > 0 {
+		lastTurnSnap = make(map[string]struct{}, len(d.lastTurnFiles))
+		for k := range d.lastTurnFiles {
+			lastTurnSnap[k] = struct{}{}
+		}
+	}
 	d.loading = workDir != ""
 	d.mu.Unlock()
 
@@ -105,36 +261,46 @@ func (d *DiffPanelState) RefreshAsync(onUpdated func()) {
 		files, err := worktree.ComputeDiffSummary(ctx, workDir, baseBranch, mode)
 		if err != nil {
 			d.mu.Lock()
-			d.loading = false
-			d.errText = err.Error()
+			applied := d.refreshSeq == seq && d.workDir == workDir && d.mode == mode
+			if applied {
+				d.loading = false
+				d.errText = err.Error()
+			}
 			d.mu.Unlock()
-			if onUpdated != nil {
+			if applied && onUpdated != nil {
 				onUpdated()
 			}
 			return
 		}
 
-		nextSel := selPath
-		stillPresent := false
-		for _, f := range files {
-			if f.Path == nextSel {
-				stillPresent = true
-				break
-			}
-		}
-		if !stillPresent {
+		var workingStatus map[string]string
+		if mode == worktree.DiffModeWorking || mode == worktree.DiffModeLastTurn {
 			if len(files) > 0 {
-				nextSel = files[0].Path
-			} else {
-				nextSel = ""
+				workingStatus = make(map[string]string, len(files))
+				for _, f := range files {
+					if f.Status != "" {
+						workingStatus[f.Path] = f.Status
+					}
+				}
 			}
+		} else {
+			workingStatus = worktree.ComputeWorkingStatusMap(ctx, workDir)
 		}
 
+		if mode == worktree.DiffModeLastTurn {
+			files = worktree.FilterDiffSummaries(files, lastTurnSnap)
+		}
+
+		nextSel := pickSelectedDiffPath(files, selPath)
 		var content worktree.FileDiffContent
 		var diffRes components.CodeDiffResult
 		var hunks []components.CodeDiffHunk
+		loadErrText := ""
 		if nextSel != "" {
-			if loaded, lErr := worktree.LoadFileDiff(ctx, workDir, baseBranch, nextSel, mode); lErr == nil {
+			loaded, lErr := worktree.LoadFileDiff(ctx, workDir, baseBranch, nextSel, mode)
+			if lErr != nil {
+				loadErrText = lErr.Error()
+			} else {
 				content = loaded
 				if !loaded.Binary && !loaded.TooLarge {
 					diffRes = components.DiffCodeLines(loaded.LeftText, loaded.RightText)
@@ -144,14 +310,19 @@ func (d *DiffPanelState) RefreshAsync(onUpdated func()) {
 		}
 
 		d.mu.Lock()
-		if d.workDir == workDir && d.mode == mode {
+		applied := d.refreshSeq == seq && d.workDir == workDir && d.mode == mode
+		if applied {
 			d.files = files
+			d.workingStatus = workingStatus
 			d.selectedPath = nextSel
 			d.content = content
 			d.result = diffRes
 			d.hunks = hunks
 			d.loading = false
-			d.errText = ""
+			if loadErrText != "" || !preserveErr {
+				d.errText = loadErrText
+			}
+			d.diffRev++
 			if len(hunks) > 0 {
 				d.pendingRevealRow = hunks[0].Start
 				d.hasPendingReveal = true
@@ -161,305 +332,445 @@ func (d *DiffPanelState) RefreshAsync(onUpdated func()) {
 			}
 		}
 		d.mu.Unlock()
-		if onUpdated != nil {
+		if applied && onUpdated != nil {
 			onUpdated()
 		}
 	}()
 }
 
-// Render paints the readonly Diff review panel inside Studio's right splitter pane.
-func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onUpdated func()) {
-	d.mu.Lock()
-	mode := d.mode
-	layout := d.layout
-	files := append([]worktree.DiffFileSummary(nil), d.files...)
-	selectedPath := d.selectedPath
-	content := d.content
-	res := d.result
-	hunks := append([]components.CodeDiffHunk(nil), d.hunks...)
-	pendingRevealRow := d.pendingRevealRow
-	hasPendingReveal := d.hasPendingReveal
-	d.hasPendingReveal = false
-	errText := d.errText
-	workDir := d.workDir
-	baseBranch := d.baseBranch
-	d.mu.Unlock()
-
-	sp := StudioPaletteFor(pal)
-	totalAdd, totalDel := 0, 0
+func pickSelectedDiffPath(files []worktree.DiffFileSummary, current string) string {
 	for _, f := range files {
+		if f.Path == current {
+			return current
+		}
+	}
+	if len(files) > 0 {
+		return files[0].Path
+	}
+	return ""
+}
+
+func (d *DiffPanelState) takeRenderSnapshot() diffRenderSnapshot {
+	d.mu.Lock()
+	snap := diffRenderSnapshot{
+		threadID:         d.threadID,
+		mode:             d.mode,
+		layout:           d.layout,
+		files:            append([]worktree.DiffFileSummary(nil), d.files...),
+		selectedPath:     d.selectedPath,
+		content:          d.content,
+		result:           d.result,
+		hunks:            append([]components.CodeDiffHunk(nil), d.hunks...),
+		pendingRevealRow: d.pendingRevealRow,
+		hasPendingReveal: d.hasPendingReveal,
+		gitBusy:          d.gitBusy,
+		clearCommitMsg:   d.clearCommitMsg,
+		errText:          d.errText,
+		workDir:          d.workDir,
+		baseBranch:       d.baseBranch,
+		diffRev:          d.diffRev,
+	}
+	d.hasPendingReveal = false
+	d.clearCommitMsg = false
+	d.mu.Unlock()
+	return snap
+}
+
+// RenderHeaderControls renders the compact right-aligned refresh action for the 40px panel header.
+func (d *DiffPanelState) RenderHeaderControls(sp StudioPalette, onUpdated func()) {
+	ui.Row().Items(ui.Center).Gap(4).Children(func() {
+		if studioGhostIconBtn(sp, emui.IconRefresh, 12, "刷新 Diff", false).Clicked() {
+			d.RefreshAsync(onUpdated)
+		}
+	})
+}
+
+func (d *DiffPanelState) renderDiffSubToolbar(sp StudioPalette, snap diffRenderSnapshot, onUpdated func()) {
+	totalAdd, totalDel := 0, 0
+	for _, f := range snap.files {
 		totalAdd += f.Added
 		totalDel += f.Deleted
 	}
 
+	ui.Row().FillWidth().Height(30).PadX(10).Items(ui.Center).Justify(ui.Between).Gap(6).
+		Background(sp.BgSidebar).
+		Children(func() {
+			ui.Row().Grow(1).Items(ui.Center).Gap(6).Clip().Children(func() {
+				d.renderModeDropdown(sp, snap.mode, onUpdated)
+				if len(snap.files) > 0 {
+					ui.Text(fmt.Sprintf("%d 个文件", len(snap.files))).Shrink(0).FontSize(10.5).Color(sp.Ink3)
+					if totalAdd > 0 {
+						ui.Text(fmt.Sprintf("+%d", totalAdd)).Shrink(0).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccEmerald)
+					}
+					if totalDel > 0 {
+						ui.Text(fmt.Sprintf("-%d", totalDel)).Shrink(0).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccRose)
+					}
+				}
+			})
+
+			// Unified / Split borderless segmented pill
+			ui.Row().Shrink(0).Pad(2).Radius(7).Background(sp.BgPill).Items(ui.Center).Gap(2).Children(func() {
+				for _, opt := range []struct {
+					lbl string
+					val components.CodeDiffLayout
+				}{
+					{"Unified", components.CodeDiffUnified},
+					{"Split", components.CodeDiffSideBySide},
+				} {
+					act := snap.layout == opt.val
+					fg := sp.Ink3
+					if act {
+						fg = sp.Ink1
+					}
+					seg := ui.Row().Height(20).PadX(7).Center().Radius(5).
+						Hit(ui.ID(), "Diff 视图 "+opt.lbl).
+						Hover(ui.Look{}.Background(sp.BgHover))
+					if act {
+						seg.Background(sp.BgActive)
+					}
+					seg.Children(func() {
+						ui.Text(opt.lbl).FontSize(10.5).Weight(gfx.WeightMedium).Color(fg)
+					})
+					if seg.Clicked() {
+						d.mu.Lock()
+						d.layout = opt.val
+						d.mu.Unlock()
+					}
+				}
+			})
+		})
+	ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+}
+
+// RenderBody paints the diff panel content area (errors, sub-toolbar, empty state, changed files, diff view, quick git bar).
+func (d *DiffPanelState) RenderBody(pal emui.EmberPalette, th *store.ThreadMeta, onUpdated func()) {
+	snap := d.takeRenderSnapshot()
+	d.syncDiffUIState(snap)
+	sp := StudioPaletteFor(pal)
+
+	if snap.errText != "" {
+		ui.Column().FillWidth().Pad(8).Children(func() {
+			emui.FeedbackBanner(pal, false, snap.errText, func() {
+				d.mu.Lock()
+				d.errText = ""
+				d.mu.Unlock()
+			})
+		})
+	}
+
+	if th == nil || snap.workDir == "" {
+		ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
+			ui.Text("选择或开始一个会话后查看代码变更").FontSize(11.5).Color(pal.TextMuted)
+		})
+		return
+	}
+
+	d.renderDiffSubToolbar(sp, snap, onUpdated)
+
+	if len(snap.files) == 0 {
+		ui.Column().Grow(1).FillWidth().Center().Pad(16).Gap(6).Children(func() {
+			ui.Text(diffEmptyMessage(snap.mode)).FontSize(12).Color(pal.TextSecondary)
+		})
+		return
+	}
+
+	d.renderChangedFileList(pal, sp, snap, onUpdated)
+	ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+	d.renderDiffCanvas(pal, sp, snap, onUpdated)
+	if d.OnQuickGit != nil || snap.mode == worktree.DiffModeStaged {
+		d.renderQuickGitBar(pal, sp, th, snap, onUpdated)
+	}
+}
+
+func (d *DiffPanelState) renderChangedFileList(
+	pal emui.EmberPalette,
+	sp StudioPalette,
+	snap diffRenderSnapshot,
+	onUpdated func(),
+) {
+	ui.Scroll().FillWidth().MaxHeight(146).Children(func() {
+		ui.Column().FillWidth().PadX(8).PadY(6).Gap(2).Children(func() {
+			for _, f := range snap.files {
+				d.renderChangedFileRow(sp, snap, f, f.Path == snap.selectedPath, onUpdated)
+			}
+		})
+	})
+	d.renderDiscardConfirmStrip(pal, sp, snap.workDir, snap.gitBusy, onUpdated)
+}
+
+func (d *DiffPanelState) renderChangedFileRow(
+	sp StudioPalette,
+	snap diffRenderSnapshot,
+	item worktree.DiffFileSummary,
+	isSel bool,
+	onUpdated func(),
+) {
+	row := ui.Row().FillWidth().PadX(8).PadY(5).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
+		Hit(ui.ID(), "变更文件 "+item.Path).
+		Hover(ui.Look{}.Background(sp.BgHover))
+	if isSel {
+		row.Background(sp.BgActive)
+	}
+	row.Children(func() {
+		ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
+			stCol := diffStatusColor(sp, item.Status)
+			ui.Text(item.Status).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightSemibold).Color(stCol)
+			ui.Text(item.Path).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1).Ellipsis()
+		})
+		ui.Row().Shrink(0).Items(ui.Center).Gap(4).Children(func() {
+			if !item.Binary && !item.TooLarge {
+				if item.Added > 0 {
+					ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccEmerald)
+				}
+				if item.Deleted > 0 {
+					ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccRose)
+				}
+			}
+			d.renderFileRowActions(sp, snap, item, onUpdated)
+		})
+	})
+	if row.Clicked() {
+		d.mu.Lock()
+		d.selectedPath = item.Path
+		d.mu.Unlock()
+		d.RefreshAsync(onUpdated)
+	}
+}
+
+func diffStatusColor(sp StudioPalette, status string) gfx.Color {
+	switch status {
+	case "A", "?":
+		return sp.AccEmerald
+	case "D":
+		return sp.AccRose
+	default:
+		return sp.AccAmber
+	}
+}
+
+func (d *DiffPanelState) renderDiffCanvas(pal emui.EmberPalette, sp StudioPalette, snap diffRenderSnapshot, onUpdated func()) {
+	if snap.content.Binary {
+		ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
+			ui.Text("二进制文件不支持逐行文本对比").FontSize(11.5).Color(pal.TextMuted)
+		})
+		return
+	}
+	if snap.content.TooLarge {
+		ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
+			ui.Wrap(snap.content.TooLargeReason).FontSize(11.5).Color(pal.TextMuted)
+		})
+		return
+	}
+
+	d.renderHunkNavBar(sp, snap)
+	if d.reviewDraft.Open {
+		d.reviewDraft.Render(pal, sp, d.OnReviewComment)
+	}
+
+	// Enforce strict read-only non-IME contract (TECH_SPEC_WORKBENCH §7.2) while supplying
+	// Value = content.RightText so added & unchanged right-side lines render with full syntax highlighting.
+	d.diffCtrl.Text = nil
+	d.diffCtrl.Snapshot = components.CodeDiffSnapshot{
+		Result:                snap.result,
+		Layout:                snap.layout,
+		Value:                 snap.content.RightText,
+		Language:              snap.content.Language,
+		Highlight:             highlight.CodeDiffHighlighter(pal),
+		AddedColor:            sp.TintEmerald,
+		RemovedColor:          sp.TintRose,
+		FontSize:              11.5,
+		MonoFace:              emui.CodeMonoFace(),
+		ReadOnly:              true,
+		ShowCaret:             false,
+		VerticalScrollbarID:   codeeditor.Shown,
+		HorizontalScrollbarID: codeeditor.Shown,
+	}
+	if snap.hasPendingReveal {
+		d.diffCtrl.Code.RevealRow(snap.pendingRevealRow)
+	}
+	ui.Column().Grow(1).FillWidth().Background(sp.BgCode).Children(func() {
+		codeeditor.DiffView("代码差异 "+snap.selectedPath, &d.diffCtrl).Grow(1).FillWidth()
+	})
+
+	// Assign Parts()-based gutter & revert action IDs immediately after DiffView declares
+	// the control so even the first paint has non-zero hit IDs with zero scrollbar collisions.
+	parts := d.diffCtrl.Parts()
+	if d.OnReviewComment != nil && !parts.IsZero() {
+		d.diffCtrl.Snapshot.LeftGutterID = parts.At(diffPartLeftGutter)
+		d.diffCtrl.Snapshot.RightGutterID = parts.At(diffPartRightGutter)
+	}
+	actions := d.buildRevertGutterActions(snap)
+	d.diffCtrl.Snapshot.Actions = actions
+	d.bindDiffPointer(snap, len(actions) > 0, onUpdated)
+}
+
+func (d *DiffPanelState) buildRevertGutterActions(snap diffRenderSnapshot) []components.CodeDiffGutterAction {
+	canRevert := !snap.gitBusy &&
+		(snap.mode == worktree.DiffModeWorking || snap.mode == worktree.DiffModeLastTurn) &&
+		(d.OnRevertHunkByLines != nil || d.OnRevertHunk != nil)
+	if !canRevert || len(snap.hunks) == 0 {
+		return nil
+	}
+	if sel, ok := findDiffFileSummary(snap.files, snap.selectedPath); ok && (sel.Status == "?" || sel.Status == "A") {
+		return nil
+	}
+	parts := d.diffCtrl.Parts()
+	if parts.IsZero() {
+		return nil
+	}
+	actions := make([]components.CodeDiffGutterAction, 0, len(snap.hunks))
+	for i, h := range snap.hunks {
+		actions = append(actions, components.CodeDiffGutterAction{
+			Row:   h.Start,
+			Left:  false,
+			ID:    parts.At(diffPartActionOffset + i),
+			Label: "回滚",
+		})
+	}
+	return actions
+}
+
+func (d *DiffPanelState) bindDiffPointer(snap diffRenderSnapshot, hasActions bool, onUpdated func()) {
+	hasGutterReview := d.OnReviewComment != nil
+	if !hasActions && !hasGutterReview {
+		d.diffCtrl.Pointer = nil
+		return
+	}
+	d.diffCtrl.Pointer = func(ev gfx.PointerEvent) gfx.EventResult {
+		if ev.Button != gfx.PointerButtonPrimary {
+			return gfx.EventResult{}
+		}
+		idx, ok := ev.Target.In(d.diffCtrl.Parts())
+		if !ok {
+			return gfx.EventResult{}
+		}
+		isRevert := hasActions && idx >= diffPartActionOffset && idx < diffPartActionOffset+len(snap.hunks)
+		isGutter := hasGutterReview && (idx == diffPartLeftGutter || idx == diffPartRightGutter)
+		if !isRevert && !isGutter {
+			return gfx.EventResult{}
+		}
+		if ev.Kind == gfx.PointerDown {
+			return gfx.EventResult{Handled: true}
+		}
+		if ev.Kind != gfx.PointerUp {
+			return gfx.EventResult{}
+		}
+		if isRevert {
+			hIdx := idx - diffPartActionOffset
+			rightStart, rightEnd := hunkRightLineRange(snap.result, snap.hunks[hIdx])
+			if !snap.gitBusy && d.tryBeginGitOp() {
+				go d.runHunkRevert(snap.workDir, snap.selectedPath, hIdx, rightStart, rightEnd, onUpdated)
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		row, line, left, got := d.diffCtrl.Code.GutterAt(gfx.Point{X: ev.X, Y: ev.Y})
+		if !got {
+			return gfx.EventResult{}
+		}
+		d.reviewDraft.OpenTarget(buildGutterReviewTarget(snap, row, line, left))
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+}
+
+func (d *DiffPanelState) runHunkRevert(workDir, relPath string, hIdx, rightStart, rightEnd int, onUpdated func()) {
+	var err error
+	if d.OnRevertHunkByLines != nil {
+		err = d.OnRevertHunkByLines(workDir, relPath, rightStart, rightEnd)
+	} else if d.OnRevertHunk != nil {
+		err = d.OnRevertHunk(workDir, relPath, hIdx)
+	}
+	d.finishGitOp(workDir, false, err, onUpdated)
+}
+
+func (d *DiffPanelState) renderQuickGitBar(
+	pal emui.EmberPalette,
+	sp StudioPalette,
+	th *store.ThreadMeta,
+	snap diffRenderSnapshot,
+	onUpdated func(),
+) {
+	isStaged := snap.mode == worktree.DiffModeStaged
+	commitLabel := "提交"
+	commitHitLabel := "暂存并提交"
+	if isStaged {
+		commitLabel = "提交已暂存"
+		commitHitLabel = "提交已暂存"
+	}
+
+	ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+	ui.Row().FillWidth().Pad(10).Items(ui.Center).Gap(6).Background(sp.BgSidebar).Children(func() {
+		ui.TextField(&d.commitMsg, "快捷提交说明", "提交说明 (Commit message)…").Grow(1).FontSize(11.5)
+		commitBtn := ui.Row().Height(30).PadX(12).Center().Radius(8).
+			Background(sp.BtnPrimaryBg)
+		if snap.gitBusy {
+			commitBtn.Opacity(0.5).HitWith(ui.ID(), commitHitLabel, gfx.HitOptions{Disabled: true})
+		} else {
+			commitBtn.Hit(ui.ID(), commitHitLabel).Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
+		}
+		commitBtn.Children(func() {
+			ui.Text(commitLabel).FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
+		})
+		if commitBtn.Clicked() && !snap.gitBusy {
+			msg := d.commitMsg
+			if strings.TrimSpace(msg) == "" {
+				d.mu.Lock()
+				d.errText = "提交说明不能为空"
+				d.mu.Unlock()
+				if onUpdated != nil {
+					onUpdated()
+				}
+			} else if isStaged {
+				if d.tryBeginGitOp() {
+					go d.runCommitStaged(snap.workDir, msg, onUpdated)
+				}
+			} else if d.OnQuickGit != nil {
+				if d.tryBeginGitOp() {
+					go d.runQuickGit("commit", snap.workDir, snap.baseBranch, msg, onUpdated)
+				}
+			}
+		}
+		if d.OnQuickGit != nil && th.WorkspaceMode == store.WorkspaceModeWorktree && snap.baseBranch != "" {
+			mergeBtn := ui.Row().Height(30).PadX(10).Center().Radius(8).
+				Background(sp.BgPill).Border(1, sp.LineSubtle)
+			if snap.gitBusy {
+				mergeBtn.Opacity(0.5).HitWith(ui.ID(), "合并回基线分支", gfx.HitOptions{Disabled: true})
+			} else {
+				mergeBtn.Hit(ui.ID(), "合并回基线分支").Hover(ui.Look{}.Background(sp.BgActive))
+			}
+			mergeBtn.Children(func() {
+				ui.Text("合并回 " + snap.baseBranch).FontSize(11.5).Color(sp.Ink2)
+			})
+			if mergeBtn.Clicked() && !snap.gitBusy && d.tryBeginGitOp() {
+				go d.runQuickGit("merge", snap.workDir, snap.baseBranch, "", onUpdated)
+			}
+		}
+	})
+}
+
+func (d *DiffPanelState) runQuickGit(action, workDir, baseBranch, commitMsg string, onUpdated func()) {
+	var err error
+	if d.OnQuickGit != nil {
+		err = d.OnQuickGit(action, workDir, baseBranch, commitMsg)
+	}
+	d.finishGitOp(workDir, action == "commit", err, onUpdated)
+}
+
+// Render paints the standalone readonly Diff review panel inside Studio's right splitter pane.
+func (d *DiffPanelState) Render(pal emui.EmberPalette, th *store.ThreadMeta, onUpdated func()) {
+	sp := StudioPaletteFor(pal)
+	fileCount := d.ChangedFileCount()
+
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
-		// Prototype 40px Diff header: "变更 N +add -del" | Base toggle + Unified|Split segmented pill
+		// Standalone 40px Diff header: "变更 N" | compact refresh action
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Gap(6).Children(func() {
 			ui.Row().Items(ui.Center).Gap(6).Children(func() {
 				ui.Text("变更").FontSize(12).Weight(gfx.WeightSemibold).Color(sp.Ink1)
-				ui.Text(fmt.Sprintf("%d", len(files))).FontSize(12).Color(sp.Ink3)
-				if totalAdd > 0 || totalDel > 0 {
-					ui.Row().Items(ui.Center).Gap(4).PadLeft(4).Children(func() {
-						ui.Text(fmt.Sprintf("+%d", totalAdd)).FontSize(12).Color(sp.AccEmerald)
-						ui.Text(fmt.Sprintf("-%d", totalDel)).FontSize(12).Color(sp.AccRose)
-					})
-				}
+				ui.Text(fmt.Sprintf("%d", fileCount)).FontSize(12).Color(sp.Ink3)
 			})
-
-			ui.Row().Items(ui.Center).Gap(6).Children(func() {
-				baseLbl := "未提交"
-				nextMode := worktree.DiffModeBranch
-				if mode == worktree.DiffModeBranch {
-					baseLbl = "相对基线"
-					nextMode = worktree.DiffModeWorking
-				}
-				baseBtn := ui.Row().Height(24).PadX(7).Radius(6).Items(ui.Center).Gap(3).
-					Hit(ui.ID(), "切换 Diff 对比基准").
-					Tooltip("切换：未提交工作区 / 相对基线分支").
-					Hover(ui.Look{}.Background(sp.BgHover))
-				baseBtn.Children(func() {
-					ui.Text(baseLbl).FontSize(11).Color(sp.Ink2)
-					ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
-				})
-				if baseBtn.Clicked() {
-					d.mu.Lock()
-					d.mode = nextMode
-					d.mu.Unlock()
-					d.RefreshAsync(onUpdated)
-				}
-
-				// Unified / Split borderless segmented pill
-				ui.Row().Pad(2).Radius(7).Background(sp.BgPill).Items(ui.Center).Gap(2).Children(func() {
-					for _, opt := range []struct {
-						lbl string
-						val components.CodeDiffLayout
-					}{
-						{"Unified", components.CodeDiffUnified},
-						{"Split", components.CodeDiffSideBySide},
-					} {
-						act := layout == opt.val
-						fg := sp.Ink3
-						if act {
-							fg = sp.Ink1
-						}
-						seg := ui.Row().Height(20).PadX(7).Center().Radius(5).
-							Hit(ui.ID(), "Diff 视图 "+opt.lbl).
-							Hover(ui.Look{}.Background(sp.BgHover))
-						if act {
-							seg.Background(sp.BgActive)
-						}
-						seg.Children(func() {
-							ui.Text(opt.lbl).FontSize(10.5).Weight(gfx.WeightMedium).Color(fg)
-						})
-						if seg.Clicked() {
-							d.mu.Lock()
-							d.layout = opt.val
-							d.mu.Unlock()
-						}
-					}
-				})
-
-				if studioGhostIconBtn(sp, emui.IconRefresh, 12, "刷新 Diff", false).Clicked() {
-					d.RefreshAsync(onUpdated)
-				}
-			})
+			d.RenderHeaderControls(sp, onUpdated)
 		})
 		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-
-		if errText != "" {
-			ui.Column().FillWidth().Pad(8).Children(func() {
-				emui.FeedbackBanner(pal, false, errText, func() {
-					d.mu.Lock()
-					d.errText = ""
-					d.mu.Unlock()
-				})
-			})
-		}
-
-		if th == nil || workDir == "" {
-			ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
-				ui.Text("选择或开始一个会话后查看代码变更").FontSize(11.5).Color(pal.TextMuted)
-			})
-			return
-		}
-
-		if len(files) == 0 {
-			ui.Column().Grow(1).FillWidth().Center().Pad(16).Gap(6).Children(func() {
-				ui.Text("工作区干净，暂无未提交变更").FontSize(12).Color(pal.TextSecondary)
-			})
-			return
-		}
-
-		// Changed file list strip (max 146px matching prototype)
-		ui.Scroll().FillWidth().MaxHeight(146).Children(func() {
-			ui.Column().FillWidth().PadX(8).PadY(6).Gap(2).Children(func() {
-				for _, f := range files {
-					item := f
-					isSel := item.Path == selectedPath
-					row := ui.Row().FillWidth().PadX(8).PadY(5).Radius(7).Items(ui.Center).Justify(ui.Between).Gap(6).
-						Hit(ui.ID(), "变更文件 "+item.Path).
-						Hover(ui.Look{}.Background(sp.BgHover))
-					if isSel {
-						row.Background(sp.BgActive)
-					}
-					row.Children(func() {
-						ui.Row().Grow(1).Items(ui.Center).Gap(6).Children(func() {
-							stCol := sp.AccAmber
-							switch item.Status {
-							case "A", "?":
-								stCol = sp.AccEmerald
-							case "D":
-								stCol = sp.AccRose
-							}
-							ui.Text(item.Status).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Weight(gfx.WeightSemibold).Color(stCol)
-							ui.Text(item.Path).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1).Ellipsis()
-						})
-						if !item.Binary && !item.TooLarge {
-							ui.Row().Shrink(0).Items(ui.Center).Gap(5).Children(func() {
-								if item.Added > 0 {
-									ui.Text(fmt.Sprintf("+%d", item.Added)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccEmerald)
-								}
-								if item.Deleted > 0 {
-									ui.Text(fmt.Sprintf("-%d", item.Deleted)).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccRose)
-								}
-							})
-						}
-					})
-					if row.Clicked() {
-						d.mu.Lock()
-						d.selectedPath = item.Path
-						d.mu.Unlock()
-						d.RefreshAsync(onUpdated)
-					}
-				}
-			})
-		})
-		ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-
-		// Main Diff body: full-file readonly Viva codeeditor.DiffView
-		if content.Binary {
-			ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
-				ui.Text("二进制文件不支持逐行文本对比").FontSize(11.5).Color(pal.TextMuted)
-			})
-		} else if content.TooLarge {
-			ui.Column().Grow(1).FillWidth().Center().Pad(16).Children(func() {
-				ui.Wrap(content.TooLargeReason).FontSize(11.5).Color(pal.TextMuted)
-			})
-		} else {
-			// Build optional working-mode single-hunk revert gutter actions (Phase 4).
-			var actions []components.CodeDiffGutterAction
-			canRevert := mode == worktree.DiffModeWorking && (d.OnRevertHunkByLines != nil || d.OnRevertHunk != nil)
-			if canRevert && len(hunks) > 0 {
-				parts := d.diffCtrl.Parts()
-				for i, h := range hunks {
-					actID := parts.At(i + 1)
-					actions = append(actions, components.CodeDiffGutterAction{
-						Row:   h.Start,
-						Left:  false,
-						ID:    actID,
-						Label: "回滚",
-					})
-				}
-			}
-
-			// Enforce strict read-only non-IME contract (TECH_SPEC_WORKBENCH §7.2) while supplying
-			// Value = content.RightText so added & unchanged right-side lines render with full syntax highlighting.
-			d.diffCtrl.Text = nil
-			d.diffCtrl.Snapshot = components.CodeDiffSnapshot{
-				Result:       res,
-				Layout:       layout,
-				Value:        content.RightText,
-				Language:     content.Language,
-				Highlight:    highlight.CodeDiffHighlighter(pal),
-				AddedColor:   sp.TintEmerald,
-				RemovedColor: sp.TintRose,
-				FontSize:     11.5,
-				MonoFace:     emui.CodeMonoFace(),
-				ReadOnly:     true,
-				ShowCaret:    false,
-				Actions:      actions,
-			}
-			if hasPendingReveal {
-				d.diffCtrl.Code.RevealRow(pendingRevealRow)
-			}
-			if len(actions) > 0 {
-				d.diffCtrl.Pointer = func(ev gfx.PointerEvent) gfx.EventResult {
-					if ev.Kind == gfx.PointerUp && ev.Button == gfx.PointerButtonPrimary {
-						if idx, ok := ev.Target.In(d.diffCtrl.Parts()); ok && idx >= 1 && idx <= len(hunks) {
-							hIdx := idx - 1
-							rightStart, rightEnd := hunkRightLineRange(res, hunks[hIdx])
-							go func() {
-								var err error
-								if d.OnRevertHunkByLines != nil {
-									err = d.OnRevertHunkByLines(workDir, selectedPath, rightStart, rightEnd)
-								} else if d.OnRevertHunk != nil {
-									err = d.OnRevertHunk(workDir, selectedPath, hIdx)
-								}
-								if err != nil {
-									d.mu.Lock()
-									d.errText = err.Error()
-									d.mu.Unlock()
-								}
-								d.RefreshAsync(onUpdated)
-							}()
-							return gfx.EventResult{Handled: true, Repaint: true}
-						}
-					}
-					return d.diffCtrl.Code.Pointer(ev)
-				}
-			} else {
-				d.diffCtrl.Pointer = nil
-			}
-			ui.Column().Grow(1).FillWidth().Background(sp.BgCode).Children(func() {
-				codeeditor.DiffView("代码差异 "+selectedPath, &d.diffCtrl).Grow(1).FillWidth()
-			})
-		}
-
-		// Optional Phase 4 quick git toolbar (stage / commit / merge back)
-		if d.OnQuickGit != nil {
-			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
-			ui.Row().FillWidth().Pad(10).Items(ui.Center).Gap(6).Background(sp.BgSidebar).Children(func() {
-				ui.TextField(&d.commitMsg, "快捷提交说明", "提交说明 (Commit message)…").Grow(1).FontSize(11.5)
-				commitBtn := ui.Row().Height(30).PadX(12).Center().Radius(8).
-					Background(sp.BtnPrimaryBg).
-					Hit(ui.ID(), "暂存并提交").
-					Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
-				commitBtn.Children(func() {
-					ui.Text("提交").FontSize(12).Weight(gfx.WeightMedium).Color(sp.BtnPrimaryFg)
-				})
-				if commitBtn.Clicked() {
-					msg := d.commitMsg
-					d.commitMsg = ""
-					go func() {
-						if err := d.OnQuickGit("commit", workDir, baseBranch, msg); err != nil {
-							d.mu.Lock()
-							d.errText = err.Error()
-							d.mu.Unlock()
-						}
-						d.RefreshAsync(onUpdated)
-					}()
-				}
-				if th.WorkspaceMode == store.WorkspaceModeWorktree && baseBranch != "" {
-					mergeBtn := ui.Row().Height(30).PadX(10).Center().Radius(8).
-						Background(sp.BgPill).Border(1, sp.LineSubtle).
-						Hit(ui.ID(), "合并回基线分支").
-						Hover(ui.Look{}.Background(sp.BgActive))
-					mergeBtn.Children(func() {
-						ui.Text("合并回 " + baseBranch).FontSize(11.5).Color(sp.Ink2)
-					})
-					if mergeBtn.Clicked() {
-						go func() {
-							if err := d.OnQuickGit("merge", workDir, baseBranch, ""); err != nil {
-								d.mu.Lock()
-								d.errText = err.Error()
-								d.mu.Unlock()
-							}
-							d.RefreshAsync(onUpdated)
-						}()
-					}
-				}
-			})
-		}
+		d.RenderBody(pal, th, onUpdated)
 	})
 }
 
