@@ -609,14 +609,17 @@ sequenceDiagram
    * 严格跳过 `.git` 内部锁文件（如 `index.lock`）、`node_modules`、`dist`、`build`、`target`、`vendor` 等高频产物目录，避免 `git status` 自身触发监听死循环；
    * 使用 **250ms 尾部防抖（Trailing Debounce）**合并单次 Agent 批量修改，触发 `ComputeDiffSummary(worktreeDir, mode)` 后通过 **`application.Delivery().PostLatest(diffSlot, fn)`** 投递回 Viva 主线程更新 `codeeditor.Diff` 状态；
    * 仅监听当前前端激活（Focused）的线程目录，切换线程时动态切换 Watcher，闲置线程 0 文件句柄占用。
-2. **双基准整文件对齐 Diff 计算与单 Hunk 精准回滚（适配 `components.CodeDiff` 真实数据模型，`diff.go`）**：
+2. **四视角整文件对齐 Diff 计算、单文件 Git 操作、提交历史浏览、文件 CRUD、代码大纲与全文检索（`diff.go` / `git_actions.go` / `history.go` / `files_crud.go` / `outline.go` / `search.go`）**：
    * **与 Viva `CodeDiffResult` 对齐**：核验 `viva@v0.7.1/components/code_diff_model.go`，`components.CodeDiff` 接收由 `components.DiffCodeLines(leftText, rightText)` 生成的整文件行对齐 `CodeDiffResult`（并非折叠式 Unified Hunk 片段）。因此：
-     - 文件列表与行数统计由 `git status --porcelain=v1 -uall -z` + `git diff --numstat` 快速生成；
-     - 用户选中某个变更文件（非二进制且单侧 ≤ 2 MiB；超限或二进制展示摘要占位卡）时：
-       * `mode = "working"`（工作区未提交变更）：左侧读取 `git -C <worktreeDir> show HEAD:<relPath>`（新增未跟踪文件左侧为空字符串），右侧读取工作区磁盘当前文件（已删除文件右侧为空字符串），调用 `components.DiffCodeLines(left, right)` 生成 `CodeDiffResult`，打开文件时自动调用 `CodeDiff.RevealRow(firstHunk.Start)` 滚动定位至首处变更，并提供上/下一处变更（`Result.NextHunk`）快捷跳转；
-       * `mode = "branch"`（相对基线分支全部变更）：左侧读取 `merge-base` 快照 `git -C <worktreeDir> show <mergeBaseSHA>:<relPath>`，右侧读取工作区当前文件；
-   * **单 Hunk 回滚**：通过 `Result.Hunks()` 在每个变更块的起始行挂载 `CodeDiffGutterAction`（`回滚此块`）；点击时从当前文件 `git diff --unified=3 --no-color HEAD -- <relPath>` 中提取对应行区间的标准 Unified Hunk Patch（保留 3 行上下文），先执行 `git -C <worktreeDir> apply --reverse --check -` 预检，通过后再执行 `git -C <worktreeDir> apply --reverse -`。**严禁使用 `--unidiff-zero`**（防止代码漂移时改错位置）；预检失败时提示刷新重试；
-   * **单块回滚仅在 `mode = "working"` 下可用**：`branch` 模式下不挂载回滚 `CodeDiffGutterAction`。
+     - 文件列表与行数统计由 `git status --porcelain=v1 -uall -z` + `git diff --numstat`（含 `--cached`）快速生成；
+     - 支持四种对比视角（位于 30px 独立子工具条左侧，与右侧 `Unified | Split` 切换分离防窄屏挤压）：
+       * `mode = "working"`（未提交）：左侧读取 `git show HEAD:<relPath>`，右侧读取磁盘当前文件；
+       * `mode = "staged"`（已暂存）：左侧读取 `HEAD`，右侧读取暂存区 Index（`git show :<relPath>`），底部快捷条切换为仅 **`提交已暂存`**（`QuickGitCommitStaged`）；
+       * `mode = "last_turn"`（最近一轮）：基于工作区未提交变更按当前线程最近一轮助手 `edit`/`write` 工具修改文件列表实时过滤；
+       * `mode = "branch"`（相对基线）：左侧读取 `merge-base` 快照 `git show <mergeBaseSHA>:<relPath>`，右侧读取工作区当前文件；
+     - 选中非二进制且单侧 ≤ 2 MiB 的文件时生成 `CodeDiffResult`，自动定位至首处变更并提供 Hunk 导航条（`第 1/N 处`、上/下一处跳转）；
+   * **单文件暂存 / 取消暂存 / 撤销、单 Hunk 回滚与只读提交历史**：`git_actions.go` 封装 `StageFile` / `UnstageFile` / `DiscardFile`（UI 强制内联二次确认）与 `QuickGitCommitStaged`；在 `working` / `last_turn` 模式下挂载 `CodeDiffGutterAction`（`回滚`），保留 3 行上下文执行 `git apply --reverse --check -` 预检后反向应用，**严禁使用 `--unidiff-zero`**；`history.go` 提供懒加载分页的 `ListCommitHistory`、`LoadCommitFiles`（`--first-parent` 兼容合并提交）与 `LoadCommitFileDiff`，驱动 `GitHistoryState` 只读历史浏览器；
+   * **文件树内联 CRUD、文档大纲提取、行级评审批注与工作区全文搜索**：`files_crud.go` 在复用工作区路径逃逸与符号链接防护的基础上提供 `CreateWorkspaceFile` / `CreateWorkspaceDir` / `RenameWorkspacePath` / `DeleteWorkspacePath`；`outline.go` 零新增依赖提供文档符号大纲提取（Go 标准库 `go/parser` AST + Markdown 围栏感知标题解析 + TS/JS/Python/Rust/TOML/YAML/JSON 结构提取）；`view_review_comment.go` 为 Diff（Hunk 导航条与 `Parts()` 左右行号栏点击）及文件视图（选区/光标行范围）提供统一内联 **`批注`** 浮卡（自动聚焦输入、支持 `回填输入框` 与 `直接发送`，会话推理中自动安全回落填入输入框）；`search.go` 提供可取消、防抖的纯 Go 工作区全文检索（支持大小写敏感、正则、路径 glob 与 `!排除` 过滤、结果分组折叠与点击直跳文件行号）。
 3. **一键唤起外部 IDE（`opener.go`）**：
    * 启动时探测本机已注册的编辑器命令（`code`、`cursor`、`windsurf`、`zed`、`goland`、`idea`），支持 `OpenInEditor(editorID, worktreePath, filePath, line)` 与系统资源管理器打开（Windows `explorer.exe` / macOS `open` / Linux `xdg-open`）。
 
@@ -696,7 +699,7 @@ Viva 原生终端控件 termview.View (ui.Control · Role: gfx.RoleTerminal)
 | **左侧会话列（按项目划分）** | `ui/sidebar` + 顶部操作区（`+ 新建对话` / `+ 新建项目`）+ `ui.Tree(&treeState, ...)` | 顶部常驻 **`+ 新建对话`**（直接打开新对话草稿页，无弹窗）与 **`+ 新建项目`**（打开导入本地仓库或新建项目目录弹窗）；下方严格以**项目**为一级折叠分组（保留 0 会话空项目可见，组头附快捷 `[+]`），二级列举当前 Agent 在该项目下的会话、与托盘一致的四色节点圆点（🟢本机 / 🔵自有远端 `SkyDot` / 🟣搭子 / 🔥临期）与实时余量百分比 |
 | **中间 Agent 流式对话区** | `ui/messagescroller.View` + `ui/markdown.View` | 去边框编辑感流式排版；`markdown.State` 自带解析/排版热缓存（未变消息 0 分配）；接入 `chroma/v2` 高亮代码块；工具调用折叠行与权限审批卡片内嵌流中；底部附带 Turn 聚合归属脚标 |
 | **对话输入框 + 统一选机选模器** | `ui.TextArea(&field, ...)` + 光标 `@` 词元 `ui.Popover` + 共享 `QuotaBar` | 支持多行 IME 输入与 `@路径` 补全浮层；输入框底部展示统一遥测胶囊（四色圆点 + 节点别名/模型名 + 3px 5h 进度条 + 百分比/倒计时）；点击弹出按机器分组的 `ui.Popover`：顶部放置 `临期优先` 与 `自动转移` 策略卡片，每台机器头部支持延迟/5h 条/出借标签及悬停内联重命名（调 `PUT /_embermesh/control/nodes/{id}/alias`），下方展示该机器当前渠道/子池的 `AvailableModels`、档位徽标与对应窗口余量，一步点选完成 `(节点, 模型)` 切换 |
-| **右侧只读 Diff 审查面板** | `ui.Tabs` + `ui.Tree`（变更文件列表）+ `ui/codeeditor.DiffView` | `components.DiffCodeLines(left, right)` + `components.CodeDiff` 切换 `CodeDiffSideBySide` / `CodeDiffUnified`、`chroma/v2` 语法着色、`Result.Hunks()` + `CodeDiffGutterAction` 挂接单 Hunk 回滚按钮与上下块跳转；**显式置 `Snapshot.ReadOnly = true`、`Snapshot.ShowCaret = false` 且 `Diff.Text = nil` 防抢占输入法** |
+| **右侧三标签工作区检查器（变更 / 文件 / 搜索）** | `RightInspectorState` + `DiffPanelState` + `GitHistoryState` + `FileExplorerState`/`FileViewerState` + `SearchPanelState` + `ReviewCommentDraft` + `ui/codeeditor.DiffView`/`View`/`FindBarView` | 40px 紧凑顶栏承载 **`变更` / `文件` / `搜索`** 三标签切换（持久化至 `prefs.json`，草稿态选中项目即可浏览与搜索）：<br>1. **`变更` 与提交历史**：独立 30px Diff 子工具条承载四视角下拉（`未提交` / `已暂存` / `最近一轮` / `相对基线`）、文件/行数汇总与 `Unified \| Split` 切换；支持单文件暂存/取消暂存/内联确认撤销、已暂存定向提交（`提交已暂存`）、Hunk 导航条（`第 1/N 处`）与只读整文件 `DiffView`（`ReadOnly=true, ShowCaret=false, Text=nil` + `chroma/v2` + 单 Hunk 回滚）；顶栏提供 **`查看提交历史`** 切换（`GitHistoryState` 懒加载分页、Merge `--first-parent` 差异、复制完整 Commit SHA、只读 `DiffView`、跳转文件面板与 `Escape` 退出返回实时 Diff，提交变更后自动 `MarkStale` 刷新）；<br>2. **`文件`（CRUD + 多标签轻编辑 + 代码大纲）**：复用 `worktree/files.go` / `files_crud.go` 路径安全校验，提供懒加载目录树、文件名快筛与内联 **`新建文件` / `新建文件夹` / `重命名` / 内联确认 `删除`**（新建文件自动进入编辑模式，重命名/删除实时同步已打开标签页、语法缩进规则与 Diff 视图）；多标签支持只读/轻编辑切换（`Text=nil` 防抢占输入法，`Ctrl+S` 保留 LF/CRLF 原子保存、`Ctrl+F` `FindBarView`、脏标签保护与外部修改/删除冲突提示）、内联 **`代码大纲`** 抽屉（Go 标准库 AST + Markdown 标题 + TS/JS/Python/Rust/TOML/YAML/JSON，FNV-1a 哈希缓存、符号筛选与点击直跳定位）、Markdown 预览/源码与 BGRA 图片灯箱；<br>3. **`搜索`**：`Ctrl+Shift+F` / `Cmd+Shift+F` 全局呼出并自动聚焦输入框，支持 `Aa` 大小写、`.*` 正则与路径 glob / `!排除` 过滤、按文件分组折叠及点击直跳目标行（切换工作区时延迟至实际打开 `搜索` 标签再扫描）；<br>4. **内联评审 `批注`**：Diff（Hunk 导航条与行号栏点击）与文件视图（选区/光标行）共享自动聚焦的 `ReviewCommentDraft`，支持 `回填输入框` 与 `直接发送`（会话推理中自动安全回落填入输入框）。 |
 | **底部多标签内置终端** | `ui/editabletabs` + `internal/workbench/termview`（`gfx.RoleTerminal`） | 每线程独立多标签 PTY（含 `cvt` 应答回写协程防死锁），支持一键勾选注入 `/_s/<sid>~term` 线程算力环境变量 |
 | **全局快捷键与命令面板** | `ui/command`（`command.View`）+ `ui.Dialog` + `internal/ui.ComplianceModal` | 按 OS 自适应展示 `Ctrl+K` / `⌘K` 快速切线程/切算力节点；``Ctrl+` `` 折叠终端；首次选外部节点或存量升级弹出共享合规确认弹窗 |
 
