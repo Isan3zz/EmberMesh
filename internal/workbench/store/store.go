@@ -100,6 +100,7 @@ type StudioPreferences struct {
 	TerminalHeight       float32           `json:"terminal_height,omitempty"`
 	DiffOpen             bool              `json:"diff_open"`
 	TerminalOpen         bool              `json:"terminal_open"`
+	RightPanelTab        string            `json:"right_panel_tab,omitempty"`
 	DefaultWorktreeRoot  string            `json:"default_worktree_root,omitempty"`
 	AgentRailInitialized bool              `json:"agent_rail_initialized,omitempty"`
 	EnabledAgentKinds    []string          `json:"enabled_agent_kinds,omitempty"`

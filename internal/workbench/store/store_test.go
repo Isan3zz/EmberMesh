@@ -683,3 +683,49 @@ func TestStoreDeleteProjectDetachesDanglingThreadProjectID(t *testing.T) {
 		t.Fatalf("expected detached ProjectID persisted on reload, ok=%v got=%+v", ok, got1)
 	}
 }
+
+func TestStoreRightPanelTabPersistsToPrefsJSON(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if got := st.Preferences().RightPanelTab; got != "" {
+		t.Fatalf("expected empty initial RightPanelTab, got %q", got)
+	}
+
+	if err := st.UpdatePreferences(func(p *StudioPreferences) {
+		p.RightPanelTab = "files"
+	}); err != nil {
+		t.Fatalf("UpdatePreferences failed: %v", err)
+	}
+
+	prefsRaw, err := os.ReadFile(filepath.Join(st.RootDir(), "prefs.json"))
+	if err != nil {
+		t.Fatalf("read prefs.json: %v", err)
+	}
+	if !strings.Contains(string(prefsRaw), `"right_panel_tab": "files"`) {
+		t.Fatalf("expected right_panel_tab in prefs.json, got:\n%s", string(prefsRaw))
+	}
+
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	if got := st2.Preferences().RightPanelTab; got != "files" {
+		t.Fatalf("expected RightPanelTab %q after reload, got %q", "files", got)
+	}
+
+	if err := st2.UpdatePreferences(func(p *StudioPreferences) {
+		p.RightPanelTab = "changes"
+	}); err != nil {
+		t.Fatalf("second UpdatePreferences failed: %v", err)
+	}
+	st3, err := Open(dir)
+	if err != nil {
+		t.Fatalf("third Open failed: %v", err)
+	}
+	if got := st3.Preferences().RightPanelTab; got != "changes" {
+		t.Fatalf("expected updated RightPanelTab %q after reload, got %q", "changes", got)
+	}
+}
