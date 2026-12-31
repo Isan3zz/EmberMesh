@@ -402,7 +402,13 @@ func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
 	}
 	waitCondition(t, driver, func() bool {
 		cfg := svc.GetConfig()
-		return cfg.MaxConcurrentStreams == 3 && cfg.KeepAwake && cfg.LendingMode == config.LendingModeLocked
+		uiCfg := ctrl.state.Config
+		return cfg.MaxConcurrentStreams == 3 &&
+			cfg.KeepAwake &&
+			cfg.LendingMode == config.LendingModeLocked &&
+			uiCfg.MaxConcurrentStreams == 3 &&
+			uiCfg.KeepAwake &&
+			uiCfg.LendingMode == config.LendingModeLocked
 	}, "debounced policy tuner commit preserving concurrent KeepAwake and Locked mode")
 }
 
