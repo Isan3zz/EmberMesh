@@ -456,6 +456,7 @@ func TestPublicStatusEndpointSanitizationAndStatuslineCompatibility(t *testing.T
 	for _, forbidden := range []string{
 		"100.64.99.88",
 		"tailscale_ip",
+		"mesh_account",
 		"mesh_auth_url",
 		"sess-secret-uuid-999",
 		"session_id",

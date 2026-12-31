@@ -21,25 +21,21 @@ func (c *Controller) renderTrayUpdate(snap *emapp.MeshSnapshot) (label, tooltip 
 		return "", "", nil
 	}
 	pres := buildTrayPresentation(snap)
-	lightFn := c.isLightSurface
-	if lightFn == nil {
-		lightFn = isLightTraySurface
-	}
 	baseIcon := c.baseTrayIcon
-	if lightFn() && len(c.lightTrayIcon) > 0 {
+	if c.currentTraySurfaceIsLight() {
 		baseIcon = c.lightTrayIcon
 	}
 	return pres.label, pres.tooltip, baseIcon
 }
 
-// refreshTrayWithSnapshot renders and pushes the system tray label, tooltip, and pure brand icon
-// directly on the UI thread with zero callback round-trip through AppService.
+// refreshTrayWithSnapshot renders and pushes the system tray label, tooltip, and cached pure brand icon
+// directly on the UI thread with zero PNG decode on steady-state snapshots.
 func (c *Controller) refreshTrayWithSnapshot(snap *emapp.MeshSnapshot) {
 	if c == nil || c.tray == nil || snap == nil {
 		return
 	}
-	label, tooltip, iconBytes := c.renderTrayUpdate(snap)
-	c.applyTrayUpdateOnUI(label, tooltip, iconBytes)
+	pres := buildTrayPresentation(snap)
+	c.applyTrayUpdateOnUI(pres.label, pres.tooltip)
 }
 
 func buildTrayPresentation(snap *emapp.MeshSnapshot) trayPresentation {

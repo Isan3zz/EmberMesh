@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -292,7 +293,8 @@ func TestTrayPresenterSplitTooltipAndDirectControllerRefresh(t *testing.T) {
 		t.Fatalf("unexpected in-flight remote presentation: %+v", pRemote)
 	}
 
-	// 4. Verify Controller.applySnapshotOnUI updates StatusItem directly without AppService tray hooks.
+	// 4. Verify Controller.applySnapshotOnUI updates StatusItem directly without AppService tray hooks
+	// and avoids redundant SetIcon calls when taskbar surface polarity has not changed.
 	statusCtrl := &recordingStatusItemControl{}
 	host := &stubTrayHost{status: statusCtrl}
 	vapp.UseApplicationRunner(func(start func(vapp.Host) error) error {
@@ -303,17 +305,38 @@ func TestTrayPresenterSplitTooltipAndDirectControllerRefresh(t *testing.T) {
 	svc := emapp.NewAppService(config.Default(), t.TempDir(), nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 	ctrl := NewController(svc, makeTinyTrayPNG(t), true)
+	lightSurface := false
+	ctrl.isLightSurface = func() bool { return lightSurface }
 
 	err := vapp.RunApplication(func(application *vapp.Application) error {
 		if err := ctrl.AttachApplication(application, false); err != nil {
 			return err
 		}
 		ctrl.applySnapshotOnUI(splitSnap)
+		ctrl.applySnapshotOnUI(borrowingSnap)
+		ctrl.applySnapshotOnUI(splitSnap)
+
 		statusCtrl.mu.Lock()
 		gotTip := statusCtrl.tooltip
+		iconsAfterSteady := statusCtrl.icons
 		statusCtrl.mu.Unlock()
 		if !strings.Contains(gotTip, wantOrder) {
 			t.Fatalf("expected applySnapshotOnUI to push split tooltip %q directly to tray, got %q", wantOrder, gotTip)
+		}
+		if iconsAfterSteady != 0 {
+			t.Fatalf("expected 0 redundant SetIcon calls on unchanged taskbar surface, got %d", iconsAfterSteady)
+		}
+
+		if runtime.GOOS != "darwin" {
+			lightSurface = true
+			ctrl.applySnapshotOnUI(splitSnap)
+			ctrl.applySnapshotOnUI(splitSnap)
+			statusCtrl.mu.Lock()
+			iconsAfterFlip := statusCtrl.icons
+			statusCtrl.mu.Unlock()
+			if iconsAfterFlip != 1 {
+				t.Fatalf("expected exactly 1 SetIcon call after taskbar light/dark flip, got %d", iconsAfterFlip)
+			}
 		}
 		return nil
 	})

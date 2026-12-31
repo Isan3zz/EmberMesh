@@ -75,7 +75,7 @@ func (m *MeshSnapshot) Clone() *MeshSnapshot {
 
 // PublicStatusSummary is the sanitized, minimal JSON payload served on unauthenticated
 // loopback GET /_embermesh/status (e.g. for Claude Code statusLine). It intentionally
-// omits MeshAuthURL, TailscaleIP, SessionID, ActiveStreams caller IDs, and NodeAliases.
+// omits MeshAccount, MeshAuthURL, TailscaleIP, SessionID, ActiveStreams caller IDs, and NodeAliases.
 type PublicStatusSummary struct {
 	GatewayRunning bool                  `json:"gateway_running"`
 	MeshState      string                `json:"mesh_state"`

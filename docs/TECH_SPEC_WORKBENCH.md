@@ -308,6 +308,7 @@ type SessionRouteStore struct {
 | `PUT /_embermesh/control/nodes/{id}/alias` | 设置/清空节点别名 | Body: `{alias}`；更新 `config.NodeAliases` 并广播最新 `MeshSnapshot` |
 | `PUT /_embermesh/control/network` | `UpdateNetworkConfig` | Body: `app.NetworkConfigInput`；热更新双代理、节点备注名与跨渠道兜底 |
 | `POST /_embermesh/control/tailscale/login` | `StartTailscaleLogin` | 内核以 `openBrowser=false` 获取登录 URL 返回，由调用方 GUI 自行调用 `vapp.OpenURL` |
+| `POST /_embermesh/control/tailscale/logout` | `LogoutTailscale` | 掐断外部在途借用流并退出当前 Tailscale 账号，返回最新 `MeshSnapshot` |
 | `GET /_embermesh/control/credentials` | `ListLocalCredentials` | 返回内嵌 CPA 已托管的 `[]cpa.CredentialSummary` |
 | `GET /_embermesh/control/credentials/detect` | `DetectLocalCredentials` | 扫描宿主机已登录 CLI 凭证（零原始 Token 暴露） |
 | `POST /_embermesh/control/credentials/sync` | `SyncLocalCredentials` | Body: `{provider}`；一键导入本机 Antigravity / Codex / Claude 凭证 |

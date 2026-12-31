@@ -771,6 +771,7 @@ func (n *Node) Logout(ctx context.Context) error {
 	n.mu.Lock()
 	n.state = ipn.NeedsLogin.String()
 	n.authURL = ""
+	n.selfNodeID = ""
 	n.selfUserID = 0
 	n.selfAccount = ""
 	n.selfIP = ""

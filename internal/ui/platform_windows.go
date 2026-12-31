@@ -204,12 +204,7 @@ func monitorInfoByHandle(hmon uintptr) (winMonitorInfo, bool) {
 	return info, true
 }
 
-func monitorScale(hmon, hwnd uintptr, preferWindowDPI bool) float64 {
-	if preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
-		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
-			return float64(dpi) / 96.0
-		}
-	}
+func monitorScale(hmon, hwnd uintptr) float64 {
 	if hmon != 0 && procGetDpiForMonitor.Find() == nil {
 		var dpiX, dpiY uint32
 		hr, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
@@ -217,7 +212,7 @@ func monitorScale(hmon, hwnd uintptr, preferWindowDPI bool) float64 {
 			return float64(dpiX) / 96.0
 		}
 	}
-	if !preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
 		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
 			return float64(dpi) / 96.0
 		}
@@ -243,7 +238,7 @@ func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, work
 		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
 	}
 
-	scale = monitorScale(hmon, findAppWindow(windowTitle), false)
+	scale = monitorScale(hmon, findAppWindow(windowTitle))
 	workX, workY, workW, workH = physicalWorkAreaToLogical(info.Work, scale)
 	curX = int(math.Round(float64(pt.X) / scale))
 	curY = int(math.Round(float64(pt.Y) / scale))

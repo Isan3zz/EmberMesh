@@ -37,11 +37,15 @@ type ShellHooks struct {
 
 // Controller bridges TrayBackend and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc            TrayBackend
-	baseTrayIcon   []byte
-	lightTrayIcon  []byte
-	isLightSurface func() bool
-	startSilent    bool
+	svc                  TrayBackend
+	baseTrayIcon         []byte
+	lightTrayIcon        []byte
+	baseTrayStatusIcon   vapp.StatusIcon
+	lightTrayStatusIcon  vapp.StatusIcon
+	trayIconApplied      bool
+	trayIconAppliedLight bool
+	isLightSurface       func() bool
+	startSilent          bool
 
 	vivaApp        *vapp.Application
 	window         *vapp.Window
@@ -82,14 +86,23 @@ type Controller struct {
 func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Controller {
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
+	lightIcon := AdaptTrayIconForLightSurface(baseTrayIcon)
+	isTemplate := runtime.GOOS == "darwin"
+	baseStatus := decodeTrayStatusIcon(baseTrayIcon, isTemplate)
+	lightStatus := baseStatus
+	if !isTemplate && len(lightIcon) > 0 {
+		lightStatus = decodeTrayStatusIcon(lightIcon, false)
+	}
 	c := &Controller{
-		svc:            svc,
-		baseTrayIcon:   baseTrayIcon,
-		lightTrayIcon:  AdaptTrayIconForLightSurface(baseTrayIcon),
-		isLightSurface: isLightTraySurface,
-		startSilent:    startSilent,
-		openURL:        vapp.OpenURL,
-		state:          newUIState(cfg, snap),
+		svc:                 svc,
+		baseTrayIcon:        baseTrayIcon,
+		lightTrayIcon:       lightIcon,
+		baseTrayStatusIcon:  baseStatus,
+		lightTrayStatusIcon: lightStatus,
+		isLightSurface:      isLightTraySurface,
+		startSilent:         startSilent,
+		openURL:             vapp.OpenURL,
+		state:               newUIState(cfg, snap),
 	}
 	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
@@ -250,16 +263,16 @@ func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
 		return
 	}
 	prevErr := ""
+	prevMeshState := ""
 	if c.state.Snapshot != nil {
 		prevErr = c.state.Snapshot.RuntimeError
+		prevMeshState = c.state.Snapshot.MeshState
 	}
 	c.state.Snapshot = snap
 	if snap.RuntimeError != "" && snap.RuntimeError != prevErr {
 		c.state.ErrorToast = "内嵌代理引擎异常退出：" + snap.RuntimeError
 	}
-	if snap.MeshAuthURL != "" {
-		c.state.LoginURL = snap.MeshAuthURL
-	}
+	c.state.LoginURL = syncLoginURLFromSnapshot(c.state.LoginURL, prevMeshState, snap)
 	cfg := c.svc.GetConfig()
 	prevTheme := c.state.Config.ThemeMode
 	c.state.Config = cfg
@@ -377,6 +390,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 
 	c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 		c.recomputeTheme()
+		c.syncTrayIconForSurface()
 		c.refreshTrayWithSnapshot(c.state.Snapshot)
 		c.wake.Invalidate()
 	})
@@ -391,15 +405,23 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 	return nil
 }
 
-func (c *Controller) currentBaseTrayIcon() []byte {
-	if runtime.GOOS != "darwin" && isLightTraySurface() && len(c.lightTrayIcon) > 0 {
-		return c.lightTrayIcon
+func (c *Controller) currentTraySurfaceIsLight() bool {
+	if len(c.lightTrayIcon) == 0 {
+		return false
 	}
-	return c.baseTrayIcon
+	lightFn := c.isLightSurface
+	if lightFn == nil {
+		lightFn = isLightTraySurface
+	}
+	return lightFn()
 }
 
 func (c *Controller) setupSystemTray(application *vapp.Application) {
-	statusIcon := decodeTrayStatusIcon(c.currentBaseTrayIcon(), runtime.GOOS == "darwin")
+	isLight := runtime.GOOS != "darwin" && c.currentTraySurfaceIsLight()
+	statusIcon := c.baseTrayStatusIcon
+	if isLight {
+		statusIcon = c.lightTrayStatusIcon
+	}
 	item, err := application.AddStatusItem(vapp.StatusItemConfig{
 		Tooltip: "EmberMesh - P2P AI Quota Mesh",
 		Icon:    statusIcon,
@@ -508,6 +530,8 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 		return
 	}
 	c.tray = item
+	c.trayIconApplied = true
+	c.trayIconAppliedLight = isLight
 	if runtime.GOOS == "darwin" {
 		item.SetTitle(" EmberMesh")
 	}
@@ -533,14 +557,31 @@ func decodeTrayStatusIcon(pngBytes []byte, template bool) vapp.StatusIcon {
 	return vapp.StatusIcon{Size: sz, RGBA: rgba, Template: template}
 }
 
-func (c *Controller) applyTrayUpdateOnUI(label, tooltip string, iconBytes []byte) {
+func (c *Controller) syncTrayIconForSurface() {
+	if c.tray == nil || runtime.GOOS == "darwin" {
+		return
+	}
+	isLight := c.currentTraySurfaceIsLight()
+	if c.trayIconApplied && c.trayIconAppliedLight == isLight {
+		return
+	}
+	icon := c.baseTrayStatusIcon
+	if isLight {
+		icon = c.lightTrayStatusIcon
+	}
+	_ = c.tray.SetIcon(icon)
+	c.trayIconApplied = true
+	c.trayIconAppliedLight = isLight
+}
+
+func (c *Controller) applyTrayUpdateOnUI(label, tooltip string) {
 	if c.tray == nil {
 		return
 	}
 	if runtime.GOOS == "darwin" {
 		c.tray.SetTitle(label)
-	} else if len(iconBytes) > 0 {
-		_ = c.tray.SetIcon(decodeTrayStatusIcon(iconBytes, false))
+	} else {
+		c.syncTrayIconForSurface()
 	}
 	if tooltip != "" {
 		c.tray.SetTooltip(tooltip)

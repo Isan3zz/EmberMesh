@@ -1219,3 +1219,143 @@ func TestStaleSelectedProviderClearedOnSnapshotNotDuringRender(t *testing.T) {
 		t.Fatalf("expected applySnapshotOnUI to clear stale SelectedProvider, got %q", ctrl.state.SelectedProvider)
 	}
 }
+
+type stubTailscaleLogoutBackend struct {
+	TrayBackend
+	mu        sync.Mutex
+	calls     int
+	logoutErr error
+	snap      *emapp.MeshSnapshot
+}
+
+func (b *stubTailscaleLogoutBackend) LogoutTailscale() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls++
+	if b.logoutErr != nil {
+		return b.logoutErr
+	}
+	if b.snap != nil {
+		cp := b.snap.Clone()
+		cp.MeshState = "NeedsLogin"
+		cp.MeshAccount = ""
+		cp.MeshAuthURL = ""
+		cp.Peers = nil
+		b.snap = cp
+	}
+	return nil
+}
+
+func (b *stubTailscaleLogoutBackend) GetMeshSnapshot() (*emapp.MeshSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.snap != nil {
+		return b.snap.Clone(), nil
+	}
+	return b.TrayBackend.GetMeshSnapshot()
+}
+
+func TestHeadlessSettingsHostTailscaleLogoutAndCrossShellLoginURLSync(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	onlineSnap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		MeshAccount:    "tray-user@example.com",
+		Self: quota.PeerNode{
+			NodeID:      "self-1",
+			Hostname:    "em-work",
+			TailscaleIP: "100.64.0.10",
+			IsSelf:      true,
+			Online:      true,
+		},
+	}
+	stub := &stubTailscaleLogoutBackend{
+		TrayBackend: svc,
+		logoutErr:   errors.New("control plane timeout"),
+		snap:        onlineSnap.Clone(),
+	}
+	ctrl.svc = stub
+	ctrl.settings.svc = stub
+
+	// 1. Seed a stale LoginURL from a previous session, then apply a Running snapshot without MeshAuthURL:
+	//    both Controller and SettingsHost must clear stale LoginURL.
+	ctrl.state.LoginURL = "https://login.tailscale.com/a/stale-old"
+	ctrl.settings.ApplyLoginURL("https://login.tailscale.com/a/stale-old")
+	ctrl.applySnapshotOnUI(onlineSnap)
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected Running snapshot to clear stale LoginURL; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+
+	// Open Network drawer and verify account email + Switch Account button render.
+	ctrl.openDrawer(DrawerNetwork)
+	ctrl.wake.Invalidate()
+	if !screenContainsText(driver, "tray-user@example.com") || !screenContainsText(driver, "切换账号") {
+		t.Fatal("expected MeshAccount and Switch Account button in Network drawer")
+	}
+
+	// 2. First click fails -> surfaces localized error message and keeps online state.
+	clickHitByLabel(t, driver, "切换组网账号")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.settings.state.NetLoggingOut && strings.Contains(ctrl.settings.state.NetMsg, "退出组网账号失败")
+	}, "logout error feedback banner")
+	if ctrl.settings.state.NetMsgOK {
+		t.Fatal("expected NetMsgOK=false on logout failure")
+	}
+
+	// 3. Second click succeeds -> invokes LogoutTailscale, clears LoginURL on both controller & SettingsHost,
+	//    and transitions UI back to unlogged one-click login CTA.
+	stub.mu.Lock()
+	stub.logoutErr = nil
+	stub.mu.Unlock()
+	ctrl.state.LoginURL = "https://login.tailscale.com/a/stale-before-logout"
+	ctrl.settings.ApplyLoginURL("https://login.tailscale.com/a/stale-before-logout")
+
+	clickHitByLabel(t, driver, "切换组网账号")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.settings.state.NetLoggingOut &&
+			ctrl.settings.state.NetMsgOK &&
+			ctrl.state.Snapshot != nil &&
+			ctrl.state.Snapshot.MeshState == "NeedsLogin"
+	}, "logout success and NeedsLogin transition")
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected LoginURL cleared after logout; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "已退出原组网账号") {
+		t.Fatal("expected unlogged login CTA and logout confirmation banner after switching account")
+	}
+
+	// 4. While in NeedsLogin, a freshly obtained LoginURL must be preserved across unrelated NeedsLogin snapshots,
+	//    and cleared again if another shell/API logs out from Running -> NeedsLogin.
+	freshURL := "https://login.tailscale.com/a/fresh-new"
+	ctrl.state.LoginURL = freshURL
+	ctrl.settings.ApplyLoginURL(freshURL)
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "NeedsLogin",
+		Self:        onlineSnap.Self,
+	})
+	if ctrl.state.LoginURL != freshURL || ctrl.settings.state.LoginURL != freshURL {
+		t.Fatalf("expected valid NeedsLogin LoginURL preserved; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "Running",
+		MeshAuthURL: freshURL, // explicit URL in snapshot is respected
+		Self:        onlineSnap.Self,
+	})
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "NeedsLogin", // cross-shell logout transition Running -> NeedsLogin
+		Self:        onlineSnap.Self,
+	})
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected Running->NeedsLogin cross-shell transition to clear LoginURL; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+}

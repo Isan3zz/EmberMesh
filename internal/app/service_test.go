@@ -564,6 +564,9 @@ func TestMeshControllerSegregatedSubInterfaces(t *testing.T) {
 	if err := network.SetThemeMode(string(config.ThemeModeDark)); err != nil {
 		t.Fatalf("NetworkControl.SetThemeMode failed: %v", err)
 	}
+	if err := network.LogoutTailscale(); err == nil {
+		t.Fatal("expected NetworkControl.LogoutTailscale to return error when mesh node is nil")
+	}
 	if creds, err := account.ListLocalCredentials(); err != nil || len(creds) != 0 {
 		t.Fatalf("AccountControl.ListLocalCredentials unexpected: creds=%+v err=%v", creds, err)
 	}
