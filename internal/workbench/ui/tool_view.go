@@ -9,9 +9,11 @@ import (
 
 	emui "embermesh/internal/ui"
 	"embermesh/internal/workbench/harness"
+	"embermesh/internal/workbench/worktree"
 )
 
 type toolVisualMeta struct {
+	kind       string
 	icon       gfx.Icon
 	verb       string
 	inputTitle string
@@ -34,17 +36,17 @@ func resolveToolVisualMeta(tool *ToolCardItem) (toolVisualMeta, string, string) 
 	}
 	switch kind {
 	case "shell":
-		return toolVisualMeta{icon: emui.IconTerminal, verb: "运行", inputTitle: "命令"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconTerminal, verb: "运行", inputTitle: "命令"}, target, rawIn
 	case "write":
-		return toolVisualMeta{icon: emui.IconPencil, verb: "写入", inputTitle: "写入内容"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconPencil, verb: "写入", inputTitle: "写入内容"}, target, rawIn
 	case "edit":
-		return toolVisualMeta{icon: emui.IconPencil, verb: "编辑", inputTitle: "修改内容"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconPencil, verb: "编辑", inputTitle: "修改内容"}, target, rawIn
 	case "read":
-		return toolVisualMeta{icon: emui.IconFileText, verb: "读取", inputTitle: "目标路径"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconFileText, verb: "读取", inputTitle: "目标路径"}, target, rawIn
 	case "search":
-		return toolVisualMeta{icon: emui.IconSearch, verb: "搜索", inputTitle: "检索条件"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconSearch, verb: "搜索", inputTitle: "检索条件"}, target, rawIn
 	case "web":
-		return toolVisualMeta{icon: emui.IconNetwork, verb: "联网", inputTitle: "请求目标"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconNetwork, verb: "联网", inputTitle: "请求目标"}, target, rawIn
 	case "mcp":
 		verb := tool.ToolName
 		if tool.MCPServer != "" {
@@ -53,14 +55,65 @@ func resolveToolVisualMeta(tool *ToolCardItem) (toolVisualMeta, string, string) 
 		if verb == "" {
 			verb = "MCP"
 		}
-		return toolVisualMeta{icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
 	default:
 		verb := strings.TrimSpace(tool.ToolName)
 		if verb == "" {
 			verb = "调用工具"
 		}
-		return toolVisualMeta{icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
+		return toolVisualMeta{kind: kind, icon: emui.IconBrandAcp, verb: verb, inputTitle: "参数"}, target, rawIn
 	}
+}
+
+func isFileToolKind(kind string) bool {
+	return kind == "read" || kind == "edit" || kind == "write"
+}
+
+func resolvedToolKind(tool *ToolCardItem, target, rawIn string) string {
+	if tool == nil {
+		return ""
+	}
+	if tool.ToolKind != "" {
+		return tool.ToolKind
+	}
+	src := rawIn
+	if src == "" {
+		src = target
+	}
+	return harness.SummarizeToolCall(tool.ToolName, "", tool.MCPServer, src).Kind
+}
+
+func (c *StudioController) resolveToolCardFile(tool *ToolCardItem, target, rawIn string) (relPath string, line int, ok bool) {
+	if tool == nil || !isFileToolKind(resolvedToolKind(tool, target, rawIn)) {
+		return "", 0, false
+	}
+	if strings.TrimSpace(target) == "" && strings.TrimSpace(rawIn) == "" {
+		return "", 0, false
+	}
+	wd := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	if wd == "" {
+		return "", 0, false
+	}
+	sig := target + "\x00" + rawIn
+	if tool.resolvedChecked &&
+		tool.resolvedWorkDir == wd &&
+		tool.resolvedSig == sig &&
+		(tool.resolvedRelPath != "" || tool.resolvedDone == tool.Done) {
+		return tool.resolvedRelPath, tool.resolvedLine, tool.resolvedRelPath != ""
+	}
+	rel, ln, matched := worktree.ResolveToolFilePath(wd, target, rawIn)
+	tool.resolvedWorkDir = wd
+	tool.resolvedSig = sig
+	tool.resolvedDone = tool.Done
+	tool.resolvedChecked = true
+	if matched {
+		tool.resolvedRelPath = rel
+		tool.resolvedLine = ln
+		return rel, ln, true
+	}
+	tool.resolvedRelPath = ""
+	tool.resolvedLine = 0
+	return "", 0, false
 }
 
 func formatToolDuration(ms int64) string {
@@ -137,6 +190,7 @@ func (c *StudioController) renderToolSlice(sp StudioPalette, tools []ToolCardIte
 
 func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCardItem) {
 	meta, target, rawIn := resolveToolVisualMeta(tool)
+	relPath, line, hasFile := c.resolveToolCardFile(tool, target, rawIn)
 
 	iconCol := sp.Ink3
 	if !tool.Done {
@@ -164,6 +218,18 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 			})
 		})
 		ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+			if hasFile {
+				openBtn := ui.Row().Size(20, 20).Center().Radius(5).
+					Hit(ui.ID(), "在右侧打开 "+relPath).
+					Tooltip("在右侧打开 " + relPath).
+					Hover(ui.Look{}.Background(sp.BgActive))
+				openBtn.Children(func() {
+					ui.Icon(emui.IconFileText).Size(11.5, 11.5).Color(sp.Ink2)
+				})
+				if openBtn.Clicked() {
+					c.openWorkspaceFileInInspector(relPath, line, false)
+				}
+			}
 			if !tool.Done {
 				ui.Spinner().Size(11, 11)
 			} else if tool.IsError {
@@ -192,6 +258,9 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 }
 
 func (c *StudioController) renderToolDetailDrawer(sp StudioPalette, meta toolVisualMeta, target, rawIn string, tool *ToolCardItem) {
+	relPath, line, hasFile := c.resolveToolCardFile(tool, target, rawIn)
+	showDiffBtn := hasFile && (meta.kind == "edit" || meta.kind == "write") && c.diffPanel != nil && c.diffPanel.HasChangedFile(relPath)
+
 	inputBody := strings.TrimSpace(rawIn)
 	if inputBody == "" {
 		inputBody = strings.TrimSpace(target)
@@ -210,6 +279,12 @@ func (c *StudioController) renderToolDetailDrawer(sp StudioPalette, meta toolVis
 		ui.Column().FillWidth().PadX(10).PadY(8).Gap(6).Radius(8).
 			Background(sp.BgCode).Border(1, borderCol).
 			Children(func() {
+				if hasFile {
+					c.renderToolDrawerFileActions(sp, relPath, line, showDiffBtn)
+					if inputBody != "" || outputBody != "" || !tool.Done {
+						ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
+					}
+				}
 				if inputBody != "" {
 					ui.Column().FillWidth().Gap(3).Children(func() {
 						ui.Text(meta.inputTitle).FontSize(10.5).Weight(gfx.WeightMedium).Color(sp.Ink3)
@@ -238,5 +313,25 @@ func (c *StudioController) renderToolDetailDrawer(sp StudioPalette, meta toolVis
 					ui.Text("无更多输出").FontSize(11).Color(sp.Ink3)
 				}
 			})
+	})
+}
+
+func (c *StudioController) renderToolDrawerFileActions(sp StudioPalette, relPath string, line int, showDiffBtn bool) {
+	loc := relPath
+	if line > 0 {
+		loc = fmt.Sprintf("%s:%d", relPath, line)
+	}
+	ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+		ui.Text(loc).Grow(1).FontSize(10.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink3).Ellipsis()
+		ui.Row().Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+			if showDiffBtn {
+				if viewerCompactPillBtn(sp, emui.IconEye, "查看变更", "在变更面板查看 "+relPath, false).Clicked() {
+					c.openWorkspaceFileInInspector(relPath, 0, true)
+				}
+			}
+			if viewerCompactPillBtn(sp, emui.IconFileText, "打开文件", "在文件面板打开 "+relPath, false).Clicked() {
+				c.openWorkspaceFileInInspector(relPath, line, false)
+			}
+		})
 	})
 }

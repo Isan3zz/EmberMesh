@@ -51,6 +51,7 @@ func (c *StudioController) OnStoreChanged() {
 		}
 		if c.state.ActiveThreadID != "" && !exists[c.state.ActiveThreadID] {
 			c.state.ActiveThreadID = ""
+			c.syncRightInspectorWorkspace()
 		}
 		for tid := range c.state.RunningThreads {
 			if !exists[tid] {
@@ -110,6 +111,7 @@ func (c *StudioController) OnThreadMaterialized(th store.ThreadMeta, userTurnID,
 			Text:        userText,
 			Attachments: attCopy,
 		})
+		c.syncRightInspectorWorkspace()
 	})
 }
 
@@ -212,6 +214,9 @@ func (c *StudioController) OnTurnStart(threadID, turnID string, startedAt time.T
 			Streaming: true,
 			StartedAt: startedAt,
 		})
+		if c.state.ActiveThreadID == threadID {
+			c.syncRightInspectorLastTurnFiles()
+		}
 	})
 }
 
@@ -279,6 +284,9 @@ func (c *StudioController) OnToolResult(threadID, turnID, key string, isError bo
 	c.PostUI(func() {
 		msg := findOrCreateAssistantMsg(&c.state, threadID, turnID)
 		msg.CompleteToolResult(key, isError, output, durationMs, at)
+		if c.state.ActiveThreadID == threadID {
+			c.syncRightInspectorLastTurnFiles()
+		}
 	})
 }
 
@@ -389,6 +397,9 @@ func (c *StudioController) OnTurnComplete(upd domain.TurnCompleteUpdate) {
 		if attrBadge != nil {
 			msg.Attribution = attrBadge
 		}
+		if c.state.ActiveThreadID == upd.ThreadID {
+			c.syncRightInspectorLastTurnFiles()
+		}
 	})
 }
 
@@ -455,18 +466,48 @@ func (c *StudioController) OnLiveAttribution(threadID, turnID string, attr domai
 }
 
 func (c *StudioController) OnDiffRefresh(threadID, workDir, baseBranch string) {
-	if c.diffPanel == nil {
-		return
-	}
-	if threadID == "" && workDir == "" {
-		c.diffPanel.SetThread(nil, c.InvalidateUI)
-		return
-	}
-	c.diffPanel.SetThread(&store.ThreadMeta{
-		ID:         threadID,
-		WorkDir:    workDir,
-		BaseBranch: baseBranch,
-	}, c.InvalidateUI)
+	c.PostUI(func() {
+		if c.rightPanel != nil {
+			if threadID == "" && workDir == "" {
+				c.syncRightInspectorWorkspace()
+				return
+			}
+			if c.rightPanel.ctx.WorkDir == workDir && c.rightPanel.ctx.ThreadID == threadID && c.rightPanel.ctx.BaseBranch == baseBranch {
+				c.rightPanel.RefreshWorkspace(c.InvalidateUI)
+				if threadID != "" && threadID == c.state.ActiveThreadID {
+					c.syncRightInspectorLastTurnFiles()
+				}
+				return
+			}
+			wsMode := store.WorkspaceModeDirect
+			if th := c.state.activeThread(); th != nil && th.ID == threadID && th.WorkspaceMode != "" {
+				wsMode = th.WorkspaceMode
+			}
+			c.rightPanel.SetWorkspace(RightWorkspaceContext{
+				ThreadID:      threadID,
+				WorkDir:       workDir,
+				BaseBranch:    baseBranch,
+				WorkspaceMode: wsMode,
+				IsDraft:       threadID == "",
+			}, c.InvalidateUI)
+			if threadID != "" && threadID == c.state.ActiveThreadID {
+				c.syncRightInspectorLastTurnFiles()
+			}
+			return
+		}
+		if c.diffPanel == nil {
+			return
+		}
+		if threadID == "" && workDir == "" {
+			c.diffPanel.SetThread(nil, c.InvalidateUI)
+			return
+		}
+		c.diffPanel.SetThread(&store.ThreadMeta{
+			ID:         threadID,
+			WorkDir:    workDir,
+			BaseBranch: baseBranch,
+		}, c.InvalidateUI)
+	})
 }
 
 func (c *StudioController) OnTerminalCloseThread(threadID string) {

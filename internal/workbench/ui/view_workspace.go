@@ -303,6 +303,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 						if row.Clicked() {
 							c.state.Draft.BaseBranch = br
 							c.state.Overlays.ShowBranchMenu = false
+							c.syncRightInspectorWorkspace()
 						}
 					}
 					if matched == 0 {
@@ -904,6 +905,10 @@ func (c *StudioController) renderAttributionFooter(sp StudioPalette, a *QuotaAtt
 func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 	if c.hooks.RenderDiffPane != nil {
 		c.hooks.RenderDiffPane(pal, c.state.activeThread())
+		return
+	}
+	if c.rightPanel != nil {
+		c.rightPanel.Render(pal, c.InvalidateUI)
 		return
 	}
 	if c.diffPanel != nil {
