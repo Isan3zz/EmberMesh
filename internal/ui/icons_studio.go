@@ -768,3 +768,221 @@ var IconMoreHorizontal = gfx.Icon{
 		gfx.LineTo(19.01, 12.0),
 	},
 }
+
+// IconEye is a crisp Lucide-style eye icon for preview / read-only indicators.
+var IconEye = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(2.0, 12.0),
+		gfx.CubicTo(3.8, 7.6, 7.6, 5.0, 12.0, 5.0),
+		gfx.CubicTo(16.4, 5.0, 20.2, 7.6, 22.0, 12.0),
+		gfx.CubicTo(20.2, 16.4, 16.4, 19.0, 12.0, 19.0),
+		gfx.CubicTo(7.6, 19.0, 3.8, 16.4, 2.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(15.0, 12.0),
+		gfx.CubicTo(15.0, 13.6569, 13.6569, 15.0, 12.0, 15.0),
+		gfx.CubicTo(10.3431, 15.0, 9.0, 13.6569, 9.0, 12.0),
+		gfx.CubicTo(9.0, 10.3431, 10.3431, 9.0, 12.0, 9.0),
+		gfx.CubicTo(13.6569, 9.0, 15.0, 10.3431, 15.0, 12.0),
+		gfx.ClosePath(),
+	},
+}
+
+// IconCode is a crisp Lucide-style source-code angle-brackets icon.
+var IconCode = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(7.0, 7.0),
+		gfx.LineTo(2.0, 12.0),
+		gfx.LineTo(7.0, 17.0),
+		gfx.MoveTo(17.0, 7.0),
+		gfx.LineTo(22.0, 12.0),
+		gfx.LineTo(17.0, 17.0),
+		gfx.MoveTo(14.0, 5.0),
+		gfx.LineTo(10.0, 19.0),
+	},
+}
+
+// IconSave is a crisp Lucide-style floppy-disk save icon.
+var IconSave = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.LineTo(16.0, 3.0),
+		gfx.LineTo(21.0, 8.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(17.0, 21.0),
+		gfx.LineTo(17.0, 13.0),
+		gfx.LineTo(7.0, 13.0),
+		gfx.LineTo(7.0, 21.0),
+		gfx.MoveTo(7.0, 3.0),
+		gfx.LineTo(7.0, 8.0),
+		gfx.LineTo(15.0, 8.0),
+	},
+}
+
+// IconChevronUp is a crisp Lucide-style upward chevron vector icon.
+var IconChevronUp = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(18.0, 15.0),
+		gfx.LineTo(12.0, 9.0),
+		gfx.LineTo(6.0, 15.0),
+	},
+}
+
+// IconMessageSquare is a crisp Lucide-style speech/comment bubble vector icon.
+var IconMessageSquare = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.0, 15.0),
+		gfx.CubicTo(21.0, 16.1046, 20.1046, 17.0, 19.0, 17.0),
+		gfx.LineTo(7.0, 17.0),
+		gfx.LineTo(3.0, 21.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.LineTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.ClosePath(),
+	},
+}
+
+// IconRotateCcw is a crisp Lucide-style counter-clockwise undo arrow vector icon.
+var IconRotateCcw = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3.0, 12.0),
+		gfx.CubicTo(3.0, 16.9706, 7.02944, 21.0, 12.0, 21.0),
+		gfx.CubicTo(16.9706, 21.0, 21.0, 16.9706, 21.0, 12.0),
+		gfx.CubicTo(21.0, 7.02944, 16.9706, 3.0, 12.0, 3.0),
+		gfx.CubicTo(9.48, 3.0, 7.20, 4.02, 5.64, 5.64),
+		gfx.LineTo(3.0, 8.0),
+		gfx.MoveTo(3.0, 3.0),
+		gfx.LineTo(3.0, 8.0),
+		gfx.LineTo(8.0, 8.0),
+	},
+}
+
+// IconFilePlus is a crisp Lucide-style document-with-plus vector icon.
+var IconFilePlus = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(14.5, 2.5),
+		gfx.LineTo(6.5, 2.5),
+		gfx.CubicTo(5.4, 2.5, 4.5, 3.4, 4.5, 4.5),
+		gfx.LineTo(4.5, 19.5),
+		gfx.CubicTo(4.5, 20.6, 5.4, 21.5, 6.5, 21.5),
+		gfx.LineTo(17.5, 21.5),
+		gfx.CubicTo(18.6, 21.5, 19.5, 20.6, 19.5, 19.5),
+		gfx.LineTo(19.5, 7.5),
+		gfx.ClosePath(),
+		gfx.MoveTo(14.0, 2.5),
+		gfx.LineTo(14.0, 8.0),
+		gfx.LineTo(19.5, 8.0),
+		gfx.MoveTo(12.0, 11.5),
+		gfx.LineTo(12.0, 17.5),
+		gfx.MoveTo(9.0, 14.5),
+		gfx.LineTo(15.0, 14.5),
+	},
+}
+
+// IconTrash is a crisp Lucide-style trash can vector icon.
+var IconTrash = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3.0, 6.0),
+		gfx.LineTo(21.0, 6.0),
+		gfx.MoveTo(8.0, 6.0),
+		gfx.LineTo(8.0, 4.0),
+		gfx.CubicTo(8.0, 2.89543, 8.89543, 2.0, 10.0, 2.0),
+		gfx.LineTo(14.0, 2.0),
+		gfx.CubicTo(15.1046, 2.0, 16.0, 2.89543, 16.0, 4.0),
+		gfx.LineTo(16.0, 6.0),
+		gfx.MoveTo(19.0, 6.0),
+		gfx.LineTo(19.0, 20.0),
+		gfx.CubicTo(19.0, 21.1046, 18.1046, 22.0, 17.0, 22.0),
+		gfx.LineTo(7.0, 22.0),
+		gfx.CubicTo(5.89543, 22.0, 5.0, 21.1046, 5.0, 20.0),
+		gfx.LineTo(5.0, 6.0),
+		gfx.MoveTo(10.0, 11.0),
+		gfx.LineTo(10.0, 17.0),
+		gfx.MoveTo(14.0, 11.0),
+		gfx.LineTo(14.0, 17.0),
+	},
+}
+
+// IconHistory is a crisp Lucide-style commit-history clock-arrow vector icon.
+var IconHistory = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3.0, 12.0),
+		gfx.CubicTo(3.0, 16.9706, 7.02944, 21.0, 12.0, 21.0),
+		gfx.CubicTo(16.9706, 21.0, 21.0, 16.9706, 21.0, 12.0),
+		gfx.CubicTo(21.0, 7.02944, 16.9706, 3.0, 12.0, 3.0),
+		gfx.CubicTo(9.48, 3.0, 7.20, 4.02, 5.64, 5.64),
+		gfx.LineTo(3.0, 8.0),
+		gfx.MoveTo(3.0, 3.0),
+		gfx.LineTo(3.0, 8.0),
+		gfx.LineTo(8.0, 8.0),
+		gfx.MoveTo(12.0, 7.0),
+		gfx.LineTo(12.0, 12.0),
+		gfx.LineTo(16.0, 14.0),
+	},
+}
+
+// IconListTree is a crisp Lucide-style nested code-outline tree vector icon.
+var IconListTree = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  1.75,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(8.0, 6.0),
+		gfx.LineTo(21.0, 6.0),
+		gfx.MoveTo(12.0, 12.0),
+		gfx.LineTo(21.0, 12.0),
+		gfx.MoveTo(12.0, 18.0),
+		gfx.LineTo(21.0, 18.0),
+		gfx.MoveTo(3.5, 6.0),
+		gfx.LineTo(3.5, 10.0),
+		gfx.CubicTo(3.5, 11.1046, 4.39543, 12.0, 5.5, 12.0),
+		gfx.LineTo(8.5, 12.0),
+		gfx.MoveTo(3.5, 10.0),
+		gfx.LineTo(3.5, 16.0),
+		gfx.CubicTo(3.5, 17.1046, 4.39543, 18.0, 5.5, 18.0),
+		gfx.LineTo(8.5, 18.0),
+	},
+}
