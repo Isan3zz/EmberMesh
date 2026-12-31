@@ -34,11 +34,12 @@ type LendingControl interface {
 }
 
 // NetworkControl manages appearance theme mode, split-proxy / Tailscale network
-// settings, and interactive Tailscale login.
+// settings, and interactive Tailscale login/logout.
 type NetworkControl interface {
 	SetThemeMode(mode string) error
 	UpdateNetworkConfig(input NetworkConfigInput) error
 	StartTailscaleLogin(openBrowser bool) (string, error)
+	LogoutTailscale() error
 }
 
 // AccountControl manages local subscription credentials, OAuth flows, and

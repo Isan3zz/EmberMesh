@@ -112,6 +112,39 @@ func (h *SettingsHost) startTailscaleLoginAsync() {
 	}()
 }
 
+func (h *SettingsHost) logoutTailscaleAsync() {
+	if h.svc == nil || h.state.NetLoggingOut {
+		return
+	}
+	h.state.NetLoggingOut = true
+	h.state.NetMsg = ""
+	go func() {
+		err := h.svc.LogoutTailscale()
+		snap, _ := h.svc.GetMeshSnapshot()
+		h.post(func() {
+			h.state.NetLoggingOut = false
+			if err != nil {
+				h.state.NetMsg = "退出组网账号失败：" + err.Error()
+				h.state.NetMsgOK = false
+				if h.onError != nil {
+					h.onError(err.Error())
+				}
+			} else {
+				h.state.LoginURL = ""
+				if h.onLoginURL != nil {
+					h.onLoginURL("")
+				}
+				if snap != nil {
+					h.handleSnapshotOnUI(snap)
+				}
+				h.state.NetMsg = "已退出原组网账号，点击「一键浏览器登录」即可登录新账号"
+				h.state.NetMsgOK = true
+			}
+			h.invalidate()
+		})
+	}()
+}
+
 func (h *SettingsHost) togglePeerBlockAsync(node quota.PeerNode) {
 	if h.svc == nil {
 		return
@@ -341,6 +374,39 @@ func (h *SettingsHost) renderNetworkStatusCard(pal EmberPalette, snap *emapp.Mes
 				})
 				if refBtn.Clicked() && !h.state.NetRefreshing {
 					h.refreshNetworkPeersAsync()
+				}
+			})
+
+			// Logged-in Tailscale Account & Switch Account Row
+			acctText := strings.TrimSpace(snap.MeshAccount)
+			if acctText == "" {
+				acctText = "已授权组网节点"
+			}
+			ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
+				ui.Row().Grow(1).Items(ui.Center).Gap(8).Clip().Children(func() {
+					ui.Text("组网账号").FontSize(11).Color(pal.TextSecondary).Shrink(0)
+					ui.Text(acctText).FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextPrimary).Ellipsis()
+				})
+
+				outLbl := "切换账号"
+				if h.state.NetLoggingOut {
+					outLbl = "退出中…"
+				}
+				outBtn := ui.Row().Height(22).PadX(8).Radius(5).Center().Shrink(0).
+					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle)
+				if h.state.NetLoggingOut {
+					outBtn.Opacity(0.5).HitWith(ui.ID(), "切换组网账号", gfx.HitOptions{Disabled: true})
+				} else {
+					outBtn.Hit(ui.ID(), "切换组网账号").
+						Tooltip("退出当前 Tailscale 账号并重新登录其他账号").
+						Hover(ui.Look{}.Background(pal.SurfaceHover))
+				}
+				outBtn.Children(func() {
+					ui.Text(outLbl).FontSize(11).Color(pal.TextSecondary).
+						StateFrom(outBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
+				})
+				if outBtn.Clicked() && !h.state.NetLoggingOut {
+					h.logoutTailscaleAsync()
 				}
 			})
 

@@ -226,10 +226,6 @@ linters:
         text: 'of func `ParseAntigravityRecommendedModels` is high'
         linters:
           - gocyclo
-      - path: '^internal/ui/tray_presenter\.go$'
-        text: 'of func `buildTrayPresentation` is high'
-        linters:
-          - gocyclo
       - path: '^internal/ui/view_accounts\.go$'
         text: "(of func `\\(\\*SettingsHost\\)\\.renderAccountsBody` is high|Function 'renderAccountsBody' (is too long|has too many statements))"
         linters:

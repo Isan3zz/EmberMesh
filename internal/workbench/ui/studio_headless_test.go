@@ -39,6 +39,7 @@ type fakeBridge struct {
 	startOAuthFn  func(provider string, openBrowser bool) (*cpa.OAuthStartResult, error)
 	pollOAuthFn   func(state string) (*cpa.OAuthStatusResult, error)
 	submitOAuthFn func(provider, state, callbackURL string) error
+	logoutFn      func() error
 }
 
 func newFakeBridge() *fakeBridge {
@@ -171,6 +172,15 @@ func (f *fakeBridge) KillBorrowedStreams() (int, error)                  { retur
 func (f *fakeBridge) SetPeerBlocked(string, bool) error                  { return nil }
 func (f *fakeBridge) UpdateNetworkConfig(emapp.NetworkConfigInput) error { return nil }
 func (f *fakeBridge) StartTailscaleLogin(bool) (string, error)           { return "", nil }
+func (f *fakeBridge) LogoutTailscale() error {
+	f.mu.Lock()
+	fn := f.logoutFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return nil
+}
 func (f *fakeBridge) ListLocalCredentials() ([]cpa.CredentialSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1929,5 +1939,57 @@ func TestStudioHeadlessOnThreadMetaUpdatedAndAsyncPermissionModePreservesNativeS
 	saved, ok := st.GetThread(th.ID)
 	if !ok || saved.NativeSessionID != "native_sess_abc123" || saved.PermissionMode != "auto" {
 		t.Fatalf("expected NativeSessionID preserved alongside PermissionMode=auto, got %+v", saved)
+	}
+}
+
+func TestStudioHeadlessSettingsModalTailscaleAccountAndSwitch(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	br := newFakeBridge()
+	br.snap.MeshAccount = "studio-user@example.com"
+	var logoutCalls int
+	br.logoutFn = func() error {
+		br.mu.Lock()
+		logoutCalls++
+		cp := br.snap.Clone()
+		cp.MeshState = "NeedsLogin"
+		cp.MeshAccount = ""
+		cp.MeshAuthURL = ""
+		cp.Peers = nil
+		br.snap = cp
+		subs := append([]bridge.EventCallbacks(nil), br.subs...)
+		br.mu.Unlock()
+		for _, cb := range subs {
+			if cb.OnSnapshot != nil {
+				cb.OnSnapshot(cp.Clone())
+			}
+		}
+		return nil
+	}
+
+	ctrl, driver := openHeadlessStudio(t, br, st, StudioHooks{})
+	ctrl.PostUI(func() {
+		ctrl.openSettingsModal(SettingsTabNetwork)
+	})
+	_ = driver.Pump()
+
+	if !studioHasText(driver, "组网账号") || !studioHasText(driver, "studio-user@example.com") || !studioHasText(driver, "切换账号") {
+		t.Fatal("expected Studio Settings Network tab to display Tailscale MeshAccount and Switch Account button")
+	}
+
+	studioClickHit(t, driver, "切换组网账号")
+	waitStudio(t, driver, func() bool {
+		br.mu.Lock()
+		n := logoutCalls
+		br.mu.Unlock()
+		return n == 1 && ctrl.State().Snapshot != nil && ctrl.State().Snapshot.MeshState == "NeedsLogin"
+	}, "Studio LogoutTailscale completion and NeedsLogin snapshot")
+
+	if !studioHasText(driver, "一键登录免费 Tailscale 组网") || !studioHasText(driver, "已退出原组网账号") {
+		t.Fatal("expected Studio Settings Network tab to show unlogged CTA and confirmation banner after account switch")
 	}
 }

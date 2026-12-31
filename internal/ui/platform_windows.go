@@ -26,7 +26,6 @@ var (
 	procGetWindowTextW           = modUser32.NewProc("GetWindowTextW")
 	procGetCursorPos             = modUser32.NewProc("GetCursorPos")
 	procMonitorFromPoint         = modUser32.NewProc("MonitorFromPoint")
-	procMonitorFromWindow        = modUser32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW          = modUser32.NewProc("GetMonitorInfoW")
 	procGetDpiForWindow          = modUser32.NewProc("GetDpiForWindow")
 	procReleaseCapture           = modUser32.NewProc("ReleaseCapture")
@@ -205,12 +204,7 @@ func monitorInfoByHandle(hmon uintptr) (winMonitorInfo, bool) {
 	return info, true
 }
 
-func monitorScale(hmon, hwnd uintptr, preferWindowDPI bool) float64 {
-	if preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
-		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
-			return float64(dpi) / 96.0
-		}
-	}
+func monitorScale(hmon, hwnd uintptr) float64 {
 	if hmon != 0 && procGetDpiForMonitor.Find() == nil {
 		var dpiX, dpiY uint32
 		hr, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
@@ -218,7 +212,7 @@ func monitorScale(hmon, hwnd uintptr, preferWindowDPI bool) float64 {
 			return float64(dpiX) / 96.0
 		}
 	}
-	if !preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
 		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
 			return float64(dpi) / 96.0
 		}
@@ -237,45 +231,6 @@ func physicalWorkAreaToLogical(work winRect, scale float64) (workX, workY, workW
 	return workX, workY, workW, workH
 }
 
-func projectLogicalPointToPhysical(logicalX, logicalY int, scale float64) winPoint {
-	if scale <= 0 {
-		scale = 1.0
-	}
-	return winPoint{
-		X: int32(math.Round(float64(logicalX) * scale)),
-		Y: int32(math.Round(float64(logicalY) * scale)),
-	}
-}
-
-func clampLogicalRectToPhysicalWorkArea(curLogicalX, curLogicalY, winW, winH int, work winRect, scale float64, margin int) (int, int) {
-	workX, workY, workW, workH := physicalWorkAreaToLogical(work, scale)
-	if workW <= 0 || workH <= 0 {
-		return curLogicalX, curLogicalY
-	}
-	return clampBox(curLogicalX, curLogicalY, winW, winH, workX, workY, workW, workH, margin)
-}
-
-func windowMonitorWorkArea(hwnd uintptr) (work winRect, scale float64, ok bool) {
-	if hwnd == 0 {
-		return winRect{}, 1.0, false
-	}
-	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
-	info, ok := monitorInfoByHandle(hmon)
-	if !ok {
-		return winRect{}, 1.0, false
-	}
-	return info.Work, monitorScale(hmon, hwnd, true), true
-}
-
-func pointMonitorWorkArea(pt winPoint) (work winRect, scale float64, ok bool) {
-	hmon := monitorFromPoint(pt)
-	info, ok := monitorInfoByHandle(hmon)
-	if !ok {
-		return winRect{}, 1.0, false
-	}
-	return info.Work, monitorScale(hmon, 0, false), true
-}
-
 func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, workW, workH, curX, curY int, mon winRect, scale float64, ok bool) {
 	hmon := monitorFromPoint(pt)
 	info, ok := monitorInfoByHandle(hmon)
@@ -283,7 +238,7 @@ func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, work
 		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
 	}
 
-	scale = monitorScale(hmon, findAppWindow(windowTitle), false)
+	scale = monitorScale(hmon, findAppWindow(windowTitle))
 	workX, workY, workW, workH = physicalWorkAreaToLogical(info.Work, scale)
 	curX = int(math.Round(float64(pt.X) / scale))
 	curY = int(math.Round(float64(pt.Y) / scale))
@@ -321,50 +276,6 @@ func computeTrayPopoverPosition(winW, winH int, windowTitle string) (x, y int, o
 
 	x, y = clampBox(x, y, winW, winH, workX, workY, workW, workH, margin)
 	return x, y, true
-}
-
-func clampWindowWithResolver(
-	curLogicalX, curLogicalY, winW, winH int,
-	windowMonitor func() (winRect, float64, bool),
-	pointMonitor func(winPoint) (winRect, float64, bool),
-) (int, int) {
-	// Prefer querying the window's own monitor and DPI directly so mixed-DPI multi-monitor
-	// setups never misproject the window's coordinates using the cursor monitor's scale.
-	if windowMonitor != nil {
-		if work, scale, ok := windowMonitor(); ok {
-			return clampLogicalRectToPhysicalWorkArea(curLogicalX, curLogicalY, winW, winH, work, scale, 6)
-		}
-	}
-
-	if pointMonitor == nil {
-		return curLogicalX, curLogicalY
-	}
-	probe := winPoint{
-		X: int32(curLogicalX + 16),
-		Y: int32(curLogicalY + 16),
-	}
-	work, scale, ok := pointMonitor(probe)
-	if !ok {
-		return curLogicalX, curLogicalY
-	}
-	if math.Abs(scale-1.0) > 1e-6 {
-		scaledProbe := projectLogicalPointToPhysical(curLogicalX+16, curLogicalY+16, scale)
-		if sWork, sScale, sOK := pointMonitor(scaledProbe); sOK {
-			work, scale = sWork, sScale
-		}
-	}
-	return clampLogicalRectToPhysicalWorkArea(curLogicalX, curLogicalY, winW, winH, work, scale, 6)
-}
-
-// clampWindowToWorkArea keeps an expanded window (e.g. 292x72 -> 380x560) strictly inside the monitor's work area.
-func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, windowTitle string) (x, y int) {
-	return clampWindowWithResolver(
-		curLogicalX, curLogicalY, winW, winH,
-		func() (winRect, float64, bool) {
-			return windowMonitorWorkArea(findAppWindow(windowTitle))
-		},
-		pointMonitorWorkArea,
-	)
 }
 
 func clampBox(x, y, w, h, workX, workY, workW, workH, margin int) (int, int) {

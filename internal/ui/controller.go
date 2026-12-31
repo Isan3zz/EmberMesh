@@ -23,8 +23,6 @@ const (
 	WindowTitle      = "EmberMesh"
 	FullWindowWidth  = 380
 	FullWindowHeight = 560
-	MiniWindowWidth  = 292
-	MiniWindowHeight = 72
 )
 
 // ShellHooks connects the minimalist tray dashboard with the sibling Studio shell
@@ -39,12 +37,15 @@ type ShellHooks struct {
 
 // Controller bridges TrayBackend and the Viva native GPU window + status item loop.
 type Controller struct {
-	svc            TrayBackend
-	baseTrayIcon   []byte
-	lightTrayIcon  []byte
-	trayIcons      trayIconCache
-	isLightSurface func() bool
-	startSilent    bool
+	svc                  TrayBackend
+	baseTrayIcon         []byte
+	lightTrayIcon        []byte
+	baseTrayStatusIcon   vapp.StatusIcon
+	lightTrayStatusIcon  vapp.StatusIcon
+	trayIconApplied      bool
+	trayIconAppliedLight bool
+	isLightSurface       func() bool
+	startSilent          bool
 
 	vivaApp        *vapp.Application
 	window         *vapp.Window
@@ -85,14 +86,23 @@ type Controller struct {
 func NewController(svc TrayBackend, baseTrayIcon []byte, startSilent bool) *Controller {
 	cfg := svc.GetConfig()
 	snap, _ := svc.GetMeshSnapshot()
+	lightIcon := AdaptTrayIconForLightSurface(baseTrayIcon)
+	isTemplate := runtime.GOOS == "darwin"
+	baseStatus := decodeTrayStatusIcon(baseTrayIcon, isTemplate)
+	lightStatus := baseStatus
+	if !isTemplate && len(lightIcon) > 0 {
+		lightStatus = decodeTrayStatusIcon(lightIcon, false)
+	}
 	c := &Controller{
-		svc:            svc,
-		baseTrayIcon:   baseTrayIcon,
-		lightTrayIcon:  AdaptTrayIconForLightSurface(baseTrayIcon),
-		isLightSurface: isLightTraySurface,
-		startSilent:    startSilent,
-		openURL:        vapp.OpenURL,
-		state:          newUIState(cfg, snap),
+		svc:                 svc,
+		baseTrayIcon:        baseTrayIcon,
+		lightTrayIcon:       lightIcon,
+		baseTrayStatusIcon:  baseStatus,
+		lightTrayStatusIcon: lightStatus,
+		isLightSurface:      isLightTraySurface,
+		startSilent:         startSilent,
+		openURL:             vapp.OpenURL,
+		state:               newUIState(cfg, snap),
 	}
 	c.activeDelivery = &c.delivery
 	c.snapSlot = c.delivery.NewLatest()
@@ -194,11 +204,6 @@ func (c *Controller) BindHooks(hooks *emapp.RuntimeHooks) {
 			c.wake.Invalidate()
 		})
 	}
-	hooks.SetMiniMode = func(mini bool) {
-		c.postUI(func() {
-			c.applyWindowMiniMode(mini)
-		})
-	}
 	hooks.OnThemeChanged = func(mode config.ThemeMode) {
 		c.postUI(func() {
 			c.state.Config.ThemeMode = mode
@@ -258,17 +263,16 @@ func (c *Controller) applySnapshotOnUI(snap *emapp.MeshSnapshot) {
 		return
 	}
 	prevErr := ""
+	prevMeshState := ""
 	if c.state.Snapshot != nil {
 		prevErr = c.state.Snapshot.RuntimeError
+		prevMeshState = c.state.Snapshot.MeshState
 	}
 	c.state.Snapshot = snap
-	c.state.MiniMode = snap.MiniMode
 	if snap.RuntimeError != "" && snap.RuntimeError != prevErr {
 		c.state.ErrorToast = "内嵌代理引擎异常退出：" + snap.RuntimeError
 	}
-	if snap.MeshAuthURL != "" {
-		c.state.LoginURL = snap.MeshAuthURL
-	}
+	c.state.LoginURL = syncLoginURLFromSnapshot(c.state.LoginURL, prevMeshState, snap)
 	cfg := c.svc.GetConfig()
 	prevTheme := c.state.Config.ThemeMode
 	c.state.Config = cfg
@@ -327,7 +331,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 		WindowMode:            vapp.WindowFrameless,
 		D3D11LowMemoryUploads: true,
 		// ClearColor is read once at window creation by Viva v0.7.1 (no dynamic SetClearColor API);
-		// renderRoot and renderMiniHUD always fill 100% of the canvas with pal.BgCanvas on every paint.
+		// renderRoot always fills 100% of the canvas with pal.BgCanvas on every paint.
 		ClearColor: vapp.Color{
 			Red:   float64(c.palette.BgCanvas.Red),
 			Green: float64(c.palette.BgCanvas.Green),
@@ -345,7 +349,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 			if c.state.Snapshot != nil {
 				pinned = c.state.Snapshot.WindowPinned
 			}
-			if !pinned && !c.state.MiniMode {
+			if !pinned {
 				c.hidePanel(true)
 			}
 			return gfx.EventResult{}
@@ -386,6 +390,7 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 
 	c.stopThemeWatch = vapp.WatchSystemAppearance(func() {
 		c.recomputeTheme()
+		c.syncTrayIconForSurface()
 		c.refreshTrayWithSnapshot(c.state.Snapshot)
 		c.wake.Invalidate()
 	})
@@ -400,15 +405,23 @@ func (c *Controller) AttachApplication(application *vapp.Application, showOnStar
 	return nil
 }
 
-func (c *Controller) currentBaseTrayIcon() []byte {
-	if runtime.GOOS != "darwin" && isLightTraySurface() && len(c.lightTrayIcon) > 0 {
-		return c.lightTrayIcon
+func (c *Controller) currentTraySurfaceIsLight() bool {
+	if len(c.lightTrayIcon) == 0 {
+		return false
 	}
-	return c.baseTrayIcon
+	lightFn := c.isLightSurface
+	if lightFn == nil {
+		lightFn = isLightTraySurface
+	}
+	return lightFn()
 }
 
 func (c *Controller) setupSystemTray(application *vapp.Application) {
-	statusIcon := decodeTrayStatusIcon(c.currentBaseTrayIcon(), runtime.GOOS == "darwin")
+	isLight := runtime.GOOS != "darwin" && c.currentTraySurfaceIsLight()
+	statusIcon := c.baseTrayStatusIcon
+	if isLight {
+		statusIcon = c.lightTrayStatusIcon
+	}
 	item, err := application.AddStatusItem(vapp.StatusItemConfig{
 		Tooltip: "EmberMesh - P2P AI Quota Mesh",
 		Icon:    statusIcon,
@@ -517,6 +530,8 @@ func (c *Controller) setupSystemTray(application *vapp.Application) {
 		return
 	}
 	c.tray = item
+	c.trayIconApplied = true
+	c.trayIconAppliedLight = isLight
 	if runtime.GOOS == "darwin" {
 		item.SetTitle(" EmberMesh")
 	}
@@ -542,14 +557,31 @@ func decodeTrayStatusIcon(pngBytes []byte, template bool) vapp.StatusIcon {
 	return vapp.StatusIcon{Size: sz, RGBA: rgba, Template: template}
 }
 
-func (c *Controller) applyTrayUpdateOnUI(label, tooltip string, iconBytes []byte) {
+func (c *Controller) syncTrayIconForSurface() {
+	if c.tray == nil || runtime.GOOS == "darwin" {
+		return
+	}
+	isLight := c.currentTraySurfaceIsLight()
+	if c.trayIconApplied && c.trayIconAppliedLight == isLight {
+		return
+	}
+	icon := c.baseTrayStatusIcon
+	if isLight {
+		icon = c.lightTrayStatusIcon
+	}
+	_ = c.tray.SetIcon(icon)
+	c.trayIconApplied = true
+	c.trayIconAppliedLight = isLight
+}
+
+func (c *Controller) applyTrayUpdateOnUI(label, tooltip string) {
 	if c.tray == nil {
 		return
 	}
 	if runtime.GOOS == "darwin" {
 		c.tray.SetTitle(label)
-	} else if len(iconBytes) > 0 {
-		_ = c.tray.SetIcon(decodeTrayStatusIcon(iconBytes, false))
+	} else {
+		c.syncTrayIconForSurface()
 	}
 	if tooltip != "" {
 		c.tray.SetTooltip(tooltip)
@@ -568,12 +600,8 @@ func (c *Controller) ShowPanel(resetPos bool) {
 	}
 	c.posMu.Unlock()
 
-	w, h := FullWindowWidth, FullWindowHeight
-	if c.state.MiniMode {
-		w, h = MiniWindowWidth, MiniWindowHeight
-	}
 	if needPos {
-		if x, y, ok := computeTrayPopoverPosition(w, h, WindowTitle); ok {
+		if x, y, ok := computeTrayPopoverPosition(FullWindowWidth, FullWindowHeight, WindowTitle); ok {
 			_ = c.window.SetPosition(x, y)
 		}
 	}
@@ -593,40 +621,9 @@ func (c *Controller) hidePanel(fromAutoDeactivate bool) {
 	c.window.Hide()
 }
 
-func (c *Controller) applyWindowMiniMode(mini bool) {
-	// Sync local MiniMode before resizing so the synchronous WM_SIZE/OnResize repaint draws
-	// the full-bleed pal.BgCanvas target layout in the first resized swap-chain frame,
-	// without mutating the shared read-only *emapp.MeshSnapshot.
-	c.state.MiniMode = mini
-	if c.window == nil {
-		c.wake.Invalidate()
-		return
-	}
-	if mini {
-		_ = c.window.SetSize(MiniWindowWidth, MiniWindowHeight)
-		c.wake.Invalidate()
-		return
-	}
-	_ = c.window.SetSize(FullWindowWidth, FullWindowHeight)
-	if frame, ok := c.window.Frame(); ok {
-		clampedX, clampedY := clampWindowToWorkArea(
-			int(math.Round(float64(frame.X))),
-			int(math.Round(float64(frame.Y))),
-			FullWindowWidth,
-			FullWindowHeight,
-			WindowTitle,
-		)
-		if clampedX != int(math.Round(float64(frame.X))) || clampedY != int(math.Round(float64(frame.Y))) {
-			_ = c.window.SetPosition(clampedX, clampedY)
-		}
-	}
-	c.wake.Invalidate()
-}
-
-// handleWindowPointer enables smooth native window dragging from empty areas of the top header or Mini HUD.
+// handleWindowPointer enables smooth native window dragging from empty areas of the top header.
 func (c *Controller) handleWindowPointer(ev gfx.PointerEvent) gfx.EventResult {
-	mini := c.state.MiniMode
-	inDragZone := mini || ev.Y <= 42
+	inDragZone := ev.Y <= 42
 
 	switch ev.Kind {
 	case gfx.PointerDown:
@@ -769,27 +766,9 @@ func (c *Controller) setThemeAsync(mode config.ThemeMode) {
 	}()
 }
 
-func (c *Controller) cycleThemeAsync() {
-	cur := c.state.Config.ThemeMode
-	var next config.ThemeMode
-	switch cur {
-	case config.ThemeModeSystem:
-		next = config.ThemeModeLight
-	case config.ThemeModeLight:
-		next = config.ThemeModeDark
-	default:
-		next = config.ThemeModeSystem
-	}
-	c.setThemeAsync(next)
-}
-
-// renderRoot dispatches to Mini HUD, secondary drawers, or main dashboard + compliance modal.
+// renderRoot dispatches to secondary drawers or main dashboard + compliance modal.
 func (c *Controller) renderRoot() {
 	pal := c.palette
-	if c.state.MiniMode {
-		c.renderMiniHUD(pal)
-		return
-	}
 
 	ui.Stack().Fill().Background(pal.BgCanvas).Border(1, pal.BorderCard).Children(func() {
 		switch c.state.Drawer {

@@ -153,8 +153,12 @@ func TestDualThemePaletteIntegrity(t *testing.T) {
 	}
 }
 
-func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
+func TestHeadlessDashboardDrawersAndThemeSwitch(t *testing.T) {
 	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+	var studioOpened bool
+	ctrl.SetShellHooks(ShellHooks{
+		OpenStudio: func() { studioOpened = true },
+	})
 
 	// Inject rich multi-node snapshot (self + partner node with pools & windows)
 	now := time.Now().Unix()
@@ -166,7 +170,6 @@ func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
 		RoutingMode:    "manual",
 		TargetNodeID:   "self",
 		WindowPinned:   true,
-		MiniMode:       false,
 		Self: quota.PeerNode{
 			NodeID:         "em-work-pc",
 			Hostname:       "Work-PC",
@@ -240,11 +243,14 @@ func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
 			curCfg.TargetNodeID == "em-partner-mac"
 	}, "partner node approval and route switch")
 
-	// 3. Cycle theme mode from Top Bar (system -> light)
-	clickHitByLabel(t, driver, "外观：跟随系统")
-	waitCondition(t, driver, func() bool {
-		return svc.GetConfig().ThemeMode == config.ThemeModeLight && !ctrl.palette.IsDark
-	}, "ThemeModeLight persistence and palette switch")
+	// 3. Verify simplified Top Bar shows full 127.0.0.1:17890 without truncation and switches to Studio cleanly
+	if !screenContainsText(driver, "127.0.0.1:17890") {
+		t.Fatal("expected full 127.0.0.1:17890 visible in simplified top bar without truncation")
+	}
+	clickHitByLabel(t, driver, "切换至 Studio 工作台")
+	if !studioOpened {
+		t.Fatal("expected OpenStudio callback invoked when clicking topbar Studio button")
+	}
 
 	// 4. Navigate through all three secondary drawers and back
 	clickHitByLabel(t, driver, "订阅凭证管理")
@@ -263,26 +269,24 @@ func TestHeadlessDashboardDrawersMiniModeAndThemeSwitch(t *testing.T) {
 	}
 	clickHitByLabel(t, driver, "返回主面板")
 
-	clickHitByLabel(t, driver, "远程设备连接")
+	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 360, DeltaY: 220, Precise: true}); err != nil {
+		t.Fatalf("scroll node list failed: %v", err)
+	}
+	_ = driver.Pump()
+	clickHitByLabel(t, driver, "首页连接远程设备")
 	if !screenContainsText(driver, "远程设备连接") || !screenContainsText(driver, "界面外观") {
 		t.Fatal("expected Remote Connection view with appearance selector")
 	}
-	// Switch to Dark Mode inside NetworkView
+	// Switch to Light then Dark Mode inside NetworkView
+	clickHitByLabel(t, driver, "浅色模式")
+	waitCondition(t, driver, func() bool {
+		return svc.GetConfig().ThemeMode == config.ThemeModeLight && !ctrl.palette.IsDark
+	}, "ThemeModeLight from NetworkView")
 	clickHitByLabel(t, driver, "深色模式")
 	waitCondition(t, driver, func() bool {
 		return svc.GetConfig().ThemeMode == config.ThemeModeDark && ctrl.palette.IsDark
 	}, "ThemeModeDark from NetworkView")
 	clickHitByLabel(t, driver, "返回主面板")
-
-	// 5. Switch to 292x72 Mini Floating HUD mode and expand back
-	clickHitByLabel(t, driver, "迷你悬浮条模式")
-	waitCondition(t, driver, func() bool {
-		return ctrl.state.Snapshot != nil && ctrl.state.Snapshot.MiniMode
-	}, "MiniMode=true in snapshot")
-	clickHitByLabel(t, driver, "展开完整面板")
-	waitCondition(t, driver, func() bool {
-		return ctrl.state.Snapshot != nil && !ctrl.state.Snapshot.MiniMode
-	}, "MiniMode=false after clicking expand")
 }
 
 func TestHeadlessPolicyTunerRecentLogAndBorrowBanner(t *testing.T) {
@@ -433,6 +437,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 		GatewayAddr:    "127.0.0.1:17890",
 		GatewayRunning: true,
 		MeshState:      "Running",
+		MeshAccount:    "hyc@outlook.com",
 		Self: quota.PeerNode{
 			NodeID:      "self-1",
 			Hostname:    "em-hyc-pc",
@@ -460,6 +465,9 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	_ = driver.Pump()
 	if !screenContainsText(driver, "组网在线") || !screenContainsText(driver, "em-hyc-pc") {
 		t.Fatal("expected online status badge with em-hyc-pc")
+	}
+	if !screenContainsText(driver, "组网账号") || !screenContainsText(driver, "hyc@outlook.com") || !screenContainsText(driver, "切换账号") {
+		t.Fatal("expected logged-in Tailscale account email and Switch Account button in Card 1")
 	}
 	if !screenContainsText(driver, "客厅 MacBook") || !screenContainsText(driver, "我的设备") || !screenContainsText(driver, "好友共享") {
 		t.Fatal("expected connected peers with role labels inside Card 1")
@@ -651,15 +659,6 @@ func TestHeadlessAccountsOAuthFlowsAndMultiPoolMiniHUD(t *testing.T) {
 	if !screenContainsText(driver, "WDJB-4291") || !screenContainsText(driver, "已同步") || !screenContainsText(driver, "dev@embermesh.io") {
 		t.Fatal("expected GitHub device code, detected account badge, and managed credential email in AccountsView")
 	}
-
-	// 3. Verify dedicated 292x72 Mini HUD viewport rendering cleanly
-	miniCtrl, _, miniDriver := openHeadlessController(t, MiniWindowWidth, MiniWindowHeight)
-	miniSnap := *ctrl.state.Snapshot
-	miniSnap.MiniMode = true
-	miniCtrl.applySnapshotOnUI(&miniSnap)
-	if !screenContainsText(miniDriver, "搭子 · Alex-Studio") || !screenContainsText(miniDriver, "75%") || !screenContainsText(miniDriver, "4/9") {
-		t.Fatal("expected 292x72 Mini HUD to display attribution title, 75% remaining, and 4/9 session ratio")
-	}
 }
 
 func TestHeadlessPerProviderSplitRoutingPlanAAndB(t *testing.T) {
@@ -798,22 +797,13 @@ func TestHeadlessPerProviderSplitRoutingPlanAAndB(t *testing.T) {
 		return ok && m == config.RoutingModeManual && tgt == "em-peer-claude"
 	}, "Claude bound to em-peer-claude on UI")
 
-	// Sync synthetic snapshot with updated config and verify Hero split summary & Mini HUD split title.
+	// Sync synthetic snapshot with updated config and verify Hero split summary.
 	ctrl.applySnapshotOnUI(makeSplitSnap(svc.GetConfig()))
 	if !screenContainsText(driver, "多渠道独立路由") ||
 		!screenContainsText(driver, "Codex · Codex-Box") ||
 		!screenContainsText(driver, "Claude · Claude-Box") ||
 		!screenContainsText(driver, "Antigravity · 本机") {
 		t.Fatal("expected Hero section to display multi-provider split summary chips")
-	}
-
-	// Verify Mini HUD reflects split mode cleanly.
-	miniCtrl, _, miniDriver := openHeadlessController(t, MiniWindowWidth, MiniWindowHeight)
-	miniSnap := makeSplitSnap(svc.GetConfig())
-	miniSnap.MiniMode = true
-	miniCtrl.applySnapshotOnUI(miniSnap)
-	if !screenContainsText(miniDriver, "分流 ·") {
-		t.Fatal("expected Mini HUD to display split routing summary when per-provider overrides are active")
 	}
 
 	// Plan A: switch scope strip to Codex and change only Codex strategy to Smart Burn.
@@ -888,84 +878,6 @@ func TestEmbeddedFontsAndTypographyStacks(t *testing.T) {
 	// Verify InstallEmbeddedFonts is safe and idempotent when invoked multiple times.
 	InstallEmbeddedFonts()
 	InstallEmbeddedFonts()
-}
-
-func TestApplyWindowMiniModeDoesNotMutateSharedSnapshot(t *testing.T) {
-	ctrl, _, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
-
-	snap := &emapp.MeshSnapshot{
-		GatewayAddr:    "127.0.0.1:17890",
-		GatewayRunning: true,
-		MeshState:      "Running",
-		RoutingMode:    "manual",
-		TargetNodeID:   "self",
-		WindowPinned:   true,
-		MiniMode:       false,
-		Self: quota.PeerNode{
-			NodeID:   "em-self",
-			Hostname: "Work-PC",
-			IsSelf:   true,
-			Online:   true,
-		},
-	}
-
-	ctrl.ApplySnapshotAsync(snap)
-	waitCondition(t, driver, func() bool {
-		return ctrl.state.Snapshot == snap
-	}, "initial shared snapshot applied")
-
-	// Toggle into Mini HUD mode: local UI state must update without mutating snap.MiniMode.
-	ctrl.applyWindowMiniMode(true)
-	_ = driver.Pump()
-	if !ctrl.state.MiniMode {
-		t.Fatal("expected ctrl.state.MiniMode=true after applyWindowMiniMode(true)")
-	}
-	if snap.MiniMode {
-		t.Fatal("applyWindowMiniMode(true) MUST NOT mutate shared *emapp.MeshSnapshot.MiniMode")
-	}
-	if ctrl.state.Snapshot.MiniMode {
-		t.Fatal("ctrl.state.Snapshot.MiniMode must remain read-only false")
-	}
-	foundExpand := false
-	for _, hit := range driver.Snapshot().Hits {
-		if strings.Contains(hit.Label, "展开完整面板") {
-			foundExpand = true
-			break
-		}
-	}
-	if !foundExpand {
-		t.Fatal("expected Mini HUD to render when ctrl.state.MiniMode=true")
-	}
-
-	// Toggle back out of Mini HUD mode.
-	ctrl.applyWindowMiniMode(false)
-	_ = driver.Pump()
-	if ctrl.state.MiniMode {
-		t.Fatal("expected ctrl.state.MiniMode=false after applyWindowMiniMode(false)")
-	}
-	if snap.MiniMode {
-		t.Fatal("shared snapshot MiniMode must remain untouched false")
-	}
-
-	// Reverse case: start from a snapshot with MiniMode=true, then exit mini mode locally.
-	miniSnap := &emapp.MeshSnapshot{
-		GatewayAddr:    "127.0.0.1:17890",
-		GatewayRunning: true,
-		MeshState:      "Running",
-		MiniMode:       true,
-		Self:           snap.Self,
-	}
-	ctrl.applySnapshotOnUI(miniSnap)
-	if !ctrl.state.MiniMode {
-		t.Fatal("expected ctrl.state.MiniMode synced to true from miniSnap")
-	}
-	ctrl.applyWindowMiniMode(false)
-	if ctrl.state.MiniMode {
-		t.Fatal("expected ctrl.state.MiniMode=false after applyWindowMiniMode(false)")
-	}
-	if !miniSnap.MiniMode {
-		t.Fatal("applyWindowMiniMode(false) MUST NOT mutate shared miniSnap.MiniMode")
-	}
 }
 
 func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
@@ -1305,5 +1217,145 @@ func TestStaleSelectedProviderClearedOnSnapshotNotDuringRender(t *testing.T) {
 	ctrl.applySnapshotOnUI(snap)
 	if ctrl.state.SelectedProvider != "" {
 		t.Fatalf("expected applySnapshotOnUI to clear stale SelectedProvider, got %q", ctrl.state.SelectedProvider)
+	}
+}
+
+type stubTailscaleLogoutBackend struct {
+	TrayBackend
+	mu        sync.Mutex
+	calls     int
+	logoutErr error
+	snap      *emapp.MeshSnapshot
+}
+
+func (b *stubTailscaleLogoutBackend) LogoutTailscale() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls++
+	if b.logoutErr != nil {
+		return b.logoutErr
+	}
+	if b.snap != nil {
+		cp := b.snap.Clone()
+		cp.MeshState = "NeedsLogin"
+		cp.MeshAccount = ""
+		cp.MeshAuthURL = ""
+		cp.Peers = nil
+		b.snap = cp
+	}
+	return nil
+}
+
+func (b *stubTailscaleLogoutBackend) GetMeshSnapshot() (*emapp.MeshSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.snap != nil {
+		return b.snap.Clone(), nil
+	}
+	return b.TrayBackend.GetMeshSnapshot()
+}
+
+func TestHeadlessSettingsHostTailscaleLogoutAndCrossShellLoginURLSync(t *testing.T) {
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	onlineSnap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		MeshAccount:    "tray-user@example.com",
+		Self: quota.PeerNode{
+			NodeID:      "self-1",
+			Hostname:    "em-work",
+			TailscaleIP: "100.64.0.10",
+			IsSelf:      true,
+			Online:      true,
+		},
+	}
+	stub := &stubTailscaleLogoutBackend{
+		TrayBackend: svc,
+		logoutErr:   errors.New("control plane timeout"),
+		snap:        onlineSnap.Clone(),
+	}
+	ctrl.svc = stub
+	ctrl.settings.svc = stub
+
+	// 1. Seed a stale LoginURL from a previous session, then apply a Running snapshot without MeshAuthURL:
+	//    both Controller and SettingsHost must clear stale LoginURL.
+	ctrl.state.LoginURL = "https://login.tailscale.com/a/stale-old"
+	ctrl.settings.ApplyLoginURL("https://login.tailscale.com/a/stale-old")
+	ctrl.applySnapshotOnUI(onlineSnap)
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected Running snapshot to clear stale LoginURL; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+
+	// Open Network drawer and verify account email + Switch Account button render.
+	ctrl.openDrawer(DrawerNetwork)
+	ctrl.wake.Invalidate()
+	if !screenContainsText(driver, "tray-user@example.com") || !screenContainsText(driver, "切换账号") {
+		t.Fatal("expected MeshAccount and Switch Account button in Network drawer")
+	}
+
+	// 2. First click fails -> surfaces localized error message and keeps online state.
+	clickHitByLabel(t, driver, "切换组网账号")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.settings.state.NetLoggingOut && strings.Contains(ctrl.settings.state.NetMsg, "退出组网账号失败")
+	}, "logout error feedback banner")
+	if ctrl.settings.state.NetMsgOK {
+		t.Fatal("expected NetMsgOK=false on logout failure")
+	}
+
+	// 3. Second click succeeds -> invokes LogoutTailscale, clears LoginURL on both controller & SettingsHost,
+	//    and transitions UI back to unlogged one-click login CTA.
+	stub.mu.Lock()
+	stub.logoutErr = nil
+	stub.mu.Unlock()
+	ctrl.state.LoginURL = "https://login.tailscale.com/a/stale-before-logout"
+	ctrl.settings.ApplyLoginURL("https://login.tailscale.com/a/stale-before-logout")
+
+	clickHitByLabel(t, driver, "切换组网账号")
+	waitCondition(t, driver, func() bool {
+		return !ctrl.settings.state.NetLoggingOut &&
+			ctrl.settings.state.NetMsgOK &&
+			ctrl.state.Snapshot != nil &&
+			ctrl.state.Snapshot.MeshState == "NeedsLogin"
+	}, "logout success and NeedsLogin transition")
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected LoginURL cleared after logout; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "已退出原组网账号") {
+		t.Fatal("expected unlogged login CTA and logout confirmation banner after switching account")
+	}
+
+	// 4. While in NeedsLogin, a freshly obtained LoginURL must be preserved across unrelated NeedsLogin snapshots,
+	//    and cleared again if another shell/API logs out from Running -> NeedsLogin.
+	freshURL := "https://login.tailscale.com/a/fresh-new"
+	ctrl.state.LoginURL = freshURL
+	ctrl.settings.ApplyLoginURL(freshURL)
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "NeedsLogin",
+		Self:        onlineSnap.Self,
+	})
+	if ctrl.state.LoginURL != freshURL || ctrl.settings.state.LoginURL != freshURL {
+		t.Fatalf("expected valid NeedsLogin LoginURL preserved; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
+	}
+
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "Running",
+		MeshAuthURL: freshURL, // explicit URL in snapshot is respected
+		Self:        onlineSnap.Self,
+	})
+	ctrl.applySnapshotOnUI(&emapp.MeshSnapshot{
+		GatewayAddr: "127.0.0.1:17890",
+		MeshState:   "NeedsLogin", // cross-shell logout transition Running -> NeedsLogin
+		Self:        onlineSnap.Self,
+	})
+	if ctrl.state.LoginURL != "" || ctrl.settings.state.LoginURL != "" {
+		t.Fatalf("expected Running->NeedsLogin cross-shell transition to clear LoginURL; ctrl=%q settings=%q",
+			ctrl.state.LoginURL, ctrl.settings.state.LoginURL)
 	}
 }

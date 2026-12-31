@@ -374,6 +374,29 @@ func TestControlPlaneSSESnapshotStream(t *testing.T) {
 	if ev2 != "snapshot" || !strings.Contains(data2, "主力工作站") {
 		t.Fatalf("expected updated alias in SSE snapshot, got %q %s", ev2, data2)
 	}
+
+	// Verify /_embermesh/control/tailscale/logout enforces Bearer auth and routes cleanly.
+	unauthReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/_embermesh/control/tailscale/logout", nil)
+	unauthResp, err := client.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token on tailscale logout, got %d", unauthResp.StatusCode)
+	}
+
+	authReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/_embermesh/control/tailscale/logout", nil)
+	authReq.Header.Set("Authorization", "Bearer "+svc.ControlToken())
+	authResp, err := client.Do(authReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = authResp.Body.Close()
+	// svc has nil runtime mesh node in unit test -> returns 503 logout_error cleanly.
+	if authResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when runtime mesh node is nil, got %d", authResp.StatusCode)
+	}
 }
 
 func TestPublicStatusEndpointSanitizationAndStatuslineCompatibility(t *testing.T) {
@@ -433,6 +456,7 @@ func TestPublicStatusEndpointSanitizationAndStatuslineCompatibility(t *testing.T
 	for _, forbidden := range []string{
 		"100.64.99.88",
 		"tailscale_ip",
+		"mesh_account",
 		"mesh_auth_url",
 		"sess-secret-uuid-999",
 		"session_id",

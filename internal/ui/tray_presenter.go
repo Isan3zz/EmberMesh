@@ -12,9 +12,8 @@ import (
 )
 
 type trayPresentation struct {
-	label      string
-	tooltip    string
-	badgeState TrayBadgeState
+	label   string
+	tooltip string
 }
 
 func (c *Controller) renderTrayUpdate(snap *emapp.MeshSnapshot) (label, tooltip string, iconBytes []byte) {
@@ -22,27 +21,21 @@ func (c *Controller) renderTrayUpdate(snap *emapp.MeshSnapshot) (label, tooltip 
 		return "", "", nil
 	}
 	pres := buildTrayPresentation(snap)
-	lightFn := c.isLightSurface
-	if lightFn == nil {
-		lightFn = isLightTraySurface
-	}
-	isLight := lightFn() && len(c.lightTrayIcon) > 0
 	baseIcon := c.baseTrayIcon
-	if isLight {
+	if c.currentTraySurfaceIsLight() {
 		baseIcon = c.lightTrayIcon
 	}
-	iconBytes = c.trayIcons.GetOrRender(isLight, pres.badgeState, baseIcon)
-	return pres.label, pres.tooltip, iconBytes
+	return pres.label, pres.tooltip, baseIcon
 }
 
-// refreshTrayWithSnapshot renders and pushes the system tray label, tooltip, and badged icon
-// directly on the UI thread with zero callback round-trip through AppService.
+// refreshTrayWithSnapshot renders and pushes the system tray label, tooltip, and cached pure brand icon
+// directly on the UI thread with zero PNG decode on steady-state snapshots.
 func (c *Controller) refreshTrayWithSnapshot(snap *emapp.MeshSnapshot) {
 	if c == nil || c.tray == nil || snap == nil {
 		return
 	}
-	label, tooltip, iconBytes := c.renderTrayUpdate(snap)
-	c.applyTrayUpdateOnUI(label, tooltip, iconBytes)
+	pres := buildTrayPresentation(snap)
+	c.applyTrayUpdateOnUI(pres.label, pres.tooltip)
 }
 
 func buildTrayPresentation(snap *emapp.MeshSnapshot) trayPresentation {
@@ -81,19 +74,6 @@ func buildTrayPresentation(snap *emapp.MeshSnapshot) trayPresentation {
 				}
 			}
 		}
-	}
-
-	badgeState := TrayStateHealthy
-	if len(snap.ActiveStreams) > 0 {
-		badgeState = TrayStateBorrowing
-	} else if !effectiveIsSelf {
-		badgeState = TrayStateRemoteQuota
-	} else if snap.MeshState == "NeedsLogin" {
-		badgeState = TrayStateWarning
-	} else if bestPct >= 0 && bestPct <= 15 {
-		badgeState = TrayStateCritical
-	} else if bestPct >= 0 && bestPct <= 40 {
-		badgeState = TrayStateWarning
 	}
 
 	iconGlyph := "💻"
@@ -141,9 +121,8 @@ func buildTrayPresentation(snap *emapp.MeshSnapshot) trayPresentation {
 	}
 
 	return trayPresentation{
-		label:      label,
-		tooltip:    tooltip,
-		badgeState: badgeState,
+		label:   label,
+		tooltip: tooltip,
 	}
 }
 

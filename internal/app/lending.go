@@ -250,6 +250,23 @@ func (s *AppService) StartTailscaleLogin(openBrowser bool) (string, error) {
 	return authURL, nil
 }
 
+func (s *AppService) LogoutTailscale() error {
+	node := s.runtimeNode()
+	if node == nil {
+		return errors.New("mesh node unavailable")
+	}
+	if s.inbound != nil {
+		s.inbound.KillAllStreams()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := node.Logout(ctx); err != nil {
+		return err
+	}
+	s.emitMeshSnapshot()
+	return nil
+}
+
 func (s *AppService) onNodeLoginRequired(authURL string) {
 	s.emit("mesh:login_required", authURL)
 	if authURL != "" {

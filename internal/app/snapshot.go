@@ -18,6 +18,7 @@ type MeshSnapshot struct {
 	GatewayRunning           bool                                  `json:"gateway_running"`
 	RuntimeError             string                                `json:"runtime_error,omitempty"`
 	MeshState                string                                `json:"mesh_state"`
+	MeshAccount              string                                `json:"mesh_account,omitempty"`
 	MeshAuthURL              string                                `json:"mesh_auth_url,omitempty"`
 	ThemeMode                string                                `json:"theme_mode"`
 	RoutingMode              string                                `json:"routing_mode"`
@@ -27,7 +28,6 @@ type MeshSnapshot struct {
 	PendingComplianceNodeIDs []string                              `json:"pending_compliance_node_ids,omitempty"`
 	KeepAwake                bool                                  `json:"keep_awake"`
 	WindowPinned             bool                                  `json:"window_pinned"`
-	MiniMode                 bool                                  `json:"mini_mode"`
 	Self                     quota.PeerNode                        `json:"self"`
 	Peers                    []quota.PeerNode                      `json:"peers"`
 	ActiveStreams            []quota.ActiveStreamInfo              `json:"active_streams"`
@@ -75,7 +75,7 @@ func (m *MeshSnapshot) Clone() *MeshSnapshot {
 
 // PublicStatusSummary is the sanitized, minimal JSON payload served on unauthenticated
 // loopback GET /_embermesh/status (e.g. for Claude Code statusLine). It intentionally
-// omits MeshAuthURL, TailscaleIP, SessionID, ActiveStreams caller IDs, and NodeAliases.
+// omits MeshAccount, MeshAuthURL, TailscaleIP, SessionID, ActiveStreams caller IDs, and NodeAliases.
 type PublicStatusSummary struct {
 	GatewayRunning bool                  `json:"gateway_running"`
 	MeshState      string                `json:"mesh_state"`
@@ -162,6 +162,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	now := time.Now()
 
 	meshState := "Offline"
+	meshAccount := ""
 	authURL := ""
 	selfNodeID := "self"
 	selfHost := "local"
@@ -169,6 +170,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 
 	if node := s.runtimeNode(); node != nil {
 		meshState, authURL, selfNodeID, selfHost, selfIP = node.State()
+		meshAccount = node.Account()
 	}
 	rawPeers := s.currentPeers()
 
@@ -236,7 +238,6 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 	gwReady := s.gatewayReady
 	cpaExitErr := s.cpaExitErr
 	pinned := s.windowPinned
-	mini := s.miniMode
 	var lastFO *quota.FailoverEvent
 	if s.lastFailover != nil {
 		cp := *s.lastFailover
@@ -288,6 +289,7 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		GatewayRunning:           gwReady && s.localGW != nil && cpaExitErr == "",
 		RuntimeError:             cpaExitErr,
 		MeshState:                meshState,
+		MeshAccount:              meshAccount,
 		MeshAuthURL:              authURL,
 		ThemeMode:                string(cfg.ThemeMode),
 		RoutingMode:              string(cfg.RoutingMode),
@@ -297,7 +299,6 @@ func (s *AppService) buildSnapshot() *MeshSnapshot {
 		PendingComplianceNodeIDs: pendingCompliance,
 		KeepAwake:                cfg.KeepAwake,
 		WindowPinned:             pinned,
-		MiniMode:                 mini,
 		Self:                     selfPeer,
 		Peers:                    peers,
 		ActiveStreams:            activeStreams,

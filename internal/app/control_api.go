@@ -39,6 +39,7 @@ func (s *AppService) ControlHandler() http.Handler {
 	mux.HandleFunc("PUT /_embermesh/control/nodes/{id}/alias", s.handleControlPutNodeAlias)
 	mux.HandleFunc("PUT /_embermesh/control/network", s.handleControlPutNetwork)
 	mux.HandleFunc("POST /_embermesh/control/tailscale/login", s.handleControlTailscaleLogin)
+	mux.HandleFunc("POST /_embermesh/control/tailscale/logout", s.handleControlTailscaleLogout)
 
 	mux.HandleFunc("GET /_embermesh/control/credentials", s.handleControlListCredentials)
 	mux.HandleFunc("GET /_embermesh/control/credentials/detect", s.handleControlDetectCredentials)
@@ -306,6 +307,14 @@ func (s *AppService) handleControlTailscaleLogin(w http.ResponseWriter, _ *http.
 		return
 	}
 	writeControlJSON(w, http.StatusOK, map[string]any{"url": authURL})
+}
+
+func (s *AppService) handleControlTailscaleLogout(w http.ResponseWriter, _ *http.Request) {
+	if err := s.LogoutTailscale(); err != nil {
+		writeControlError(w, http.StatusServiceUnavailable, "logout_error", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, s.buildSnapshot())
 }
 
 func (s *AppService) handleControlListCredentials(w http.ResponseWriter, _ *http.Request) {

@@ -20,7 +20,6 @@ type TrayBackend interface {
 	MeshController
 	Start(ctx context.Context) error
 	Shutdown() error
-	SetMiniMode(mini bool)
 	SetWindowPinned(pinned bool)
 	HideToTray()
 }
@@ -65,6 +64,7 @@ type SettingsState struct {
 	NetShowAdvanced   bool
 	NetSaving         bool
 	NetRefreshing     bool
+	NetLoggingOut     bool
 	NetMsg            string
 	NetMsgOK          bool
 	NetCopiedHost     bool
@@ -234,6 +234,19 @@ func (h *SettingsHost) RefreshAccounts() {
 	h.loadAccountsDataAsync()
 }
 
+func syncLoginURLFromSnapshot(curURL, prevMeshState string, snap *emapp.MeshSnapshot) string {
+	if snap == nil {
+		return curURL
+	}
+	if snap.MeshAuthURL != "" {
+		return snap.MeshAuthURL
+	}
+	if snap.MeshState == "Running" || (prevMeshState == "Running" && snap.MeshState == "NeedsLogin") {
+		return ""
+	}
+	return curURL
+}
+
 // SyncNetworkForm reloads the Remote Connection form fields and snapshot from the backend.
 func (h *SettingsHost) SyncNetworkForm() {
 	if h == nil || h.svc == nil {
@@ -244,10 +257,12 @@ func (h *SettingsHost) SyncNetworkForm() {
 	h.state.NetMsg = ""
 	h.state.syncNetworkFormFromConfig(cfg)
 	if snap, err := h.svc.GetMeshSnapshot(); err == nil && snap != nil {
-		h.state.Snapshot = snap
-		if snap.MeshAuthURL != "" {
-			h.state.LoginURL = snap.MeshAuthURL
+		prevMeshState := ""
+		if h.state.Snapshot != nil {
+			prevMeshState = h.state.Snapshot.MeshState
 		}
+		h.state.Snapshot = snap
+		h.state.LoginURL = syncLoginURLFromSnapshot(h.state.LoginURL, prevMeshState, snap)
 	}
 }
 
@@ -256,10 +271,12 @@ func (h *SettingsHost) ApplySnapshot(snap *emapp.MeshSnapshot) {
 	if h == nil || snap == nil {
 		return
 	}
-	h.state.Snapshot = snap
-	if snap.MeshAuthURL != "" {
-		h.state.LoginURL = snap.MeshAuthURL
+	prevMeshState := ""
+	if h.state.Snapshot != nil {
+		prevMeshState = h.state.Snapshot.MeshState
 	}
+	h.state.Snapshot = snap
+	h.state.LoginURL = syncLoginURLFromSnapshot(h.state.LoginURL, prevMeshState, snap)
 	if h.svc != nil {
 		h.state.Config = h.svc.GetConfig()
 	}

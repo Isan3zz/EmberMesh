@@ -29,7 +29,6 @@ type PendingConfirmState struct {
 type UIState struct {
 	Snapshot *app.MeshSnapshot
 	Config   config.Config
-	MiniMode bool
 
 	Drawer           DrawerKind
 	SelectedProvider string // "" = all providers; otherwise canonical key ("claude" | "codex" | "gemini" | "copilot")
@@ -70,11 +69,8 @@ func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {
 		Config:             cfg,
 		CollapsedProviders: make(map[string]bool),
 	}
-	if snap != nil {
-		st.MiniMode = snap.MiniMode
-		if snap.MeshAuthURL != "" {
-			st.LoginURL = snap.MeshAuthURL
-		}
+	if snap != nil && snap.MeshAuthURL != "" {
+		st.LoginURL = snap.MeshAuthURL
 	}
 	st.syncPolicyInputsFromConfig(cfg)
 	return st

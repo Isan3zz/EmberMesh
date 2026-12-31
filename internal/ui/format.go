@@ -653,19 +653,3 @@ func resolveProviderRouteSummary(prov string, snap *emapp.MeshSnapshot, effCfg c
 	out.DotColor = pal.SkyDot
 	return out
 }
-
-func formatMiniSplitTitle(providers []string, snap *emapp.MeshSnapshot, effCfg config.Config, pal EmberPalette) string {
-	if len(providers) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(providers))
-	for _, p := range providers {
-		s := resolveProviderRouteSummary(p, snap, effCfg, pal)
-		dest := s.NodeName
-		if s.Mode == config.RoutingModeSmartBurn {
-			dest = "临期"
-		}
-		parts = append(parts, s.Compact+":"+dest)
-	}
-	return "分流 · " + strings.Join(parts, " / ")
-}

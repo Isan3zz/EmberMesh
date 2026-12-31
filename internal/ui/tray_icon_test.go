@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -31,19 +32,6 @@ func makeTinyTrayPNG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
-}
-
-func TestRenderTrayIconWithBadge(t *testing.T) {
-	base := makeTinyTrayPNG(t)
-	for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
-		out := RenderTrayIconWithBadge(base, st)
-		if len(out) == 0 {
-			t.Fatalf("empty output for state %d", st)
-		}
-		if _, err := png.Decode(bytes.NewReader(out)); err != nil {
-			t.Fatalf("invalid png output for state %d: %v", st, err)
-		}
-	}
 }
 
 func TestAdaptTrayIconForLightSurface(t *testing.T) {
@@ -142,6 +130,9 @@ func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
 	}
 
 	_, _, lastIcon := ctrl.renderTrayUpdate(snap)
+	if !bytes.Equal(lastIcon, ctrl.baseTrayIcon) {
+		t.Fatal("expected dark-surface tray update to return pure base tray icon untouched")
+	}
 	darkImg, err := png.Decode(bytes.NewReader(lastIcon))
 	if err != nil {
 		t.Fatalf("decode dark-surface tray icon: %v", err)
@@ -153,6 +144,9 @@ func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
 
 	lightSurface = true
 	_, _, lastIcon = ctrl.renderTrayUpdate(snap)
+	if !bytes.Equal(lastIcon, ctrl.lightTrayIcon) {
+		t.Fatal("expected light-surface tray update to return pure adapted light tray icon untouched")
+	}
 	lightImg, err := png.Decode(bytes.NewReader(lastIcon))
 	if err != nil {
 		t.Fatalf("decode light-surface tray icon: %v", err)
@@ -160,38 +154,6 @@ func TestRefreshTrayUISelectsLightOrDarkSurface(t *testing.T) {
 	lightPx := color.NRGBAModel.Convert(lightImg.At(8, 12)).(color.NRGBA)
 	if lightPx.R > 90 || lightPx.G > 90 || lightPx.B > 100 {
 		t.Fatalf("expected dark charcoal flame on light taskbar, got %+v", lightPx)
-	}
-}
-
-func TestTrayIconCacheReusesRenderedBytesAndCapsEntries(t *testing.T) {
-	base := makeTinyTrayPNG(t)
-	light := AdaptTrayIconForLightSurface(base)
-	var cache trayIconCache
-
-	first := cache.GetOrRender(false, TrayStateHealthy, base)
-	second := cache.GetOrRender(false, TrayStateHealthy, base)
-	if len(first) == 0 || &first[0] != &second[0] {
-		t.Fatal("expected tray icon cache hit to reuse cached slice without re-encoding")
-	}
-
-	for _, isLight := range []bool{false, true} {
-		src := base
-		if isLight {
-			src = light
-		}
-		for _, st := range []TrayBadgeState{TrayStateHealthy, TrayStateRemoteQuota, TrayStateWarning, TrayStateCritical, TrayStateBorrowing} {
-			got := cache.GetOrRender(isLight, st, src)
-			if len(got) == 0 {
-				t.Fatalf("empty cached icon for light=%v state=%d", isLight, st)
-			}
-		}
-	}
-
-	cache.mu.RLock()
-	count := len(cache.entries)
-	cache.mu.RUnlock()
-	if count != 10 {
-		t.Fatalf("expected exactly 10 cached tray icon variants, got %d", count)
 	}
 }
 
@@ -255,7 +217,7 @@ func (h *stubTrayHost) Post(fn func()) {
 	}
 }
 
-func TestTrayPresenterSplitTooltipBadgeStatesAndDirectControllerRefresh(t *testing.T) {
+func TestTrayPresenterSplitTooltipAndDirectControllerRefresh(t *testing.T) {
 	// 1. Split routing tooltip uses provider.DisplayOrder & provider.DisplayName cleanly.
 	splitSnap := &emapp.MeshSnapshot{
 		MeshState: "Running",
@@ -306,11 +268,11 @@ func TestTrayPresenterSplitTooltipBadgeStatesAndDirectControllerRefresh(t *testi
 		t.Fatalf("expected Codex:临期, got %q", got)
 	}
 
-	// 3. Badge states across Borrowing, RemoteQuota, NeedsLogin, Critical, Warning, Healthy.
+	// 3. Labels and tooltips across Borrowing and In-Flight Remote states.
 	borrowingSnap := splitSnap.Clone()
 	borrowingSnap.ActiveStreams = []quota.ActiveStreamInfo{{StreamID: "st-1", CallerName: "Partner"}}
 	pBorrow := buildTrayPresentation(borrowingSnap)
-	if pBorrow.badgeState != TrayStateBorrowing || !strings.Contains(pBorrow.label, "代跑×1") || !strings.Contains(pBorrow.tooltip, "代跑中×1") {
+	if !strings.Contains(pBorrow.label, "代跑×1") || !strings.Contains(pBorrow.tooltip, "代跑中×1") {
 		t.Fatalf("unexpected borrowing presentation: %+v", pBorrow)
 	}
 
@@ -327,41 +289,12 @@ func TestTrayPresenterSplitTooltipBadgeStatesAndDirectControllerRefresh(t *testi
 		},
 	}
 	pRemote := buildTrayPresentation(inFlightRemote)
-	if pRemote.badgeState != TrayStateRemoteQuota || !strings.Contains(pRemote.tooltip, "搭子:Alex-Mac") || !strings.Contains(pRemote.tooltip, "(claude)") {
+	if !strings.Contains(pRemote.tooltip, "搭子:Alex-Mac") || !strings.Contains(pRemote.tooltip, "(claude)") {
 		t.Fatalf("unexpected in-flight remote presentation: %+v", pRemote)
 	}
 
-	makeSelfQuotaSnap := func(meshState string, pct float64) *emapp.MeshSnapshot {
-		return &emapp.MeshSnapshot{
-			MeshState: meshState,
-			Self: quota.PeerNode{
-				NodeID:   "self-node",
-				Hostname: "local-pc",
-				IsSelf:   true,
-				Status: &quota.NodeStatus{
-					Providers: []quota.ProviderStatus{{
-						Provider: "codex",
-						Windows:  []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: pct}},
-					}},
-				},
-			},
-			Outbound: quota.OutboundActivity{NextRoute: quota.NextRoutePreview{IsSelf: true, NodeID: "self-node", Hostname: "local-pc"}},
-		}
-	}
-	if st := buildTrayPresentation(makeSelfQuotaSnap("NeedsLogin", 90)).badgeState; st != TrayStateWarning {
-		t.Fatalf("expected TrayStateWarning for NeedsLogin, got %d", st)
-	}
-	if st := buildTrayPresentation(makeSelfQuotaSnap("Running", 10)).badgeState; st != TrayStateCritical {
-		t.Fatalf("expected TrayStateCritical for 10%% quota, got %d", st)
-	}
-	if st := buildTrayPresentation(makeSelfQuotaSnap("Running", 30)).badgeState; st != TrayStateWarning {
-		t.Fatalf("expected TrayStateWarning for 30%% quota, got %d", st)
-	}
-	if st := buildTrayPresentation(makeSelfQuotaSnap("Running", 85)).badgeState; st != TrayStateHealthy {
-		t.Fatalf("expected TrayStateHealthy for 85%% quota, got %d", st)
-	}
-
-	// 4. Verify Controller.applySnapshotOnUI updates StatusItem directly without AppService tray hooks.
+	// 4. Verify Controller.applySnapshotOnUI updates StatusItem directly without AppService tray hooks
+	// and avoids redundant SetIcon calls when taskbar surface polarity has not changed.
 	statusCtrl := &recordingStatusItemControl{}
 	host := &stubTrayHost{status: statusCtrl}
 	vapp.UseApplicationRunner(func(start func(vapp.Host) error) error {
@@ -372,17 +305,38 @@ func TestTrayPresenterSplitTooltipBadgeStatesAndDirectControllerRefresh(t *testi
 	svc := emapp.NewAppService(config.Default(), t.TempDir(), nil, nil, nil)
 	defer func() { _ = svc.Shutdown() }()
 	ctrl := NewController(svc, makeTinyTrayPNG(t), true)
+	lightSurface := false
+	ctrl.isLightSurface = func() bool { return lightSurface }
 
 	err := vapp.RunApplication(func(application *vapp.Application) error {
 		if err := ctrl.AttachApplication(application, false); err != nil {
 			return err
 		}
 		ctrl.applySnapshotOnUI(splitSnap)
+		ctrl.applySnapshotOnUI(borrowingSnap)
+		ctrl.applySnapshotOnUI(splitSnap)
+
 		statusCtrl.mu.Lock()
 		gotTip := statusCtrl.tooltip
+		iconsAfterSteady := statusCtrl.icons
 		statusCtrl.mu.Unlock()
 		if !strings.Contains(gotTip, wantOrder) {
 			t.Fatalf("expected applySnapshotOnUI to push split tooltip %q directly to tray, got %q", wantOrder, gotTip)
+		}
+		if iconsAfterSteady != 0 {
+			t.Fatalf("expected 0 redundant SetIcon calls on unchanged taskbar surface, got %d", iconsAfterSteady)
+		}
+
+		if runtime.GOOS != "darwin" {
+			lightSurface = true
+			ctrl.applySnapshotOnUI(splitSnap)
+			ctrl.applySnapshotOnUI(splitSnap)
+			statusCtrl.mu.Lock()
+			iconsAfterFlip := statusCtrl.icons
+			statusCtrl.mu.Unlock()
+			if iconsAfterFlip != 1 {
+				t.Fatalf("expected exactly 1 SetIcon call after taskbar light/dark flip, got %d", iconsAfterFlip)
+			}
 		}
 		return nil
 	})

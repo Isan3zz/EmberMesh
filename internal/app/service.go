@@ -31,7 +31,6 @@ type RuntimeHooks struct {
 	OnLoginURL     func(url string)
 	OnThemeChanged func(mode config.ThemeMode)
 	OpenURL        func(rawURL string) error
-	SetMiniMode    func(mini bool)
 	SetPinned      func(pinned bool)
 	HideWindow     func()
 }
@@ -69,7 +68,6 @@ type AppService struct {
 	statsDirty         bool
 	statsFlushTimer    *time.Timer
 	windowPinned       bool
-	miniMode           bool
 	outboundSeq        uint64
 	outboundInFlight   map[uint64]outboundInFlightEntry
 	outboundRecords    []quota.OutboundRecord
@@ -428,16 +426,6 @@ func (s *AppService) saveCurrentConfig() error {
 		return nil
 	}
 	return config.Save(cfgPath, cfgCopy)
-}
-
-func (s *AppService) SetMiniMode(mini bool) {
-	s.mu.Lock()
-	s.miniMode = mini
-	s.mu.Unlock()
-	if s.hooks != nil && s.hooks.SetMiniMode != nil {
-		s.hooks.SetMiniMode(mini)
-	}
-	s.emitMeshSnapshot()
 }
 
 func (s *AppService) SetWindowPinned(pinned bool) {

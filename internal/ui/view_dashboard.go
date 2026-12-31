@@ -340,7 +340,7 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 				ui.Row().Width(1).Height(13).MarginX(1.5).Background(pal.BorderSubtle)
 
 				if c.shellHooks.OpenStudio != nil {
-					if ToolbarIconBtn(pal, IconTerminal, 13, "切换至 Studio 工作台", false, false).Clicked() {
+					if ToolbarIconBtn(pal, IconExpand, 12.5, "切换至 Studio 工作台", false, false).Clicked() {
 						c.hidePanel(false)
 						c.shellHooks.OpenStudio()
 					}
@@ -357,18 +357,6 @@ func (c *Controller) renderTopBar(pal EmberPalette, snap *emapp.MeshSnapshot, cf
 				if ToolbarIconBtn(pal, IconCoffee, 13, awakeTip, false, cfg.KeepAwake).Clicked() {
 					next := !cfg.KeepAwake
 					c.patchHostPolicyAsync(emapp.HostPolicyPatch{KeepAwake: &next})
-				}
-
-				if ToolbarIconBtn(pal, ThemeIcon(cfg.ThemeMode), 13, ThemeTooltip(cfg.ThemeMode), false, false).Clicked() {
-					c.cycleThemeAsync()
-				}
-
-				if ToolbarIconBtn(pal, IconSliders, 13, "远程设备连接", false, false).Clicked() {
-					c.openDrawer(DrawerNetwork)
-				}
-
-				if ToolbarIconBtn(pal, IconPip, 13, "迷你悬浮条模式", false, false).Clicked() {
-					c.svc.SetMiniMode(true)
 				}
 
 				pinTip := "窗口置顶"

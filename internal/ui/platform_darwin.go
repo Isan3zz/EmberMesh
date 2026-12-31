@@ -52,34 +52,6 @@ static int embermeshTrayPosition(int winW, int winH, int *outX, int *outY) {
     *outY = y;
     return 1;
 }
-
-static int embermeshClampToVisibleFrame(int curX, int curY, int winW, int winH, int *outX, int *outY) {
-    NSArray<NSScreen *> *screens = [NSScreen screens];
-    NSScreen *primary = [screens firstObject];
-    NSScreen *target = [NSScreen mainScreen];
-    if (target == nil) {
-        target = primary;
-    }
-    if (target == nil) {
-        return 0;
-    }
-    CGFloat primaryH = primary ? [primary frame].size.height : [target frame].size.height;
-    // Probe just inside the window's existing top-left corner (converted to Cocoa bottom-left Y)
-    // so expanding a Mini HUD near the bottom edge stays on the same display.
-    NSPoint probe = NSMakePoint((CGFloat)(curX + 16), primaryH - (CGFloat)(curY + 16));
-    for (NSScreen *scr in screens) {
-        if (NSPointInRect(probe, [scr frame])) {
-            target = scr;
-            break;
-        }
-    }
-    int x = curX;
-    int y = curY;
-    embermeshClampBox(&x, &y, winW, winH, [target visibleFrame], primaryH);
-    *outX = x;
-    *outY = y;
-    return 1;
-}
 */
 import "C"
 
@@ -99,14 +71,6 @@ func computeTrayPopoverPosition(winW, winH int, _ string) (x, y int, ok bool) {
 		return 0, 0, false
 	}
 	return int(cx), int(cy), true
-}
-
-func clampWindowToWorkArea(curLogicalX, curLogicalY, winW, winH int, _ string) (int, int) {
-	var ox, oy C.int
-	if C.embermeshClampToVisibleFrame(C.int(curLogicalX), C.int(curLogicalY), C.int(winW), C.int(winH), &ox, &oy) == 0 {
-		return curLogicalX, curLogicalY
-	}
-	return int(ox), int(oy)
 }
 
 // isLightTraySurface returns false on macOS because AppKit template status icons
