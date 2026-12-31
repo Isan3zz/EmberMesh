@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -79,6 +80,27 @@ func OpenInFileManager(dir string) error {
 		cmd = exec.CommandContext(context.Background(), "open", dir)
 	default:
 		cmd = exec.CommandContext(context.Background(), "xdg-open", dir)
+	}
+	procutil.HideWindow(cmd)
+	return startDetached(cmd)
+}
+
+// RevealInFileManager opens the OS file manager with filePath selected
+// (or its parent directory on Linux/other platforms).
+func RevealInFileManager(filePath string) error {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return fmt.Errorf("filePath is required")
+	}
+	cleanPath := filepath.Clean(trimmed)
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.CommandContext(context.Background(), "explorer.exe", "/select,"+cleanPath)
+	case "darwin":
+		cmd = exec.CommandContext(context.Background(), "open", "-R", cleanPath)
+	default:
+		cmd = exec.CommandContext(context.Background(), "xdg-open", filepath.Dir(cleanPath))
 	}
 	procutil.HideWindow(cmd)
 	return startDetached(cmd)
