@@ -8,10 +8,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	gopty "github.com/aymanbagabas/go-pty"
 
-	"embermesh/internal/workbench/harness"
+	"embermesh/internal/workbench/procutil"
 )
 
 // Options configures a cross-platform pure-Go PTY shell session (Windows ConPTY / Unix PTY).
@@ -28,10 +29,11 @@ type Options struct {
 	ExtraEnv         map[string]string
 }
 
-// Session wraps a running PTY master and shell subprocess.
+// Session wraps a running PTY master and shell subprocess tree.
 type Session struct {
 	ptmx gopty.Pty
 	cmd  *gopty.Cmd
+	pg   *procutil.ProcessGroup
 
 	waitOnce sync.Once
 	waitDone chan struct{}
@@ -124,16 +126,40 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	for k, v := range opts.ExtraEnv {
 		overrides[k] = v
 	}
-	cmd.Env = harness.ScrubEnv(os.Environ(), dropKeys, overrides)
+	cmd.Env = procutil.ScrubEnv(os.Environ(), dropKeys, overrides)
+	procutil.PreparePTYCmd(&cmd.SysProcAttr)
+
+	var pgPtr atomic.Pointer[procutil.ProcessGroup]
+	cmd.Cancel = func() error {
+		if pg := pgPtr.Load(); pg != nil {
+			return pg.Kill()
+		}
+		if cmd.Process != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = ptmx.Close()
 		return nil, fmt.Errorf("pty cmd.Start(%s): %w", shell, err)
 	}
 
+	pg, err := procutil.AttachProcessTree(cmd.Process.Pid)
+	if err != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = ptmx.Close()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("pty attach process tree: %w", err)
+	}
+	pgPtr.Store(pg)
+
 	s := &Session{
 		ptmx:     ptmx,
 		cmd:      cmd,
+		pg:       pg,
 		waitDone: make(chan struct{}),
 	}
 	go s.reap()
@@ -144,6 +170,9 @@ func (s *Session) reap() {
 	s.waitOnce.Do(func() {
 		if s.cmd != nil {
 			s.waitErr = s.cmd.Wait()
+		}
+		if s.pg != nil {
+			s.pg.MarkExited()
 		}
 		close(s.waitDone)
 	})
@@ -181,8 +210,31 @@ func (s *Session) Close() error {
 	s.closed = true
 	s.mu.Unlock()
 
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
+	if runtime.GOOS == "windows" {
+		var killErr error
+		if s.pg != nil {
+			killErr = s.pg.Kill()
+		} else if s.cmd != nil && s.cmd.Process != nil {
+			killErr = s.cmd.Process.Kill()
+		}
+		closeErr := s.ptmx.Close()
+		if closeErr != nil {
+			return closeErr
+		}
+		return killErr
 	}
-	return s.ptmx.Close()
+
+	// On Unix, closing the PTY master first sends SIGHUP to the session foreground group,
+	// then pg.Kill() terminates the entire process group (-pgid) so no descendants escape.
+	closeErr := s.ptmx.Close()
+	var killErr error
+	if s.pg != nil {
+		killErr = s.pg.Kill()
+	} else if s.cmd != nil && s.cmd.Process != nil {
+		killErr = s.cmd.Process.Kill()
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return killErr
 }

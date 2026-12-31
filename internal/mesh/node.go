@@ -40,25 +40,27 @@ type Node struct {
 	Server   *tsnet.Server
 	Hostname string
 
-	refreshMu       sync.Mutex
-	mu              sync.RWMutex
-	lc              *local.Client
-	guard           *Guard
-	transport       *http.Transport
-	statusClient    *http.Client
-	httpServer      *http.Server
-	state           string
-	authURL         string
-	selfNodeID      string
-	selfUserID      tailcfg.UserID
-	selfAccount     string
-	selfIP          string
-	blockedIDs      map[string]struct{}
-	peers           map[string]quota.PeerNode
-	onLoginRequired func(string)
-	onPeersUpdated  func()
-	cancel          context.CancelFunc
-	started         bool
+	refreshMu         sync.Mutex
+	mu                sync.RWMutex
+	lc                *local.Client
+	guard             *Guard
+	transport         *http.Transport
+	statusClient      *http.Client
+	httpServer        *http.Server
+	state             string
+	authURL           string
+	selfNodeID        string
+	selfUserID        tailcfg.UserID
+	selfAccount       string
+	selfIP            string
+	blockedIDs        map[string]struct{}
+	peers             map[string]quota.PeerNode
+	piggybackObserved map[string]time.Time
+	peerLastPollStart map[string]time.Time
+	onLoginRequired   func(string)
+	onPeersUpdated    func()
+	cancel            context.CancelFunc
+	started           bool
 }
 
 // NewNode constructs an unstarted tsnet.Server with persisted state under dataDir/tsnet
@@ -85,11 +87,13 @@ func NewNode(dataDir, hostname, authKey, controlURL string) (*Node, error) {
 		UserLogf:   func(string, ...any) {},
 	}
 	return &Node{
-		Server:     srv,
-		Hostname:   emHost,
-		state:      "Starting",
-		blockedIDs: make(map[string]struct{}),
-		peers:      make(map[string]quota.PeerNode),
+		Server:            srv,
+		Hostname:          emHost,
+		state:             "Starting",
+		blockedIDs:        make(map[string]struct{}),
+		peers:             make(map[string]quota.PeerNode),
+		piggybackObserved: make(map[string]time.Time),
+		peerLastPollStart: make(map[string]time.Time),
 	}, nil
 }
 
@@ -161,6 +165,7 @@ func (n *Node) Start(parentCtx context.Context, inboundHandler http.Handler) err
 	}
 	n.lc = lc
 	n.guard = NewGuard(lc, n.selfUserID, blockedSlice)
+	n.guard.SetSelfUserResolver(n.syncSelfIdentity)
 	n.transport = transport
 	n.statusClient = &http.Client{Transport: transport}
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -277,21 +282,26 @@ func (n *Node) handleAuthURL(u string) {
 	}
 }
 
-func (n *Node) syncSelfIdentity(ctx context.Context) {
+func (n *Node) syncSelfIdentity(ctx context.Context) tailcfg.UserID {
 	n.mu.RLock()
 	lc := n.lc
 	guard := n.guard
 	n.mu.RUnlock()
 	if lc == nil {
-		return
+		return 0
 	}
-	st, err := lc.StatusWithoutPeers(ctx)
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	st, err := lc.StatusWithoutPeers(syncCtx)
 	if err != nil || st == nil || st.Self == nil {
-		return
+		n.mu.RLock()
+		uid := n.selfUserID
+		n.mu.RUnlock()
+		return uid
 	}
 	acct := resolveUserAccountLabel(st.User, st.Self.UserID)
 	if acct == "" {
-		if prefs, pErr := lc.GetPrefs(ctx); pErr == nil && prefs != nil && prefs.Persist != nil {
+		if prefs, pErr := lc.GetPrefs(syncCtx); pErr == nil && prefs != nil && prefs.Persist != nil {
 			acct = firstNonEmptyAccount(prefs.Persist.UserProfile.LoginName, prefs.Persist.UserProfile.DisplayName)
 		}
 	}
@@ -305,17 +315,27 @@ func (n *Node) syncSelfIdentity(ctx context.Context) {
 	if acct != "" {
 		n.selfAccount = acct
 	}
+	uid := n.selfUserID
 	if ip, ok := selectPreferredIP(st.Self.TailscaleIPs); ok {
 		n.selfIP = ip.String()
 	}
 	n.mu.Unlock()
 
-	if guard != nil && st.Self.UserID != 0 {
-		guard.SetSelfUserID(st.Self.UserID)
+	if guard != nil && uid != 0 {
+		guard.SetSelfUserID(uid)
 	}
+	return uid
 }
 
 func (n *Node) serveInternalListener(ctx context.Context, inboundHandler http.Handler) {
+	// Ensure selfUserID is synced eagerly before accepting inbound peer requests.
+	n.mu.RLock()
+	needSync := n.selfUserID == 0
+	n.mu.RUnlock()
+	if needSync {
+		n.syncSelfIdentity(ctx)
+	}
+
 	ln, err := n.Server.Listen("tcp", ":80")
 	if err != nil {
 		return
@@ -400,6 +420,8 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxPeerRefreshConcurrency)
 	discovered := make(map[string]quota.PeerNode)
+	pollStarts := make(map[string]time.Time)
+	refreshStart := time.Now()
 	var discMu sync.Mutex
 
 	for _, ps := range st.Peer {
@@ -414,7 +436,7 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 		if nodeID == "" {
 			nodeID = ps.HostName
 		}
-		isPartner := ps.IsTagged() || (selfUID != 0 && ps.UserID != selfUID)
+		isPartner := ps.IsTagged() || selfUID == 0 || ps.UserID != selfUID
 
 		n.mu.RLock()
 		_, blocked := n.blockedIDs[nodeID]
@@ -478,11 +500,14 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 			}
 
 			// 2. Query /internal/v1/status directly via Tailscale virtual IP.
+			pollStartedAt := time.Now()
 			status, fetchErr := n.fetchPeerStatus(ctx, pn.TailscaleIP)
+			var recordedPollStart time.Time
 			if fetchErr == nil && status != nil {
 				pn.Status = status
 				pn.LastSyncUnix = time.Now().Unix()
 				pn.Error = ""
+				recordedPollStart = pollStartedAt
 			} else {
 				if hadPrev && prevPeer.Status != nil {
 					pn.Status = prevPeer.Status.Clone()
@@ -495,6 +520,9 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 
 			discMu.Lock()
 			discovered[pn.NodeID] = pn
+			if !recordedPollStart.IsZero() {
+				pollStarts[pn.NodeID] = recordedPollStart
+			}
 			discMu.Unlock()
 		}(peerNode, ps.CurAddr, ps.Relay, prev, hasPrev)
 	}
@@ -504,17 +532,56 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 		return
 	}
 
+	n.commitDiscoveredPeers(discovered, pollStarts, refreshStart)
+	n.notifyPeersUpdated()
+}
+
+func (n *Node) commitDiscoveredPeers(discovered map[string]quota.PeerNode, pollStarts map[string]time.Time, fallbackStart time.Time) {
 	n.mu.Lock()
+	if n.peerLastPollStart == nil {
+		n.peerLastPollStart = make(map[string]time.Time)
+	}
 	for id, pn := range discovered {
+		compareStart := fallbackStart
+		if ps, ok := pollStarts[id]; ok && !ps.IsZero() {
+			compareStart = ps
+			n.peerLastPollStart[id] = ps
+		}
 		if existing, ok := n.peers[id]; ok {
-			if merged, changed := mergeFreshPiggyback(existing, pn); changed {
-				discovered[id] = merged
+			if merged, changed := mergeFreshPiggyback(existing, pn, n.piggybackObserved, compareStart); changed {
+				pn = merged
 			}
+		}
+		// Refresh IsBlocked from live blockedIDs so concurrent UpdateAuthConfig calls are never overwritten.
+		_, blocked := n.blockedIDs[pn.NodeID]
+		if !blocked && pn.Hostname != "" {
+			_, blocked = n.blockedIDs[pn.Hostname]
+		}
+		pn.IsBlocked = blocked
+		discovered[id] = pn
+	}
+	for id := range n.peerLastPollStart {
+		if _, exists := discovered[id]; !exists {
+			delete(n.peerLastPollStart, id)
+		}
+	}
+	for key, obsAt := range n.piggybackObserved {
+		sep := strings.IndexByte(key, '|')
+		if sep <= 0 {
+			delete(n.piggybackObserved, key)
+			continue
+		}
+		nodeID := key[:sep]
+		if _, exists := discovered[nodeID]; !exists {
+			delete(n.piggybackObserved, key)
+			continue
+		}
+		if ps, ok := pollStarts[nodeID]; ok && !ps.IsZero() && !obsAt.After(ps) {
+			delete(n.piggybackObserved, key)
 		}
 	}
 	n.peers = discovered
 	n.mu.Unlock()
-	n.notifyPeersUpdated()
 }
 
 func (n *Node) fetchPeerStatus(ctx context.Context, peerIP string) (*quota.NodeStatus, error) {
@@ -566,10 +633,21 @@ func (n *Node) fetchPeerStatus(ctx context.Context, peerIP string) (*quota.NodeS
 
 // ApplyPiggybackTelemetry updates a peer's cached primary quota window in 0ms from proxied response headers.
 func (n *Node) ApplyPiggybackTelemetry(nodeID, provider string, remainingPct float64, resetUnix int64) {
-	if strings.TrimSpace(nodeID) == "" || strings.TrimSpace(provider) == "" {
+	n.ApplyPiggybackPoolTelemetry(nodeID, provider, "", remainingPct, resetUnix)
+}
+
+// ApplyPiggybackPoolTelemetry updates a peer's cached primary quota window (targeting a specific
+// sub-pool when poolID != "" on multi-pool providers such as Antigravity) in 0ms from proxied response headers.
+func (n *Node) ApplyPiggybackPoolTelemetry(nodeID, provider, poolID string, remainingPct float64, resetUnix int64) {
+	nodeID = strings.TrimSpace(nodeID)
+	canonProv := quota.CanonicalProvider(provider)
+	poolID = strings.TrimSpace(poolID)
+	if nodeID == "" || canonProv == "" {
 		return
 	}
-	canonProv := quota.CanonicalProvider(provider)
+
+	now := time.Now()
+	nowUnix := now.Unix()
 
 	n.mu.Lock()
 	p, ok := n.peers[nodeID]
@@ -579,35 +657,57 @@ func (n *Node) ApplyPiggybackTelemetry(nodeID, provider string, remainingPct flo
 	}
 	targetIdx := -1
 	for i := range p.Status.Providers {
-		if quota.CanonicalProvider(p.Status.Providers[i].Provider) != canonProv {
-			continue
-		}
-		if _, found := quota.FindShortWindow(&p.Status.Providers[i]); found {
+		if quota.CanonicalProvider(p.Status.Providers[i].Provider) == canonProv {
 			targetIdx = i
+			break
 		}
-		break
 	}
 	updated := false
 	if targetIdx >= 0 {
 		nextStatus := p.Status.Clone()
 		prov := &nextStatus.Providers[targetIdx]
-		if w, found := quota.FindShortWindow(prov); found {
-			nowUnix := time.Now().Unix()
-			w.RemainingPct = remainingPct
-			if resetUnix > 0 {
-				w.ResetAtUnix = resetUnix
+
+		if poolID != "" && len(prov.Pools) > 0 {
+			defIdx := defaultPoolIndex(prov.Pools)
+			for j := range prov.Pools {
+				if prov.Pools[j].ID != poolID {
+					continue
+				}
+				if pw, found := findShortWindowInSlice(prov.Pools[j].Windows); found {
+					applyPiggybackToWindow(pw, remainingPct, resetUnix)
+					if j == defIdx {
+						if topW, okTop := quota.FindShortWindow(prov); okTop {
+							applyPiggybackToWindow(topW, remainingPct, resetUnix)
+						}
+					}
+					updated = true
+				}
+				break
 			}
-			if remainingPct <= 0 {
-				w.State = quota.WindowStateExhausted
-			} else if w.State == quota.WindowStateIdleUnstarted && remainingPct < 100 {
-				w.State = quota.WindowStateActive
+		} else {
+			if w, found := quota.FindShortWindow(prov); found {
+				applyPiggybackToWindow(w, remainingPct, resetUnix)
+				if len(prov.Pools) > 0 {
+					if defIdx := defaultPoolIndex(prov.Pools); defIdx >= 0 {
+						if pw, okPool := findShortWindowInSlice(prov.Pools[defIdx].Windows); okPool {
+							applyPiggybackToWindow(pw, remainingPct, resetUnix)
+						}
+					}
+				}
+				updated = true
 			}
+		}
+
+		if updated {
 			prov.UpdatedAtUnix = nowUnix
 			prov.TelemetrySource = "piggyback_header"
 			p.Status = nextStatus
 			p.LastSyncUnix = nowUnix
 			n.peers[nodeID] = p
-			updated = true
+			if n.piggybackObserved == nil {
+				n.piggybackObserved = make(map[string]time.Time)
+			}
+			n.piggybackObserved[piggybackObservedKey(nodeID, canonProv, poolID)] = now
 		}
 	}
 	n.mu.Unlock()
@@ -675,6 +775,8 @@ func (n *Node) Logout(ctx context.Context) error {
 	n.selfAccount = ""
 	n.selfIP = ""
 	n.peers = make(map[string]quota.PeerNode)
+	n.piggybackObserved = make(map[string]time.Time)
+	n.peerLastPollStart = make(map[string]time.Time)
 	n.mu.Unlock()
 	if guard != nil {
 		guard.SetSelfUserID(0)
@@ -758,52 +860,178 @@ func peerHTTPBaseURL(ip string) string {
 	return "http://" + net.JoinHostPort(strings.TrimSpace(ip), "80")
 }
 
-// mergeFreshPiggyback preserves fresher piggyback_header window telemetry written
-// concurrently while RefreshPeers was probing a peer over the mesh.
-func mergeFreshPiggyback(existing, fetched quota.PeerNode) (quota.PeerNode, bool) {
-	if existing.Status == nil || fetched.Status == nil {
+func piggybackObservedKey(nodeID, canonProvider, poolID string) string {
+	return nodeID + "|" + canonProvider + "|" + poolID
+}
+
+func defaultPoolIndex(pools []quota.QuotaPool) int {
+	if len(pools) == 0 {
+		return -1
+	}
+	for i := range pools {
+		if pools[i].ID == "gemini" {
+			return i
+		}
+	}
+	return 0
+}
+
+func findShortWindowInSlice(windows []quota.QuotaWindow) (*quota.QuotaWindow, bool) {
+	if len(windows) == 0 {
+		return nil, false
+	}
+	for i := range windows {
+		if windows[i].ID == quota.WindowID5h {
+			return &windows[i], true
+		}
+	}
+	return &windows[0], true
+}
+
+func applyPiggybackToWindow(w *quota.QuotaWindow, remainingPct float64, resetUnix int64) {
+	w.RemainingPct = remainingPct
+	if resetUnix > 0 {
+		w.ResetAtUnix = resetUnix
+	}
+	if remainingPct <= 0 {
+		w.State = quota.WindowStateExhausted
+	} else if w.State == quota.WindowStateIdleUnstarted && remainingPct < 100 {
+		w.State = quota.WindowStateActive
+	}
+}
+
+// mergeFreshPiggyback preserves fresher piggyback_header window telemetry received locally
+// after pollStartedAt (avoiding cross-node wall-clock skew against remote UpdatedAtUnix).
+func mergeFreshPiggyback(
+	existing, fetched quota.PeerNode,
+	observed map[string]time.Time,
+	pollStartedAt time.Time,
+) (quota.PeerNode, bool) {
+	if existing.Status == nil || fetched.Status == nil || len(observed) == 0 {
 		return fetched, false
 	}
+	nodeID := strings.TrimSpace(fetched.NodeID)
+	if nodeID == "" {
+		nodeID = strings.TrimSpace(existing.NodeID)
+	}
+	if nodeID == "" {
+		return fetched, false
+	}
+
 	var cloned *quota.NodeStatus
 	changed := false
+	var latestObsUnix int64
+
+	ensureCloned := func() *quota.NodeStatus {
+		if cloned == nil {
+			cloned = fetched.Status.Clone()
+		}
+		return cloned
+	}
+
 	for i := range existing.Status.Providers {
 		ep := existing.Status.Providers[i]
-		if ep.TelemetrySource != "piggyback_header" || ep.UpdatedAtUnix <= 0 {
+		canon := quota.CanonicalProvider(ep.Provider)
+		if canon == "" {
+			continue
+		}
+
+		fIdx := -1
+		for j := range fetched.Status.Providers {
+			if quota.CanonicalProvider(fetched.Status.Providers[j].Provider) == canon {
+				fIdx = j
+				break
+			}
+		}
+		if fIdx < 0 {
+			continue
+		}
+
+		fpFetched := fetched.Status.Providers[fIdx]
+		if len(ep.Pools) > 0 && len(fpFetched.Pools) > 0 {
+			defIdx := defaultPoolIndex(fpFetched.Pools)
+			for pi := range ep.Pools {
+				ePool := ep.Pools[pi]
+				ew, hasEW := findShortWindowInSlice(ePool.Windows)
+				if !hasEW {
+					continue
+				}
+				obsAt, hasObs := observed[piggybackObservedKey(nodeID, canon, ePool.ID)]
+				if defIdx >= 0 && ePool.ID == fpFetched.Pools[defIdx].ID {
+					if legacyAt, okLeg := observed[piggybackObservedKey(nodeID, canon, "")]; okLeg && (!hasObs || legacyAt.After(obsAt)) {
+						obsAt = legacyAt
+						hasObs = true
+					}
+				}
+				if !hasObs || !obsAt.After(pollStartedAt) {
+					continue
+				}
+
+				for fj := range fpFetched.Pools {
+					if fpFetched.Pools[fj].ID != ePool.ID {
+						continue
+					}
+					fp := &ensureCloned().Providers[fIdx]
+					if fw, hasFW := findShortWindowInSlice(fp.Pools[fj].Windows); hasFW {
+						fw.RemainingPct = ew.RemainingPct
+						fw.ResetAtUnix = ew.ResetAtUnix
+						fw.State = ew.State
+						if fj == defIdx {
+							if topW, okTop := quota.FindShortWindow(fp); okTop {
+								topW.RemainingPct = ew.RemainingPct
+								topW.ResetAtUnix = ew.ResetAtUnix
+								topW.State = ew.State
+							}
+						}
+						fp.UpdatedAtUnix = obsAt.Unix()
+						fp.TelemetrySource = "piggyback_header"
+						if obsAt.Unix() > latestObsUnix {
+							latestObsUnix = obsAt.Unix()
+						}
+						changed = true
+					}
+					break
+				}
+			}
+			continue
+		}
+
+		obsAt, hasObs := observed[piggybackObservedKey(nodeID, canon, "")]
+		if !hasObs || !obsAt.After(pollStartedAt) {
 			continue
 		}
 		ew, hasEW := quota.FindShortWindow(&ep)
 		if !hasEW {
 			continue
 		}
-		canon := quota.CanonicalProvider(ep.Provider)
-		for j := range fetched.Status.Providers {
-			if quota.CanonicalProvider(fetched.Status.Providers[j].Provider) != canon {
-				continue
+		fp := &ensureCloned().Providers[fIdx]
+		if fw, hasFW := quota.FindShortWindow(fp); hasFW {
+			fw.RemainingPct = ew.RemainingPct
+			fw.ResetAtUnix = ew.ResetAtUnix
+			fw.State = ew.State
+			if len(fp.Pools) > 0 {
+				if defIdx := defaultPoolIndex(fp.Pools); defIdx >= 0 {
+					if pw, okP := findShortWindowInSlice(fp.Pools[defIdx].Windows); okP {
+						pw.RemainingPct = ew.RemainingPct
+						pw.ResetAtUnix = ew.ResetAtUnix
+						pw.State = ew.State
+					}
+				}
 			}
-			if ep.UpdatedAtUnix <= fetched.Status.Providers[j].UpdatedAtUnix {
-				break
+			fp.UpdatedAtUnix = obsAt.Unix()
+			fp.TelemetrySource = "piggyback_header"
+			if obsAt.Unix() > latestObsUnix {
+				latestObsUnix = obsAt.Unix()
 			}
-			if cloned == nil {
-				cloned = fetched.Status.Clone()
-			}
-			fp := &cloned.Providers[j]
-			if fw, hasFW := quota.FindShortWindow(fp); hasFW {
-				fw.RemainingPct = ew.RemainingPct
-				fw.ResetAtUnix = ew.ResetAtUnix
-				fw.State = ew.State
-				fp.UpdatedAtUnix = ep.UpdatedAtUnix
-				fp.TelemetrySource = "piggyback_header"
-				changed = true
-			}
-			break
+			changed = true
 		}
 	}
 	if !changed {
 		return fetched, false
 	}
 	fetched.Status = cloned
-	if existing.LastSyncUnix > fetched.LastSyncUnix {
-		fetched.LastSyncUnix = existing.LastSyncUnix
+	if latestObsUnix > fetched.LastSyncUnix {
+		fetched.LastSyncUnix = latestObsUnix
 	}
 	return fetched, true
 }

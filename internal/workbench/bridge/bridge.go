@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"encoding/json"
 	"fmt"
 	"sync"
 
@@ -144,17 +143,9 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 			if v != nil {
 				cb.OnSnapshot(v)
 			}
-			return
 		case emapp.MeshSnapshot:
 			cp := v
 			cb.OnSnapshot(&cp)
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var snap emapp.MeshSnapshot
-			if json.Unmarshal(ev.Data, &snap) == nil {
-				cb.OnSnapshot(&snap)
-			}
 		}
 	case "outbound_start":
 		if cb.OnOutboundStart == nil {
@@ -163,17 +154,9 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 		switch v := ev.Payload.(type) {
 		case quota.OutboundStartEvent:
 			cb.OnOutboundStart(v)
-			return
 		case *quota.OutboundStartEvent:
 			if v != nil {
 				cb.OnOutboundStart(*v)
-			}
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var outEv quota.OutboundStartEvent
-			if json.Unmarshal(ev.Data, &outEv) == nil {
-				cb.OnOutboundStart(outEv)
 			}
 		}
 	case "outbound_done":
@@ -183,17 +166,9 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 		switch v := ev.Payload.(type) {
 		case quota.OutboundRecord:
 			cb.OnOutboundDone(v)
-			return
 		case *quota.OutboundRecord:
 			if v != nil {
 				cb.OnOutboundDone(*v)
-			}
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var rec quota.OutboundRecord
-			if json.Unmarshal(ev.Data, &rec) == nil {
-				cb.OnOutboundDone(rec)
 			}
 		}
 	case "failover":
@@ -203,17 +178,9 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 		switch v := ev.Payload.(type) {
 		case quota.FailoverEvent:
 			cb.OnFailover(v)
-			return
 		case *quota.FailoverEvent:
 			if v != nil {
 				cb.OnFailover(*v)
-			}
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var foEv quota.FailoverEvent
-			if json.Unmarshal(ev.Data, &foEv) == nil {
-				cb.OnFailover(foEv)
 			}
 		}
 	case "active_streams":
@@ -222,13 +189,6 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 		}
 		if streams, ok := ev.Payload.([]quota.ActiveStreamInfo); ok {
 			cb.OnActiveStreams(streams)
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var streams []quota.ActiveStreamInfo
-			if json.Unmarshal(ev.Data, &streams) == nil {
-				cb.OnActiveStreams(streams)
-			}
 		}
 	case "login_url":
 		if cb.OnLoginURL == nil {
@@ -239,19 +199,9 @@ func dispatchControlEvent(ev emapp.ControlEvent, cb EventCallbacks) {
 			if u := v["url"]; u != "" {
 				cb.OnLoginURL(u)
 			}
-			return
 		case map[string]any:
 			if u, ok := v["url"].(string); ok && u != "" {
 				cb.OnLoginURL(u)
-			}
-			return
-		}
-		if ev.Payload == nil && len(ev.Data) > 0 {
-			var payload struct {
-				URL string `json:"url"`
-			}
-			if json.Unmarshal(ev.Data, &payload) == nil && payload.URL != "" {
-				cb.OnLoginURL(payload.URL)
 			}
 		}
 	}

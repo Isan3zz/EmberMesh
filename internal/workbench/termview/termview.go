@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -39,6 +40,7 @@ type View struct {
 	cellH       float32
 	lastBounds  gfx.Rect
 	onDirty     func()
+	drainDone   chan struct{}
 	closed      bool
 	exited      bool
 	selActive   bool
@@ -72,13 +74,14 @@ func Start(ctx context.Context, opts pty.Options, onDirty func()) (*View, error)
 	emu.SetScrollbackSize(defaultScrollbackSize)
 
 	v := &View{
-		emu:     emu,
-		sess:    sess,
-		cols:    cols,
-		rows:    rows,
-		cellW:   7.5,
-		cellH:   16.0,
-		onDirty: onDirty,
+		emu:       emu,
+		sess:      sess,
+		cols:      cols,
+		rows:      rows,
+		cellW:     7.5,
+		cellH:     16.0,
+		onDirty:   onDirty,
+		drainDone: make(chan struct{}),
 	}
 	v.initHandlers()
 
@@ -86,6 +89,7 @@ func Start(ctx context.Context, opts pty.Options, onDirty func()) (*View, error)
 	// charm.land/cvt uses an unbuffered response pipe for DSR/DA1/CPR terminal queries;
 	// drain it back to the PTY master continuously so PSReadLine/vim/TUI apps never deadlock.
 	go func() {
+		defer close(v.drainDone)
 		_, _ = io.Copy(sess, emu)
 	}()
 
@@ -107,12 +111,33 @@ func Start(ctx context.Context, opts pty.Options, onDirty func()) (*View, error)
 			if rErr != nil {
 				v.mu.Lock()
 				v.exited = true
+				emuToClose := v.emu
 				v.mu.Unlock()
+				// Close emulator response pipe on natural shell EOF so io.Copy(sess, emu)
+				// exits immediately instead of leaking a goroutine while the pane stays open.
+				if emuToClose != nil {
+					_ = emuToClose.Close()
+				}
 				if v.onDirty != nil {
 					v.onDirty()
 				}
 				return
 			}
+		}
+	}()
+
+	// Watch natural shell exit: on Windows ConPTY the output pipe stays open until
+	// ClosePseudoConsole is called, and on Unix go-pty keeps the slave FD open inside
+	// ptmx until Close() is called. Wait briefly so trailing output drains into the
+	// emulator, then close the PTY to unblock sess.Read and close emu without leaking.
+	go func() {
+		_ = sess.Wait()
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-v.drainDone:
+		case <-timer.C:
+			_ = sess.Close()
 		}
 	}()
 
@@ -223,6 +248,135 @@ func (v *View) View(label string, pal emui.EmberPalette) ui.Box {
 	})
 }
 
+type termCellSnap struct {
+	content string
+	width   int
+	fg      gfx.Color
+	bg      gfx.Color
+	hasBg   bool
+}
+
+type termFrameSnap struct {
+	cols         int
+	rows         int
+	scrollOff    int
+	cursorX      int
+	cursorY      int
+	cursorHidden bool
+	cells        []termCellSnap
+}
+
+type termTextRun struct {
+	startCol int
+	fg       gfx.Color
+	text     string
+}
+
+func (v *View) snapshotFrame(bounds gfx.Rect, cw, ch float32, pal emui.EmberPalette) termFrameSnap {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.cellW = cw
+	v.cellH = ch
+	v.lastBounds = bounds
+
+	cols := v.cols
+	rows := v.rows
+	scrollOff := v.emu.ScrollOffset()
+	sbLen := v.emu.ScrollbackLen()
+	cursorPos := v.emu.CursorPosition()
+	cursorHidden := v.emu.CursorHidden()
+	selActive := v.selActive
+	sCol, sRow, eCol, eRow := v.normalizedSelectionLocked()
+
+	cells := make([]termCellSnap, rows*cols)
+	for row := 0; row < rows; row++ {
+		rowOff := row * cols
+		for col := 0; col < cols; col++ {
+			cell := v.cellForViewportLocked(col, row, scrollOff, sbLen)
+			sc := termCellSnap{
+				content: " ",
+				width:   1,
+				fg:      pal.TextPrimary,
+			}
+			if cell != nil {
+				sc.width = cell.Width
+				if cell.Width == 0 {
+					sc.content = ""
+				} else if cell.Content != "" {
+					sc.content = cell.Content
+				}
+				if cell.Style.Fg != nil {
+					sc.fg = toGFXColor(cell.Style.Fg)
+				}
+				if cell.Style.Bg != nil {
+					sc.bg = toGFXColor(cell.Style.Bg)
+					sc.hasBg = true
+				}
+			}
+			if selActive && inSelection(col, row, sCol, sRow, eCol, eRow) {
+				sc.bg = pal.SurfaceActive
+				sc.hasBg = true
+			}
+			cells[rowOff+col] = sc
+		}
+	}
+
+	return termFrameSnap{
+		cols:         cols,
+		rows:         rows,
+		scrollOff:    scrollOff,
+		cursorX:      cursorPos.X,
+		cursorY:      cursorPos.Y,
+		cursorHidden: cursorHidden,
+		cells:        cells,
+	}
+}
+
+func buildRowRuns(rowCells []termCellSnap) []termTextRun {
+	var runs []termTextRun
+	var lineBuf strings.Builder
+	runStartCol := 0
+	var runFg gfx.Color
+	hasRun := false
+
+	flushRun := func() {
+		if !hasRun || lineBuf.Len() == 0 {
+			lineBuf.Reset()
+			hasRun = false
+			return
+		}
+		runs = append(runs, termTextRun{
+			startCol: runStartCol,
+			fg:       runFg,
+			text:     lineBuf.String(),
+		})
+		lineBuf.Reset()
+		hasRun = false
+	}
+
+	for col, sc := range rowCells {
+		// Skip width-0 continuation columns of wide CJK/emoji glyphs instead of inserting spaces.
+		if sc.width == 0 {
+			continue
+		}
+		if sc.content == " " && !hasRun {
+			continue
+		}
+		if hasRun && sc.fg != runFg {
+			flushRun()
+		}
+		if !hasRun {
+			runStartCol = col
+			runFg = sc.fg
+			hasRun = true
+		}
+		lineBuf.WriteString(sc.content)
+	}
+	flushRun()
+	return runs
+}
+
 func (v *View) paint(c *gfx.Canvas, bounds gfx.Rect, pal emui.EmberPalette) {
 	if bounds.Width <= 4 || bounds.Height <= 4 {
 		return
@@ -244,22 +398,19 @@ func (v *View) paint(c *gfx.Canvas, bounds gfx.Rect, pal emui.EmberPalette) {
 	availH := bounds.Height - padY*2
 	newCols := int(math.Floor(float64(availW / cw)))
 	newRows := int(math.Floor(float64(availH / ch)))
+
+	// Check resize need under lock, then release lock before calling Resize / OS PTY ioctl.
 	if newCols >= 10 && newRows >= 4 {
-		v.Resize(newCols, newRows)
+		v.mu.Lock()
+		needResize := !v.closed && (v.cols != newCols || v.rows != newRows)
+		v.mu.Unlock()
+		if needResize {
+			v.Resize(newCols, newRows)
+		}
 	}
 
-	v.mu.Lock()
-	v.cellW = cw
-	v.cellH = ch
-	v.lastBounds = bounds
-	cols := v.cols
-	rows := v.rows
-	scrollOff := v.emu.ScrollOffset()
-	sbLen := v.emu.ScrollbackLen()
-	cursorPos := v.emu.CursorPosition()
-	cursorHidden := v.emu.CursorHidden()
-	selActive := v.selActive
-	sCol, sRow, eCol, eRow := v.normalizedSelectionLocked()
+	// Snapshot visible cell grid and cursor state under a brief lock, then paint 100% lock-free.
+	snap := v.snapshotFrame(bounds, cw, ch, pal)
 
 	baseStyle := gfx.TextStyle{
 		Size:     defaultTermFontSize,
@@ -267,91 +418,41 @@ func (v *View) paint(c *gfx.Canvas, bounds gfx.Rect, pal emui.EmberPalette) {
 		Color:    pal.TextPrimary,
 	}
 
-	for row := 0; row < rows; row++ {
+	for row := 0; row < snap.rows; row++ {
 		y := bounds.Y + padY + float32(row)*ch
-		var lineBuf strings.Builder
-		runStartCol := 0
-		var runFg gfx.Color
-		hasRun := false
-
-		flushRun := func() {
-			if !hasRun || lineBuf.Len() == 0 {
-				lineBuf.Reset()
-				hasRun = false
-				return
-			}
-			st := baseStyle
-			st.Color = runFg
-			rx := bounds.X + padX + float32(runStartCol)*cw
-			c.Label(lineBuf.String(), gfx.Rect{
-				X:      rx,
-				Y:      y,
-				Width:  float32(cols-runStartCol) * cw,
-				Height: ch,
-			}, st)
-			lineBuf.Reset()
-			hasRun = false
-		}
-
-		for col := 0; col < cols; col++ {
-			cell := v.cellForViewportLocked(col, row, scrollOff, sbLen)
-			chStr := " "
-			fg := pal.TextPrimary
-			var bg gfx.Color
-			hasBg := false
-
-			if cell != nil {
-				if cell.Content != "" {
-					chStr = cell.Content
-				}
-				if cell.Style.Fg != nil {
-					fg = toGFXColor(cell.Style.Fg)
-				}
-				if cell.Style.Bg != nil {
-					bg = toGFXColor(cell.Style.Bg)
-					hasBg = true
-				}
-			}
-
-			if selActive && inSelection(col, row, sCol, sRow, eCol, eRow) {
-				bg = pal.SurfaceActive
-				hasBg = true
-			}
-			if hasBg {
+		rowCells := snap.cells[row*snap.cols : (row+1)*snap.cols]
+		for col, sc := range rowCells {
+			if sc.hasBg {
 				c.Fill(gfx.Rect{
 					X:      bounds.X + padX + float32(col)*cw,
 					Y:      y,
 					Width:  cw + 0.5,
 					Height: ch,
-				}, bg)
+				}, sc.bg)
 			}
-
-			if chStr == " " && !hasRun {
-				continue
-			}
-			if hasRun && fg != runFg {
-				flushRun()
-			}
-			if !hasRun {
-				runStartCol = col
-				runFg = fg
-				hasRun = true
-			}
-			lineBuf.WriteString(chStr)
 		}
-		flushRun()
+		for _, run := range buildRowRuns(rowCells) {
+			st := baseStyle
+			st.Color = run.fg
+			rx := bounds.X + padX + float32(run.startCol)*cw
+			c.Label(run.text, gfx.Rect{
+				X:      rx,
+				Y:      y,
+				Width:  float32(snap.cols-run.startCol) * cw,
+				Height: ch,
+			}, st)
+		}
 	}
 
 	// Paint block cursor when viewing live bottom screen.
-	if scrollOff == 0 && !cursorHidden && cursorPos.X >= 0 && cursorPos.X < cols && cursorPos.Y >= 0 && cursorPos.Y < rows {
+	if snap.scrollOff == 0 && !snap.cursorHidden && snap.cursorX >= 0 && snap.cursorX < snap.cols && snap.cursorY >= 0 && snap.cursorY < snap.rows {
 		c.Fill(gfx.Rect{
-			X:      bounds.X + padX + float32(cursorPos.X)*cw,
-			Y:      bounds.Y + padY + float32(cursorPos.Y)*ch,
+			X:      bounds.X + padX + float32(snap.cursorX)*cw,
+			Y:      bounds.Y + padY + float32(snap.cursorY)*ch,
 			Width:  cw,
 			Height: ch,
 		}, gfx.RGBA(255, 255, 255, 0.35))
 	}
-	v.mu.Unlock()
 }
 
 func (v *View) cellForViewportLocked(col, row, scrollOff, sbLen int) *uv.Cell {
@@ -591,6 +692,9 @@ func (v *View) SelectedText() string {
 		var b strings.Builder
 		for c := c0; c <= c1; c++ {
 			cell := v.cellForViewportLocked(c, r, scrollOff, sbLen)
+			if cell != nil && cell.Width == 0 {
+				continue
+			}
 			if cell != nil && cell.Content != "" {
 				b.WriteString(cell.Content)
 			} else {

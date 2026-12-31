@@ -4,7 +4,6 @@ import (
 	"embermesh/internal/agentcfg"
 	"embermesh/internal/app"
 	"embermesh/internal/config"
-	"embermesh/internal/cpa"
 	"embermesh/internal/quota"
 )
 
@@ -56,43 +55,12 @@ type UIState struct {
 	PolicyDirtyExpiring bool
 	PolicyDirtyMax      bool
 	PolicyTunerError    string
-	PolicyInputsSynced  bool
-
-	// Accounts drawer state
-	AccountsCreds       []cpa.CredentialSummary
-	AccountsDetected    []cpa.DetectedLocalAuth
-	AccountsOAuth       *cpa.OAuthStartResult
-	AccountsOAuthStatus string
-	AccountsCallbackURL string
-	AccountsBusy        bool
-	AccountsMsg         string
-	AccountsMsgOK       bool
-	AccountsCopiedCode  bool
-	AccountsCopiedURL   bool
-	AccountsOAuthStop   func()
 
 	// Agents drawer state
 	AgentSnippets  []agentcfg.AgentSnippet
 	AgentStatusMsg string
 	AgentStatusOK  bool
 	AgentCopiedID  string
-
-	// Remote Connection & Network drawer form state
-	NetOwnerLabel     string
-	NetUpstreamProxy  string
-	NetMeshProxy      string
-	NetControlURL     string
-	NetAuthKey        string
-	NetLocalAPIKey    string
-	NetCrossProto     bool
-	NetCrossProtoLast bool
-	NetShowAdvanced   bool
-	NetSaving         bool
-	NetLoggingOut     bool
-	NetMsg            string
-	NetMsgOK          bool
-	NetCopiedHost     bool
-	NetCopiedLogin    bool
 }
 
 func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {
@@ -105,7 +73,6 @@ func newUIState(cfg config.Config, snap *app.MeshSnapshot) UIState {
 		st.LoginURL = snap.MeshAuthURL
 	}
 	st.syncPolicyInputsFromConfig(cfg)
-	st.syncNetworkFormFromConfig(cfg)
 	return st
 }
 
@@ -117,16 +84,4 @@ func (st *UIState) syncPolicyInputsFromConfig(cfg config.Config) {
 	st.PolicyDirtyExpiring = false
 	st.PolicyDirtyMax = false
 	st.PolicyTunerError = ""
-	st.PolicyInputsSynced = true
-}
-
-func (st *UIState) syncNetworkFormFromConfig(cfg config.Config) {
-	st.NetOwnerLabel = cfg.OwnerLabel
-	st.NetUpstreamProxy = cfg.UpstreamAIProxyURL
-	st.NetMeshProxy = cfg.EnterpriseMeshProxyURL
-	st.NetControlURL = cfg.TailscaleControlURL
-	st.NetAuthKey = cfg.TailscaleAuthKey
-	st.NetLocalAPIKey = cfg.LocalGatewayAPIKey
-	st.NetCrossProto = cfg.AllowCrossProtocolFallback
-	st.NetCrossProtoLast = cfg.AllowCrossProtocolFallback
 }

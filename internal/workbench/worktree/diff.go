@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -80,9 +81,10 @@ func ComputeDiffSummary(ctx context.Context, workDir, baseBranch string, mode Di
 			status := classifyPorcelainXY(xy)
 			item := ensure(pathPart, status)
 			if item != nil && status == "?" {
-				// Count lines for untracked text files if small enough.
-				if data, rErr := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(pathPart))); rErr == nil {
-					if len(data) > MaxDiffFileBytes {
+				// Stat size BEFORE reading so oversized untracked files never OOM.
+				fullPath := filepath.Join(workDir, filepath.FromSlash(pathPart))
+				if data, tooLarge, rErr := readFileCapped(fullPath, MaxDiffFileBytes); rErr == nil {
+					if tooLarge {
 						item.TooLarge = true
 					} else if isBinaryBytes(data) {
 						item.Binary = true
@@ -166,20 +168,30 @@ func LoadFileDiff(ctx context.Context, workDir, baseBranch, relPath string, mode
 		}
 	}
 
-	// Left side: baseline git object (empty if file is newly added/untracked).
-	leftRaw, errLeft := runGitRaw(ctx, workDir, "show", baseRef+":"+rel)
-	if errLeft != nil {
-		leftRaw = nil
-	}
-
-	// Right side: current working tree file on disk (empty if deleted).
+	// Right side: stat size BEFORE reading working tree file on disk (empty if deleted).
 	diskPath := filepath.Join(workDir, filepath.FromSlash(rel))
-	rightRaw, errRight := os.ReadFile(diskPath)
+	rightRaw, rightTooLarge, errRight := readFileCapped(diskPath, MaxDiffFileBytes)
 	if errRight != nil {
 		if !errors.Is(errRight, os.ErrNotExist) {
 			return res, errRight
 		}
 		rightRaw = nil
+	}
+	if rightTooLarge {
+		res.TooLarge = true
+		res.TooLargeReason = "文件体积超过 2 MiB，已跳过逐行 Diff 以保持零卡顿"
+		return res, nil
+	}
+
+	// Left side: baseline git object capped via io.LimitReader so huge blobs never OOM.
+	leftRaw, leftTooLarge, errLeft := runGitRawLimited(ctx, workDir, MaxDiffFileBytes+1, "show", baseRef+":"+rel)
+	if leftTooLarge {
+		res.TooLarge = true
+		res.TooLargeReason = "文件体积超过 2 MiB，已跳过逐行 Diff 以保持零卡顿"
+		return res, nil
+	}
+	if errLeft != nil {
+		leftRaw = nil
 	}
 
 	if len(leftRaw) > MaxDiffFileBytes || len(rightRaw) > MaxDiffFileBytes {
@@ -195,6 +207,68 @@ func LoadFileDiff(ctx context.Context, workDir, baseBranch, relPath string, mode
 	res.LeftText = normalizeLineEndings(string(leftRaw))
 	res.RightText = normalizeLineEndings(string(rightRaw))
 	return res, nil
+}
+
+// readFileCapped checks os.Stat size before reading and caps reads via io.LimitReader
+// so oversized workspace files never cause excessive memory allocation.
+func readFileCapped(path string, maxBytes int64) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if info.IsDir() {
+		return nil, false, os.ErrInvalid
+	}
+	if info.Size() > maxBytes {
+		return nil, true, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, true, nil
+	}
+	return data, false, nil
+}
+
+func runGitRawLimited(ctx context.Context, dir string, limit int64, args ...string) ([]byte, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+	defer cancel()
+
+	fullArgs := append([]string{"-C", dir}, args...)
+	cmd := execGitCommand(cmdCtx, fullArgs...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, limit))
+	exceeded := int64(len(data)) >= limit
+	if exceeded {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if exceeded {
+		return data, true, nil
+	}
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	if waitErr != nil {
+		return nil, false, waitErr
+	}
+	return data, false, nil
 }
 
 func resolveMergeBase(ctx context.Context, workDir, baseBranch string) (string, error) {

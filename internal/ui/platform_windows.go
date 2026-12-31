@@ -185,45 +185,68 @@ func startPlatformWindowDrag(windowTitle string) bool {
 	return true
 }
 
-func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, workW, workH, curX, curY int, mon winRect, scale float64, ok bool) {
+func monitorFromPoint(pt winPoint) uintptr {
 	ptVal := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
 	hmon, _, _ := procMonitorFromPoint.Call(ptVal, monitorDefaultToNearest)
+	return hmon
+}
+
+func monitorInfoByHandle(hmon uintptr) (winMonitorInfo, bool) {
 	if hmon == 0 {
-		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
+		return winMonitorInfo{}, false
 	}
 	var info winMonitorInfo
 	info.Size = uint32(unsafe.Sizeof(info))
 	r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
 	if r == 0 {
-		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
+		return winMonitorInfo{}, false
 	}
+	return info, true
+}
 
-	scale = 1.0
-	if procGetDpiForMonitor.Find() == nil {
+func monitorScale(hmon, hwnd uintptr, preferWindowDPI bool) float64 {
+	if preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
+			return float64(dpi) / 96.0
+		}
+	}
+	if hmon != 0 && procGetDpiForMonitor.Find() == nil {
 		var dpiX, dpiY uint32
 		hr, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
 		if hr == 0 && dpiX > 0 {
-			scale = float64(dpiX) / 96.0
-		}
-	} else if hwnd := findAppWindow(windowTitle); hwnd != 0 && procGetDpiForWindow.Find() == nil {
-		dpi, _, _ := procGetDpiForWindow.Call(hwnd)
-		if dpi > 0 {
-			scale = float64(dpi) / 96.0
+			return float64(dpiX) / 96.0
 		}
 	}
+	if !preferWindowDPI && hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
+			return float64(dpi) / 96.0
+		}
+	}
+	return 1.0
+}
+
+func physicalWorkAreaToLogical(work winRect, scale float64) (workX, workY, workW, workH int) {
 	if scale <= 0 {
 		scale = 1.0
 	}
+	workX = int(math.Round(float64(work.Left) / scale))
+	workY = int(math.Round(float64(work.Top) / scale))
+	workW = int(math.Round(float64(work.Right-work.Left) / scale))
+	workH = int(math.Round(float64(work.Bottom-work.Top) / scale))
+	return workX, workY, workW, workH
+}
 
-	toLogical := func(v int32) int {
-		return int(math.Round(float64(v) / scale))
+func monitorLogicalWorkArea(pt winPoint, windowTitle string) (workX, workY, workW, workH, curX, curY int, mon winRect, scale float64, ok bool) {
+	hmon := monitorFromPoint(pt)
+	info, ok := monitorInfoByHandle(hmon)
+	if !ok {
+		return 0, 0, 0, 0, 0, 0, winRect{}, 1, false
 	}
-	workX = toLogical(info.Work.Left)
-	workY = toLogical(info.Work.Top)
-	workW = toLogical(info.Work.Right - info.Work.Left)
-	workH = toLogical(info.Work.Bottom - info.Work.Top)
-	curX = toLogical(pt.X)
-	curY = toLogical(pt.Y)
+
+	scale = monitorScale(hmon, findAppWindow(windowTitle), false)
+	workX, workY, workW, workH = physicalWorkAreaToLogical(info.Work, scale)
+	curX = int(math.Round(float64(pt.X) / scale))
+	curY = int(math.Round(float64(pt.Y) / scale))
 	return workX, workY, workW, workH, curX, curY, info.Monitor, scale, true
 }
 

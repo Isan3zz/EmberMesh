@@ -55,6 +55,8 @@ func TestRequestSummaryTitleAndManualProtection(t *testing.T) {
 	_ = st.MutateThread(th.ID, func(m *store.ThreadMeta) { m.UpdatedAtUnix = 12345 })
 
 	svc := &StudioService{st: st}
+	sink := newRecordingUISink()
+	svc.AttachUI(sink)
 	svc.applyThreadTitle(th.ID, "C 盘空间占用排查与清理", "auto")
 	cur, _ := st.GetThread(th.ID)
 	if cur.Title != "C 盘空间占用排查与清理" || cur.TitleSource != "auto" || cur.UpdatedAtUnix != 12345 {
@@ -71,5 +73,46 @@ func TestRequestSummaryTitleAndManualProtection(t *testing.T) {
 	cur, _ = st.GetThread(th.ID)
 	if cur.Title != "我的自定义标题" {
 		t.Fatalf("manual title must never be overwritten, got %q", cur.Title)
+	}
+	sink.mu.Lock()
+	titleCount := len(sink.titleUpdates)
+	sink.mu.Unlock()
+	if titleCount != 2 {
+		t.Fatalf("expected 2 sink title updates (auto + native, none for blocked manual), got %d", titleCount)
+	}
+}
+
+func TestTitleSessionRoutingEndpointAndToken(t *testing.T) {
+	// 1. Thread with SessionID and SessionToken routes through /_s/<sid>~term with SessionToken.
+	thWithSess := store.ThreadMeta{SessionID: "sess_abc", SessionToken: "tok_secret"}
+	ep, tok := titleEndpointAndToken("http://127.0.0.1:17890/", "global-key", thWithSess)
+	if ep != "http://127.0.0.1:17890/_s/sess_abc~term" || tok != "tok_secret" {
+		t.Fatalf("unexpected session-routed title endpoint: ep=%q tok=%q", ep, tok)
+	}
+
+	// 2. Fallback to root gateway URL + LocalGatewayAPIKey when session credentials are absent.
+	epFallback, tokFallback := titleEndpointAndToken("http://127.0.0.1:17890/", "global-key", store.ThreadMeta{})
+	if epFallback != "http://127.0.0.1:17890" || tokFallback != "global-key" {
+		t.Fatalf("unexpected fallback title endpoint: ep=%q tok=%q", epFallback, tokFallback)
+	}
+
+	// 3. End-to-end HTTP call via /_s/<sid>~term/v1/chat/completions honors SessionToken.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_s/sess_abc~term/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer tok_secret" {
+			http.Error(w, "bad session route", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": "会话路由标题生成"}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	routeBase, routeTok := titleEndpointAndToken(srv.URL, "global-key", thWithSess)
+	got, err := requestSummaryTitle(context.Background(), routeBase, routeTok, "gemini-4-carbon", "帮我重构路由策略", "")
+	if err != nil || got != "会话路由标题生成" {
+		t.Fatalf("unexpected session-routed title result: got=%q err=%v", got, err)
 	}
 }

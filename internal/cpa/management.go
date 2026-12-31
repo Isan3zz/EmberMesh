@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"embermesh/internal/provider"
 )
 
 type OAuthStartResult struct {
@@ -58,19 +60,8 @@ type APICallResponse struct {
 }
 
 // NormalizeCPAProvider maps UI-friendly provider aliases to CPA v8 OAuth provider keys.
-func NormalizeCPAProvider(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "gemini", "gemini-cli", "antigravity":
-		return "antigravity"
-	case "claude", "anthropic":
-		return "claude"
-	case "codex", "openai":
-		return "codex"
-	case "copilot", "github-copilot":
-		return "copilot"
-	default:
-		return strings.ToLower(strings.TrimSpace(provider))
-	}
+func NormalizeCPAProvider(raw string) string {
+	return provider.ToCPA(raw)
 }
 
 func (e *EmbeddedEngine) doMgmtJSON(ctx context.Context, method, path string, payload any, out any) error {

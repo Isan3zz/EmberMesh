@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,9 +12,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
-	emapp "embermesh/internal/app"
+	"embermesh/internal/fssec"
 	"embermesh/internal/workbench/procutil"
 )
 
@@ -40,24 +38,7 @@ func (d *ClaudeDriver) binary() string {
 }
 
 func (d *ClaudeDriver) Detect(ctx context.Context) BinaryStatus {
-	resolved, err := ResolveBinary(KindClaudeCode, d.binary())
-	if err != nil {
-		return BinaryStatus{Kind: KindClaudeCode, Available: false, Error: err.Error()}
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(probeCtx, resolved, "--version")
-	procutil.HideWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return BinaryStatus{Kind: KindClaudeCode, Available: true, Path: resolved, Error: err.Error()}
-	}
-	return BinaryStatus{
-		Kind:      KindClaudeCode,
-		Available: true,
-		Path:      resolved,
-		Version:   strings.TrimSpace(string(out)),
-	}
+	return detectBinaryVersion(ctx, KindClaudeCode, d.binary(), true)
 }
 
 func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
@@ -138,13 +119,15 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 		return nil, fmt.Errorf("claude: start process: %w", err)
 	}
 
+	stream := newEventStream(128)
 	s := &claudeSession{
 		pg:           pg,
 		stdin:        stdin,
+		rpc:          newJSONRPCConn(stdin, stream.Done(), "claude", "claude session closed"),
 		settingsPath: settingsPath,
 		stderrBuf:    stderrBuf,
 		gatewayToken: opts.GatewayToken,
-		stream:       newEventStream(128),
+		stream:       stream,
 		permInputs:   make(map[string]any),
 		permMode:     opts.PermissionMode,
 		model:        opts.Model,
@@ -160,10 +143,11 @@ func (d *ClaudeDriver) StartSession(ctx context.Context, opts StartOptions) (Ses
 }
 
 // writeTempSettingsFile creates a per-session ACL-protected Claude settings JSON that overrides
-// ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN while shallow-preserving user non-env keys (such as
-// hooks/permissions) from ~/.claude/settings.json without ever modifying the host file.
+// ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN while preserving existing user settings and
+// non-conflicting user env entries from ~/.claude/settings.json without mutating the host file.
 func (d *ClaudeDriver) writeTempSettingsFile(runtimeDir, sessionID, baseURL, token string) (string, error) {
 	merged := make(map[string]any)
+	envMap := make(map[string]any)
 
 	userPath := d.UserSettingsPath
 	if userPath == "" {
@@ -177,6 +161,16 @@ func (d *ClaudeDriver) writeTempSettingsFile(runtimeDir, sessionID, baseURL, tok
 			if json.Unmarshal(raw, &hostDoc) == nil && hostDoc != nil {
 				for k, v := range hostDoc {
 					if k == "env" {
+						if hostEnv, ok := v.(map[string]any); ok {
+							for ek, ev := range hostEnv {
+								if strings.EqualFold(ek, "ANTHROPIC_API_KEY") ||
+									strings.EqualFold(ek, "ANTHROPIC_BASE_URL") ||
+									strings.EqualFold(ek, "ANTHROPIC_AUTH_TOKEN") {
+									continue
+								}
+								envMap[ek] = ev
+							}
+						}
 						continue
 					}
 					merged[k] = v
@@ -185,32 +179,31 @@ func (d *ClaudeDriver) writeTempSettingsFile(runtimeDir, sessionID, baseURL, tok
 		}
 	}
 
-	merged["env"] = map[string]string{
-		"ANTHROPIC_BASE_URL":   baseURL,
-		"ANTHROPIC_AUTH_TOKEN": token,
-	}
+	envMap["ANTHROPIC_BASE_URL"] = baseURL
+	envMap["ANTHROPIC_AUTH_TOKEN"] = token
+	merged["env"] = envMap
 
 	rawOut, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	outPath := filepath.Join(runtimeDir, sessionID+"-claude-settings.json")
-	if err := os.WriteFile(outPath, rawOut, 0o600); err != nil {
+	outPath := filepath.Join(runtimeDir, sanitizeSessionID(sessionID)+"-claude-settings.json")
+	if err := writePrivateFileAtomic(outPath, rawOut); err != nil {
 		return "", err
 	}
-	_ = emapp.RestrictFileToCurrentUser(outPath)
+	_ = fssec.RestrictFileToCurrentUser(outPath)
 	return outPath, nil
 }
 
 type claudeSession struct {
 	pg           *procutil.ProcessGroup
 	stdin        io.WriteCloser
+	rpc          *jsonRPCConn
 	settingsPath string
 	stderrBuf    *stderrTailBuffer
 	gatewayToken string
 	stream       *eventStream
 
-	writeMu    sync.Mutex
 	stateMu    sync.Mutex
 	reqSeq     atomic.Uint64
 	permInputs map[string]any
@@ -247,15 +240,7 @@ func (s *claudeSession) emit(ev AgentEvent) {
 }
 
 func (s *claudeSession) writeJSONLine(payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(raw)
-	return err
+	return s.rpc.writeJSON(payload)
 }
 
 func (s *claudeSession) SendPrompt(ctx context.Context, input PromptInput) error {
@@ -475,20 +460,28 @@ func (s *claudeSession) currentTurnID() string {
 	return s.turnID
 }
 
+type claudeReadState struct {
+	textBuf           strings.Builder
+	thinkBuf          strings.Builder
+	activeMsgID       string
+	activeParentID    string
+	stepSawTextDelta  bool
+	stepSawThinkDelta bool
+}
+
+func (st *claudeReadState) resetTurn() {
+	st.textBuf.Reset()
+	st.thinkBuf.Reset()
+	st.activeMsgID = ""
+	st.activeParentID = ""
+	st.stepSawTextDelta = false
+	st.stepSawThinkDelta = false
+}
+
 func (s *claudeSession) readLoop(stdout io.Reader) {
 	defer func() {
 		waitErr := s.pg.Wait()
-		code := 0
-		reason := ""
-		if waitErr != nil {
-			var exitErr *exec.ExitError
-			if errors.As(waitErr, &exitErr) {
-				code = exitErr.ExitCode()
-			} else {
-				code = 1
-			}
-			reason = appendStderrDiag(waitErr.Error(), s.stderrBuf.Summary(s.gatewayToken))
-		}
+		code, reason := exitStatusFromWaitErr(waitErr, s.stderrBuf, s.gatewayToken)
 		s.emit(AgentEvent{
 			Type:     EventExited,
 			ExitCode: &code,
@@ -500,11 +493,8 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 		}
 	}()
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8<<20)
-
-	var textBuf, thinkBuf strings.Builder
-	var activeMsgID string
+	scanner := newNDJSONScanner(stdout)
+	var st claudeReadState
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -543,7 +533,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			if evObj == nil {
 				continue
 			}
-			s.handleClaudeStreamEvent(evObj, &activeMsgID, &textBuf, &thinkBuf)
+			s.handleClaudeStreamEvent(doc, evObj, &st)
 
 		case "summary", "custom-title":
 			if title := strings.TrimSpace(firstStringVal(doc, "customTitle", "summary", "title")); title != "" {
@@ -555,7 +545,7 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			}
 
 		case "assistant":
-			s.handleClaudeAssistantDoc(doc, &activeMsgID, &textBuf, &thinkBuf)
+			s.handleClaudeAssistantDoc(doc, &st)
 
 		case "user":
 			s.handleClaudeUserDoc(doc)
@@ -615,6 +605,9 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 		case "control_cancel_request":
 			reqID, _ := doc["request_id"].(string)
 			reason, _ := doc["reason"].(string)
+			s.stateMu.Lock()
+			delete(s.permInputs, reqID)
+			s.stateMu.Unlock()
 			s.emit(AgentEvent{
 				Type:      EventPermissionCancelled,
 				TurnID:    s.currentTurnID(),
@@ -626,6 +619,14 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 			stopReason, _ := doc["stop_reason"].(string)
 			usage := parseClaudeUsage(doc["usage"])
 			mod, _ := doc["model"].(string)
+			isErr, _ := doc["is_error"].(bool)
+			var errMsg string
+			if isErr {
+				errMsg = extractClaudeResultError(doc)
+				if !strings.HasPrefix(stopReason, "error:") {
+					stopReason = "error: " + errMsg
+				}
+			}
 			s.stateMu.Lock()
 			tid := s.turnID
 			s.inTurn = false
@@ -634,32 +635,67 @@ func (s *claudeSession) readLoop(stdout io.Reader) {
 				Type:           EventTurnComplete,
 				TurnID:         tid,
 				ModelApplied:   mod,
-				MergedThinking: thinkBuf.String(),
-				MergedText:     textBuf.String(),
+				MergedThinking: st.thinkBuf.String(),
+				MergedText:     st.textBuf.String(),
 				StopReason:     stopReason,
+				IsError:        isErr,
+				ErrorMsg:       errMsg,
 				Usage:          usage,
 			})
-			textBuf.Reset()
-			thinkBuf.Reset()
-			activeMsgID = ""
+			st.resetTurn()
 		}
 	}
 }
 
-func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgID *string, textBuf, thinkBuf *strings.Builder) {
+func resolveClaudeStreamAgentPath(doc, evObj map[string]any, st *claudeReadState, evType string) []string {
+	if rawParent, hasKey := doc["parent_tool_use_id"]; hasKey {
+		parentID, _ := rawParent.(string)
+		if evType == "message_start" {
+			st.activeParentID = parentID
+		}
+		if parentID != "" {
+			return []string{parentID}
+		}
+		return nil
+	}
+	if rawParent, hasKey := evObj["parent_tool_use_id"]; hasKey {
+		parentID, _ := rawParent.(string)
+		if evType == "message_start" {
+			st.activeParentID = parentID
+		}
+		if parentID != "" {
+			return []string{parentID}
+		}
+		return nil
+	}
+	if evType == "message_start" {
+		st.activeParentID = ""
+		return nil
+	}
+	if st.activeParentID != "" {
+		return []string{st.activeParentID}
+	}
+	return nil
+}
+
+func (s *claudeSession) handleClaudeStreamEvent(doc, evObj map[string]any, st *claudeReadState) {
 	evType, _ := evObj["type"].(string)
 	tid := s.currentTurnID()
+	agentPath := resolveClaudeStreamAgentPath(doc, evObj, st, evType)
 	switch evType {
 	case "message_start":
+		st.stepSawTextDelta = false
+		st.stepSawThinkDelta = false
 		if msg, ok := evObj["message"].(map[string]any); ok {
 			if id, _ := msg["id"].(string); id != "" {
-				*activeMsgID = id
+				st.activeMsgID = id
 			}
 			if mod, _ := msg["model"].(string); mod != "" {
 				s.emit(AgentEvent{
 					Type:         EventRuntimeState,
 					TurnID:       tid,
-					MessageID:    *activeMsgID,
+					AgentPath:    agentPath,
+					MessageID:    st.activeMsgID,
 					ModelApplied: mod,
 				})
 			}
@@ -674,14 +710,16 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 			s.emit(AgentEvent{
 				Type:         EventThinkingDelta,
 				TurnID:       tid,
-				MessageID:    *activeMsgID,
+				AgentPath:    agentPath,
+				MessageID:    st.activeMsgID,
 				ThinkingKind: "empty",
 			})
 		case "redacted_thinking":
 			s.emit(AgentEvent{
 				Type:         EventThinkingDelta,
 				TurnID:       tid,
-				MessageID:    *activeMsgID,
+				AgentPath:    agentPath,
+				MessageID:    st.activeMsgID,
 				ThinkingKind: "redacted",
 			})
 		case "tool_use":
@@ -692,7 +730,8 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 			s.emit(AgentEvent{
 				Type:      EventToolUseStart,
 				TurnID:    tid,
-				MessageID: *activeMsgID,
+				AgentPath: agentPath,
+				MessageID: st.activeMsgID,
 				CallID:    callID,
 				MCPServer: srv,
 				ToolKind:  sum.Kind,
@@ -707,21 +746,25 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 		switch deltaObj["type"] {
 		case "text_delta":
 			if txt, _ := deltaObj["text"].(string); txt != "" {
-				textBuf.WriteString(txt)
+				st.stepSawTextDelta = true
+				st.textBuf.WriteString(txt)
 				s.emit(AgentEvent{
 					Type:      EventTextDelta,
 					TurnID:    tid,
-					MessageID: *activeMsgID,
+					AgentPath: agentPath,
+					MessageID: st.activeMsgID,
 					Delta:     txt,
 				})
 			}
 		case "thinking_delta":
 			if th, _ := deltaObj["thinking"].(string); th != "" {
-				thinkBuf.WriteString(th)
+				st.stepSawThinkDelta = true
+				st.thinkBuf.WriteString(th)
 				s.emit(AgentEvent{
 					Type:         EventThinkingDelta,
 					TurnID:       tid,
-					MessageID:    *activeMsgID,
+					AgentPath:    agentPath,
+					MessageID:    st.activeMsgID,
 					ThinkingKind: "text",
 					Delta:        th,
 				})
@@ -730,19 +773,27 @@ func (s *claudeSession) handleClaudeStreamEvent(evObj map[string]any, activeMsgI
 	}
 }
 
-func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID *string, textBuf, thinkBuf *strings.Builder) {
+func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, st *claudeReadState) {
 	msg, _ := doc["message"].(map[string]any)
 	if msg == nil {
 		return
 	}
 	if id, _ := msg["id"].(string); id != "" {
-		*activeMsgID = id
+		if id != st.activeMsgID {
+			st.activeMsgID = id
+			st.stepSawTextDelta = false
+			st.stepSawThinkDelta = false
+		}
 	}
 	var agentPath []string
 	if parentID, _ := doc["parent_tool_use_id"].(string); parentID != "" {
 		agentPath = []string{parentID}
 	}
 	tid := s.currentTurnID()
+	hadTextDelta := st.stepSawTextDelta
+	hadThinkDelta := st.stepSawThinkDelta
+	emittedText := false
+	emittedThink := false
 	content, _ := msg["content"].([]any)
 	for _, rawBlock := range content {
 		blk, _ := rawBlock.(map[string]any)
@@ -751,24 +802,26 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 		}
 		switch blk["type"] {
 		case "text":
-			if txt, _ := blk["text"].(string); txt != "" && textBuf.Len() == 0 {
-				textBuf.WriteString(txt)
+			if txt, _ := blk["text"].(string); txt != "" && !hadTextDelta {
+				emittedText = true
+				st.textBuf.WriteString(txt)
 				s.emit(AgentEvent{
 					Type:      EventTextDelta,
 					TurnID:    tid,
 					AgentPath: agentPath,
-					MessageID: *activeMsgID,
+					MessageID: st.activeMsgID,
 					Delta:     txt,
 				})
 			}
 		case "thinking":
-			if th, _ := blk["thinking"].(string); th != "" && thinkBuf.Len() == 0 {
-				thinkBuf.WriteString(th)
+			if th, _ := blk["thinking"].(string); th != "" && !hadThinkDelta {
+				emittedThink = true
+				st.thinkBuf.WriteString(th)
 				s.emit(AgentEvent{
 					Type:         EventThinkingDelta,
 					TurnID:       tid,
 					AgentPath:    agentPath,
-					MessageID:    *activeMsgID,
+					MessageID:    st.activeMsgID,
 					ThinkingKind: "text",
 					Delta:        th,
 				})
@@ -778,7 +831,7 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 				Type:         EventThinkingDelta,
 				TurnID:       tid,
 				AgentPath:    agentPath,
-				MessageID:    *activeMsgID,
+				MessageID:    st.activeMsgID,
 				ThinkingKind: "redacted",
 			})
 		case "tool_use":
@@ -790,7 +843,7 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 				Type:         EventToolUseStart,
 				TurnID:       tid,
 				AgentPath:    agentPath,
-				MessageID:    *activeMsgID,
+				MessageID:    st.activeMsgID,
 				CallID:       callID,
 				MCPServer:    srv,
 				ToolKind:     sum.Kind,
@@ -800,6 +853,40 @@ func (s *claudeSession) handleClaudeAssistantDoc(doc map[string]any, activeMsgID
 			})
 		}
 	}
+	if emittedText {
+		st.stepSawTextDelta = true
+	}
+	if emittedThink {
+		st.stepSawThinkDelta = true
+	}
+}
+
+func extractClaudeResultError(doc map[string]any) string {
+	if msg := firstStringVal(doc, "result", "error", "message"); msg != "" {
+		return msg
+	}
+	if errs, ok := doc["errors"].([]any); ok && len(errs) > 0 {
+		var parts []string
+		for _, e := range errs {
+			switch v := e.(type) {
+			case string:
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			case map[string]any:
+				if m := firstStringVal(v, "message", "error", "detail"); m != "" {
+					parts = append(parts, m)
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "; ")
+		}
+	}
+	if sub := firstStringVal(doc, "subtype", "stop_reason"); sub != "" {
+		return sub
+	}
+	return "claude CLI reported an error"
 }
 
 func (s *claudeSession) handleClaudeUserDoc(doc map[string]any) {
@@ -841,28 +928,10 @@ func (s *claudeSession) handleClaudeUserDoc(doc map[string]any) {
 }
 
 func parseClaudeUsage(raw any) *TokenUsage {
-	m, ok := raw.(map[string]any)
-	if !ok || m == nil {
-		return nil
-	}
-	u := &TokenUsage{}
-	hasAny := false
-	readInt := func(key string) *int {
-		if v, exists := m[key]; exists {
-			if f, ok := v.(float64); ok {
-				hasAny = true
-				n := int(f)
-				return &n
-			}
-		}
-		return nil
-	}
-	u.Input = readInt("input_tokens")
-	u.Output = readInt("output_tokens")
-	u.CacheRead = readInt("cache_read_input_tokens")
-	u.CacheWrite = readInt("cache_creation_input_tokens")
-	if !hasAny {
-		return nil
-	}
-	return u
+	return parseTokenUsageMap(raw, tokenUsageKeys{
+		Input:      []string{"input_tokens"},
+		Output:     []string{"output_tokens"},
+		CacheRead:  []string{"cache_read_input_tokens"},
+		CacheWrite: []string{"cache_creation_input_tokens"},
+	})
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	emapp "embermesh/internal/app"
+	"embermesh/internal/fssec"
 )
 
 // AntigravityDriver launches Google Antigravity CLI (`agy acp --process-per-session`) using a
@@ -55,11 +55,31 @@ func (d *AntigravityDriver) Detect(ctx context.Context) BinaryStatus {
 // AntigravitySessionDir returns the persistent per-session --gemini-dir path used by AntigravityDriver
 // so `agy acp` can successfully execute session/resume across Studio restarts.
 func AntigravitySessionDir(runtimeDir, sessionID string) string {
-	sid := strings.TrimSpace(sessionID)
+	sid := sanitizeSessionID(sessionID)
 	if strings.TrimSpace(runtimeDir) != "" {
 		return filepath.Join(filepath.Dir(filepath.Clean(runtimeDir)), "agy-sessions", sid)
 	}
 	return filepath.Join(os.TempDir(), "embermesh-agy-sessions", sid)
+}
+
+// sanitizeSessionID strips path separators, traversal segments (".."), and unsafe characters
+// so session directories are strictly single direct children under agy-sessions/.
+func sanitizeSessionID(raw string) string {
+	s := strings.TrimSpace(raw)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "session"
+	}
+	return out
 }
 
 func (d *AntigravityDriver) StartSession(ctx context.Context, opts StartOptions) (SessionHandle, error) {
@@ -110,8 +130,8 @@ func (d *AntigravityDriver) writeIsolatedSettings(isolatedDir string, opts Start
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return fmt.Errorf("antigravity: create isolated gemini dir: %w", err)
 	}
-	_ = emapp.RestrictDirToCurrentUser(isolatedDir)
-	_ = emapp.RestrictDirToCurrentUser(cfgDir)
+	_ = fssec.RestrictDirToCurrentUser(isolatedDir)
+	_ = fssec.RestrictDirToCurrentUser(cfgDir)
 
 	toolPerm := antigravityToolPermission(opts.PermissionMode)
 
@@ -244,14 +264,19 @@ func writePrivateFileAtomic(targetPath string, data []byte) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	_ = os.Chmod(tmpPath, 0o600)
+	_ = fssec.RestrictFileToCurrentUser(tmpPath)
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return err
 	}
 	cleanup = false
-	_ = emapp.RestrictFileToCurrentUser(targetPath)
+	_ = fssec.RestrictFileToCurrentUser(targetPath)
 	return nil
 }

@@ -2,10 +2,14 @@ package ui
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +46,7 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 	cfg := config.Default()
 	hooks := &emapp.RuntimeHooks{}
 	iconBytes := makeTestTrayPNG(t)
-	svc := emapp.NewAppService(cfg, dir, nil, nil, iconBytes, hooks)
+	svc := emapp.NewAppService(cfg, dir, nil, nil, hooks)
 	t.Cleanup(func() { _ = svc.Shutdown() })
 
 	ctrl := NewController(svc, iconBytes, false)
@@ -50,7 +54,10 @@ func openHeadlessController(t *testing.T, width, height int) (*Controller, *emap
 	ctrl.openURL = func(string) error { return nil }
 	t.Cleanup(func() {
 		ctrl.stopPolicyTunerTimer()
-		ctrl.stopAccountsOAuthPoll()
+		if ctrl.settings != nil {
+			ctrl.settings.Stop()
+		}
+		ctrl.stopAllTimers()
 	})
 
 	page := ui.NewPage(ctrl.PageConfig())
@@ -421,7 +428,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "一键浏览器登录") {
 		t.Fatal("expected unlogged Tailscale login CTA in Remote Connection view")
 	}
-	if ctrl.state.NetShowAdvanced || screenContainsText(driver, "AI 出站代理（仅用于海外模型 API）") {
+	if ctrl.settings.state.NetShowAdvanced || screenContainsText(driver, "AI 出站代理（仅用于海外模型 API）") {
 		t.Fatal("expected Advanced Network section collapsed by default")
 	}
 
@@ -483,7 +490,7 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	_ = driver.Pump()
 	clickHitByLabel(t, driver, "保存本机名称")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().OwnerLabel == "家里主力机"
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().OwnerLabel == "家里主力机"
 	}, "inline owner label saved")
 
 	// 4. Scroll down, toggle cross-channel fallback (auto-saves), expand Advanced Network, enter proxy + masked local API key, and save.
@@ -492,11 +499,11 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 	}
 	clickHitByLabel(t, driver, "允许跨渠道兜底")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().AllowCrossProtocolFallback
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().AllowCrossProtocolFallback
 	}, "auto-save cross-channel fallback switch")
 
 	clickHitByLabel(t, driver, "展开高级网络设置")
-	if !ctrl.state.NetShowAdvanced {
+	if !ctrl.settings.state.NetShowAdvanced {
 		t.Fatal("expected Advanced Network section to expand on click")
 	}
 	if err := driver.Scroll(gfx.ScrollEvent{X: 190, Y: 360, DeltaY: 420, Precise: true}); err != nil {
@@ -531,13 +538,13 @@ func TestHeadlessNetworkFormChineseIMEAndSave(t *testing.T) {
 
 	clickHitByLabel(t, driver, "保存高级网络设置")
 	waitCondition(t, driver, func() bool {
-		return !ctrl.state.NetSaving && svc.GetConfig().LocalGatewayAPIKey == localSecret
+		return !ctrl.settings.state.NetSaving && svc.GetConfig().LocalGatewayAPIKey == localSecret
 	}, "saveNetworkConfigAsync completed")
 	saved := svc.GetConfig()
 	if saved.OwnerLabel != "家里主力机" || saved.UpstreamAIProxyURL != proxyURL ||
 		saved.LocalGatewayAPIKey != localSecret || !saved.AllowCrossProtocolFallback {
 		t.Fatalf("unexpected saved config: OwnerLabel=%q Proxy=%q LocalKey=%q CrossProto=%v NetMsg=%q",
-			saved.OwnerLabel, saved.UpstreamAIProxyURL, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.state.NetMsg)
+			saved.OwnerLabel, saved.UpstreamAIProxyURL, saved.LocalGatewayAPIKey, saved.AllowCrossProtocolFallback, ctrl.settings.state.NetMsg)
 	}
 	if saved.LendingMode != config.LendingModeSharedWithReserve || !saved.KeepAwake {
 		t.Fatalf("saving network settings clobbered concurrent host policy: mode=%q keepAwake=%v",
@@ -633,18 +640,18 @@ func TestHeadlessAccountsOAuthFlowsAndMultiPoolMiniHUD(t *testing.T) {
 
 	// 2. Verify AccountsView OAuth Device Flow (GitHub Copilot user_code), Detected Accounts, and Managed Credentials
 	ctrl.state.Drawer = DrawerAccounts
-	ctrl.state.AccountsDetected = []cpa.DetectedLocalAuth{
+	ctrl.settings.state.AccountsDetected = []cpa.DetectedLocalAuth{
 		{Provider: "gemini", ClientName: "Google Antigravity", AccountHint: "hy***@gmail.com", Source: "系统凭据库", AlreadyImported: true},
 	}
-	ctrl.state.AccountsOAuth = &cpa.OAuthStartResult{
+	ctrl.settings.oauth.Active = &cpa.OAuthStartResult{
 		Provider: "copilot",
 		Flow:     "device",
 		URL:      "https://github.com/login/device",
 		UserCode: "WDJB-4291",
 		State:    "st-device-1",
 	}
-	ctrl.state.AccountsOAuthStatus = "请在浏览器中输入设备验证码完成授权"
-	ctrl.state.AccountsCreds = []cpa.CredentialSummary{
+	ctrl.settings.oauth.Status = "请在浏览器中输入设备验证码完成授权"
+	ctrl.settings.state.AccountsCreds = []cpa.CredentialSummary{
 		{ID: "cred-1", Provider: "codex", PlanType: "pro", Email: "dev@embermesh.io"},
 	}
 	ctrl.wake.Invalidate()
@@ -871,4 +878,344 @@ func TestEmbeddedFontsAndTypographyStacks(t *testing.T) {
 	// Verify InstallEmbeddedFonts is safe and idempotent when invoked multiple times.
 	InstallEmbeddedFonts()
 	InstallEmbeddedFonts()
+}
+
+func TestSettingsHostNoHeaderContractCustomPostUIAndTimerCleanup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	svc := emapp.NewAppService(cfg, dir, nil, nil, &emapp.RuntimeHooks{})
+	t.Cleanup(func() { _ = svc.Shutdown() })
+
+	var (
+		postMu    sync.Mutex
+		postedFns []func()
+		postCount atomic.Int32
+	)
+	enqueuePostUI := func(fn func()) {
+		postCount.Add(1)
+		postMu.Lock()
+		postedFns = append(postedFns, fn)
+		postMu.Unlock()
+	}
+	drainPostUI := func() int {
+		postMu.Lock()
+		batch := postedFns
+		postedFns = nil
+		postMu.Unlock()
+		for _, fn := range batch {
+			fn()
+		}
+		return len(batch)
+	}
+
+	host := NewSettingsHost(svc, enqueuePostUI, nil)
+	t.Cleanup(host.Stop)
+	host.SetOpenURL(func(string) error { return nil })
+
+	// (a) Verify RenderAccounts and RenderNetwork omit the tray drawer back header
+	// both when onClose is non-nil (Studio modal) and when onClose is nil.
+	theme, pal := BuildTheme(true)
+	var wake vapp.Invalidator
+	renderTab := "accounts"
+	closeFn := func() {}
+
+	page := ui.NewPage(ui.PageConfig{
+		View: func() {
+			if renderTab == "accounts" {
+				host.RenderAccounts(pal, closeFn)
+			} else {
+				host.RenderNetwork(pal, closeFn)
+			}
+		},
+		Theme:       &theme,
+		Invalidator: &wake,
+	})
+	driver, err := vapp.NewDriver(desktop.Configure(page, vapp.Config{
+		Title:       "StudioSettingsHostTest",
+		Width:       560,
+		Height:      520,
+		Invalidator: &wake,
+	}), nil)
+	if err != nil {
+		t.Fatalf("NewDriver failed: %v", err)
+	}
+	t.Cleanup(driver.Close)
+
+	assertNoBackHeader := func(tab string) {
+		t.Helper()
+		_ = driver.Pump()
+		for _, hit := range driver.Snapshot().Hits {
+			if strings.Contains(hit.Label, "返回主面板") {
+				t.Fatalf("SettingsHost (%s) must NOT render tray drawer back header hit %q", tab, hit.Label)
+			}
+		}
+	}
+
+	// Accounts tab with non-nil onClose
+	if !screenContainsText(driver, "OpenAI Codex") || !screenContainsText(driver, "本机已登录账号") {
+		t.Fatal("expected SettingsHost.RenderAccounts to render shared accounts content")
+	}
+	assertNoBackHeader("accounts/non-nil-close")
+	if screenContainsText(driver, "订阅凭证") {
+		t.Fatal("SettingsHost.RenderAccounts must NOT render duplicate tray drawer title '订阅凭证'")
+	}
+
+	// Network tab with non-nil onClose
+	renderTab = "network"
+	wake.Invalidate()
+	if !screenContainsText(driver, "一键登录免费 Tailscale 组网") || !screenContainsText(driver, "界面外观") {
+		t.Fatal("expected SettingsHost.RenderNetwork to render shared network content")
+	}
+	assertNoBackHeader("network/non-nil-close")
+	if screenContainsText(driver, "远程设备连接") {
+		t.Fatal("SettingsHost.RenderNetwork must NOT render duplicate tray drawer title '远程设备连接'")
+	}
+
+	// Network tab with nil onClose must also obey the no-header contract.
+	closeFn = nil
+	wake.Invalidate()
+	assertNoBackHeader("network/nil-close")
+
+	// (b) Verify SettingsHost async callbacks (post & postLatestSnapshot) route through custom postUI.
+	pushedSnap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17899",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		MeshAuthURL:    "https://login.tailscale.com/a/test-custom-post",
+	}
+	host.ApplySnapshotAsync(pushedSnap)
+	if drained := drainPostUI(); drained == 0 {
+		t.Fatal("expected ApplySnapshotAsync (postLatestSnapshot) to deliver via custom postUI")
+	}
+	if host.state.Snapshot != pushedSnap || host.state.LoginURL != pushedSnap.MeshAuthURL {
+		t.Fatalf("expected snapshot applied via custom postUI; snap=%v loginURL=%q", host.state.Snapshot, host.state.LoginURL)
+	}
+
+	host.RefreshAccounts()
+	deadline := time.Now().Add(2 * time.Second)
+	accountsDelivered := false
+	for time.Now().Before(deadline) {
+		if drainPostUI() > 0 {
+			accountsDelivered = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !accountsDelivered {
+		t.Fatal("expected SettingsHost.RefreshAccounts async completion to route via custom postUI")
+	}
+
+	// (c) Verify SettingsHost.Stop() cancels pending postAfter timers cleanly.
+	drainPostUI()
+	beforeStopPosts := postCount.Load()
+	var fired atomic.Int32
+	host.postAfter(50*time.Millisecond, func() {
+		fired.Add(1)
+	})
+	host.copyHostBadge("em-studio-node")
+	if got := host.activeTimerCount(); got != 2 {
+		t.Fatalf("expected 2 tracked active timers before Stop(), got %d", got)
+	}
+	host.Stop()
+	if got := host.activeTimerCount(); got != 0 {
+		t.Fatalf("expected 0 active timers immediately after Stop(), got %d", got)
+	}
+	time.Sleep(120 * time.Millisecond)
+	drainPostUI()
+	if fired.Load() != 0 {
+		t.Fatalf("expected cancelled timer callback not to fire after Stop(), fired=%d", fired.Load())
+	}
+	if postCount.Load() != beforeStopPosts {
+		t.Fatalf("expected stopped timers not to enqueue custom postUI callbacks; before=%d after=%d", beforeStopPosts, postCount.Load())
+	}
+
+	// Verify generation guard drops a timer callback that was already queued on custom postUI before Stop().
+	var queuedFired atomic.Int32
+	host.postAfter(15*time.Millisecond, func() {
+		queuedFired.Add(1)
+	})
+	waitQueued := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitQueued) {
+		postMu.Lock()
+		n := len(postedFns)
+		postMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	host.Stop()
+	if drained := drainPostUI(); drained == 0 {
+		t.Fatal("expected queued timer closure to be captured before Stop() for generation guard test")
+	}
+	if queuedFired.Load() != 0 {
+		t.Fatal("expected already-queued timer callback to be dropped by generation guard after Stop()")
+	}
+
+	// Verify reopening/reusing the same SettingsHost after Stop() still allows new timers to fire.
+	var reopenedFired atomic.Int32
+	host.postAfter(15*time.Millisecond, func() {
+		reopenedFired.Add(1)
+	})
+	waitReopen := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitReopen) {
+		drainPostUI()
+		if reopenedFired.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if reopenedFired.Load() != 1 {
+		t.Fatalf("expected timer scheduled after Stop() on reused SettingsHost to fire once, got %d", reopenedFired.Load())
+	}
+}
+
+type wrappedComplianceBackend struct {
+	TrayBackend
+	err error
+}
+
+func (w wrappedComplianceBackend) SetRoutingPolicy(_, _ string, _ bool) error {
+	return w.err
+}
+
+func (w wrappedComplianceBackend) SetUnifiedRoutingPolicy(_, _ string, _ bool) error {
+	return w.err
+}
+
+func (w wrappedComplianceBackend) SetProviderRoutingPolicy(_, _, _ string, _ bool) error {
+	return w.err
+}
+
+func TestComplianceDetectionWrappedErrorAndPolicyValidationBounds(t *testing.T) {
+	if isComplianceConfirmError(nil) {
+		t.Fatal("nil error must not match compliance error")
+	}
+	if isComplianceConfirmError(errors.New("network timeout")) {
+		t.Fatal("unrelated error must not match compliance error")
+	}
+	if !isComplianceConfirmError(emapp.ErrComplianceRequired) {
+		t.Fatal("direct ErrComplianceRequired must match")
+	}
+	wrapped := fmt.Errorf("bridge rpc failed: %w", emapp.ErrComplianceRequired)
+	if !isComplianceConfirmError(wrapped) {
+		t.Fatal("wrapped ErrComplianceRequired must match via errors.Is")
+	}
+	if !isComplianceConfirmError(errors.New("http 409: " + emapp.ErrComplianceConfirmRequired)) {
+		t.Fatal("stringified ErrComplianceConfirmRequired must match")
+	}
+
+	// Verify switchNodeAsync and switchProviderNodeAsync surface PendingConfirm on wrapped ErrComplianceRequired.
+	ctrl, svc, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+	ctrl.svc = wrappedComplianceBackend{
+		TrayBackend: svc,
+		err:         wrapped,
+	}
+	peer := quota.PeerNode{NodeID: "em-peer-wrapped", Hostname: "Wrapped-Box", IsPartner: true, Online: true}
+
+	ctrl.switchNodeAsync("manual", peer.NodeID, false, peer, false)
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil && ctrl.state.PendingConfirm.Node.NodeID == peer.NodeID
+	}, "PendingConfirm triggered by wrapped ErrComplianceRequired on switchNodeAsync")
+	if ctrl.state.ErrorToast != "" {
+		t.Fatalf("expected compliance modal instead of error toast, got %q", ctrl.state.ErrorToast)
+	}
+
+	ctrl.state.PendingConfirm = nil
+	ctrl.switchProviderNodeAsync("codex", "manual", peer.NodeID, false, peer)
+	waitCondition(t, driver, func() bool {
+		return ctrl.state.PendingConfirm != nil &&
+			ctrl.state.PendingConfirm.Provider == "codex" &&
+			ctrl.state.PendingConfirm.Node.NodeID == peer.NodeID
+	}, "PendingConfirm triggered by wrapped ErrComplianceRequired on switchProviderNodeAsync")
+
+	// Verify policy tuner validation bounds match exported config constants.
+	resetValidInputs := func() {
+		ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MinReservePct)
+		ctrl.state.ExpiringMinInput = formatInt(config.MinExpiringOnlyMinutes)
+		ctrl.state.MaxStreamsInput = formatInt(config.MinConcurrentStreams)
+		ctrl.state.PolicyDirtyReserve = true
+		ctrl.state.PolicyDirtyExpiring = true
+		ctrl.state.PolicyDirtyMax = true
+	}
+
+	resetValidInputs()
+	if _, dirty, msg := ctrl.validatePolicyTunerInputs(); msg != "" || !dirty {
+		t.Fatalf("expected min bounds to pass validation, got dirty=%v msg=%q", dirty, msg)
+	}
+
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MaxReservePct)
+	ctrl.state.ExpiringMinInput = formatInt(config.MaxExpiringOnlyMinutes)
+	ctrl.state.MaxStreamsInput = formatInt(config.MaxConcurrentStreamsLimit)
+	if _, dirty, msg := ctrl.validatePolicyTunerInputs(); msg != "" || !dirty {
+		t.Fatalf("expected max bounds to pass validation, got dirty=%v msg=%q", dirty, msg)
+	}
+
+	resetValidInputs()
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MinReservePct - 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected reserve below config.MinReservePct to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ReservePrimaryInput = formatFloatTrim(config.MaxReservePct + 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected reserve above config.MaxReservePct to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ExpiringMinInput = formatInt(config.MinExpiringOnlyMinutes - 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected expiring minutes below config.MinExpiringOnlyMinutes to fail validation")
+	}
+
+	resetValidInputs()
+	ctrl.state.ExpiringMinInput = formatInt(config.MaxExpiringOnlyMinutes + 1)
+	if _, _, msg := ctrl.validatePolicyTunerInputs(); msg == "" {
+		t.Fatal("expected expiring minutes above config.MaxExpiringOnlyMinutes to fail validation")
+	}
+}
+
+func TestStaleSelectedProviderClearedOnSnapshotNotDuringRender(t *testing.T) {
+	ctrl, _, driver := openHeadlessController(t, FullWindowWidth, FullWindowHeight)
+
+	snap := &emapp.MeshSnapshot{
+		GatewayAddr:    "127.0.0.1:17890",
+		GatewayRunning: true,
+		MeshState:      "Running",
+		RoutingMode:    "manual",
+		TargetNodeID:   "self",
+		Self: quota.PeerNode{
+			NodeID:   "em-self",
+			Hostname: "Work-PC",
+			IsSelf:   true,
+			Online:   true,
+			Status: &quota.NodeStatus{
+				NodeID:   "em-self",
+				Hostname: "Work-PC",
+				Providers: []quota.ProviderStatus{
+					{Provider: "codex", PlanType: "pro", AvailableForCaller: true},
+				},
+			},
+		},
+	}
+	ctrl.applySnapshotOnUI(snap)
+	ctrl.state.SelectedProvider = "claude" // stale provider absent from snap
+	ctrl.wake.Invalidate()
+	_ = driver.Pump()
+
+	// renderRoutingAndNodes must NOT mutate ctrl.state.SelectedProvider during render,
+	// while still rendering cleanly in "全部" scope.
+	if ctrl.state.SelectedProvider != "claude" {
+		t.Fatalf("expected render pass not to mutate SelectedProvider, got %q", ctrl.state.SelectedProvider)
+	}
+	if !screenContainsText(driver, "算力节点 · 1 在线") {
+		t.Fatal("expected stale provider to fall back to all-providers node header during render")
+	}
+
+	// Arriving snapshot reconciles stale SelectedProvider cleanly outside render.
+	ctrl.applySnapshotOnUI(snap)
+	if ctrl.state.SelectedProvider != "" {
+		t.Fatalf("expected applySnapshotOnUI to clear stale SelectedProvider, got %q", ctrl.state.SelectedProvider)
+	}
 }

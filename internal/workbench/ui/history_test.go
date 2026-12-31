@@ -168,3 +168,98 @@ func TestReplayStoredEventsUserMessageAttachments(t *testing.T) {
 		t.Fatal("expected restored image-only user bubble to render attachment badge")
 	}
 }
+
+func TestReplayStoredEventsPostCheckpointToolsAndLegacyPascalCase(t *testing.T) {
+	mustJSON := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// 1. Crash replay: turn_checkpoint with Segments followed by a post-checkpoint tool_use_start
+	// MUST preserve and render the post-checkpoint tool (marked done/error) instead of shadowing it.
+	checkpointPayload := json.RawMessage(`{
+		"segments": [
+			{"kind": "thinking", "text": "正在排查竞态", "thinking_kind": "text"},
+			{"kind": "text", "text": "先检查 diff panel"}
+		],
+		"text": "先检查 diff panel",
+		"thinking": "正在排查竞态"
+	}`)
+	postToolPayload := mustJSON(harness.AgentEvent{
+		TurnID:       "t_crash",
+		CallID:       "call_post_cp",
+		ToolKind:     "shell",
+		ToolName:     "run_command",
+		InputSummary: "go test ./...",
+	})
+	exitCode := 1
+	exitPayload := mustJSON(harness.AgentEvent{
+		TurnID:   "t_crash",
+		ExitCode: &exitCode,
+		Reason:   "signal: killed",
+	})
+
+	replayed := ReplayStoredEvents([]store.StoredEvent{
+		{Type: string(harness.EventTurnStart), TurnID: "t_crash"},
+		{Type: "turn_checkpoint", TurnID: "t_crash", Payload: checkpointPayload},
+		{Type: string(harness.EventToolUseStart), TurnID: "t_crash", Payload: postToolPayload},
+		{Type: string(harness.EventExited), TurnID: "t_crash", Payload: exitPayload},
+	})
+	if len(replayed) != 1 {
+		t.Fatalf("expected 1 replayed crash turn, got %d", len(replayed))
+	}
+	msg := replayed[0]
+	if len(msg.Segments) != 3 {
+		t.Fatalf("expected 3 segments (thinking + text + post-checkpoint tool), got %d: %+v", len(msg.Segments), msg.Segments)
+	}
+	if msg.Segments[2].Kind != SegmentTools || len(msg.Segments[2].Tools) != 1 {
+		t.Fatalf("expected post-checkpoint tool segment at index 2, got %+v", msg.Segments[2])
+	}
+	step := msg.Segments[2].Tools[0]
+	if step.CallID != "call_post_cp" || !step.Done || !step.IsError {
+		t.Fatalf("expected post-checkpoint tool marked interrupted (done+error), got %+v", step)
+	}
+	wantExit := "Agent 进程异常退出 (exit=1): signal: killed"
+	if msg.ExitBanner != wantExit {
+		t.Fatalf("expected unified exit banner %q, got %q", wantExit, msg.ExitBanner)
+	}
+
+	// 2. Legacy PascalCase ToolCardItem JSON inside assistant_message.segments decodes cleanly.
+	legacyAssistant := json.RawMessage(`{
+		"segments": [
+			{"kind": "thinking", "text": "old build thinking", "thinking_kind": "text"},
+			{"kind": "tools", "tools": [{
+				"Key": "legacy_k1",
+				"CallID": "legacy_c1",
+				"ToolKind": "read",
+				"ToolName": "Read",
+				"InputSummary": "main.go",
+				"RawInput": "{\"path\":\"main.go\"}",
+				"OutputPreview": "package main",
+				"Done": true,
+				"DurationMs": 88,
+				"Expanded": true
+			}]},
+			{"kind": "text", "text": "legacy reply"}
+		],
+		"text": "legacy reply"
+	}`)
+	legacyMsgs := ReplayStoredEvents([]store.StoredEvent{
+		{Type: "assistant_message", TurnID: "t_legacy", Payload: legacyAssistant},
+	})
+	if len(legacyMsgs) != 1 || len(legacyMsgs[0].Segments) != 3 {
+		t.Fatalf("expected 1 legacy message with 3 segments, got %+v", legacyMsgs)
+	}
+	tools := legacyMsgs[0].Segments[1].Tools
+	if len(tools) != 1 {
+		t.Fatalf("expected 1 decoded legacy tool, got %+v", tools)
+	}
+	if tools[0].Key != "legacy_k1" || tools[0].CallID != "legacy_c1" || tools[0].ToolKind != "read" ||
+		tools[0].InputSummary != "main.go" || tools[0].OutputPreview != "package main" ||
+		!tools[0].Done || tools[0].DurationMs != 88 || tools[0].Expanded {
+		t.Fatalf("unexpected decoded legacy PascalCase tool: %+v", tools[0])
+	}
+}

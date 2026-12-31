@@ -62,7 +62,7 @@ func OpenInEditor(editorID, workDir, filePath string, line int) error {
 				}
 				cmd := exec.CommandContext(context.Background(), p, args...)
 				procutil.HideWindow(cmd)
-				return cmd.Start()
+				return startDetached(cmd)
 			}
 		}
 	}
@@ -81,5 +81,17 @@ func OpenInFileManager(dir string) error {
 		cmd = exec.CommandContext(context.Background(), "xdg-open", dir)
 	}
 	procutil.HideWindow(cmd)
-	return cmd.Start()
+	return startDetached(cmd)
+}
+
+// startDetached starts cmd and reaps it in a background goroutine so launched IDEs and
+// file managers never leave zombie processes on Unix.
+func startDetached(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
 }

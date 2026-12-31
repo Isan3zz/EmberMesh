@@ -1,4 +1,4 @@
-package quota
+package collector
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 
 	"embermesh/internal/config"
 	"embermesh/internal/cpa"
+	"embermesh/internal/quota"
 )
 
 const (
@@ -32,8 +33,9 @@ type Collector struct {
 	appVersion  string
 	modelLookup func(clientID string) []string
 
+	pollMu           sync.Mutex
 	mu               sync.RWMutex
-	activeCache      map[string]*ActiveUsageSnapshot
+	activeCache      map[string]*quota.ActiveUsageSnapshot
 	nextPollAt       map[string]time.Time
 	catalogCachePath string
 	initialPollDone  bool
@@ -41,16 +43,22 @@ type Collector struct {
 	onChanged        func()
 }
 
-func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func()) *Collector {
+// New creates a new CPA-backed Collector instance.
+func New(engine *cpa.EmbeddedEngine, appVersion string, onChanged func()) *Collector {
 	return &Collector{
 		engine:      engine,
 		appVersion:  appVersion,
 		modelLookup: defaultRegistryModelLookup,
-		activeCache: make(map[string]*ActiveUsageSnapshot),
+		activeCache: make(map[string]*quota.ActiveUsageSnapshot),
 		nextPollAt:  make(map[string]time.Time),
 		healthy:     true,
 		onChanged:   onChanged,
 	}
+}
+
+// NewCollector is an alias for New kept for caller ergonomics.
+func NewCollector(engine *cpa.EmbeddedEngine, appVersion string, onChanged func()) *Collector {
+	return New(engine, appVersion, onChanged)
 }
 
 // SetCatalogCachePath loads any previously cached official model/pool skeletons and enables
@@ -114,7 +122,7 @@ func filterRegistryModelsForCoding(infos []*cliproxy.ModelInfo) []string {
 				continue
 			}
 		}
-		if isNonCodingModel(id, info.SupportedOutputModalities) {
+		if quota.IsNonCodingModel(id, info.SupportedOutputModalities) {
 			continue
 		}
 		out = append(out, id)
@@ -147,11 +155,51 @@ func (c *Collector) RefreshActiveNow(ctx context.Context) {
 }
 
 func (c *Collector) pollDue(ctx context.Context, force bool) {
-	if c == nil || c.engine == nil || c.engine.CoreManager == nil {
+	if c == nil || c.engine == nil || c.engine.CoreManager == nil || ctx.Err() != nil {
 		return
 	}
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+
 	auths := c.engine.CoreManager.List()
+	liveIDs := make(map[string]struct{}, len(auths))
+	for _, a := range auths {
+		if a != nil && a.ID != "" {
+			liveIDs[a.ID] = struct{}{}
+		}
+	}
+
+	// Evict stale auth.ID keys removed from CoreManager.List().
+	c.mu.Lock()
+	evicted := false
+	for id := range c.activeCache {
+		if _, alive := liveIDs[id]; !alive {
+			delete(c.activeCache, id)
+			evicted = true
+		}
+	}
+	for id := range c.nextPollAt {
+		if _, alive := liveIDs[id]; !alive {
+			delete(c.nextPollAt, id)
+		}
+	}
+	c.mu.Unlock()
+
 	if len(auths) == 0 {
+		if evicted {
+			c.mu.RLock()
+			cachePath := c.catalogCachePath
+			c.mu.RUnlock()
+			if cachePath != "" {
+				_ = SaveModelCatalogCache(cachePath, nil)
+			}
+			if c.onChanged != nil {
+				c.onChanged()
+			}
+		}
 		return
 	}
 
@@ -165,7 +213,7 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 		if a == nil || a.Disabled {
 			continue
 		}
-		prov := CanonicalProvider(a.Provider)
+		prov := quota.CanonicalProvider(a.Provider)
 		if prov != "codex" && prov != "claude" && !isAntigravityAuth(a) {
 			continue
 		}
@@ -176,11 +224,14 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	}
 
 	var (
-		wg          sync.WaitGroup
-		changeMu    sync.Mutex
-		changed     bool
-		cacheToSave map[string]*ActiveUsageSnapshot
-		cachePath   string
+		wg           sync.WaitGroup
+		passMu       sync.Mutex
+		changed      bool
+		anyAttempted bool
+		anySucceeded bool
+		anyFailed    bool
+		cacheToSave  map[string]*quota.ActiveUsageSnapshot
+		cachePath    string
 	)
 	for _, tgt := range targets {
 		t := tgt
@@ -202,10 +253,6 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 					}
 				}
 				c.activeCache[t.auth.ID] = snap
-				c.healthy = true
-				changeMu.Lock()
-				changed = true
-				changeMu.Unlock()
 				if len(snap.RecommendedModels) > 0 {
 					c.nextPollAt[t.auth.ID] = nextJitteredPollTime(now)
 				} else {
@@ -213,21 +260,33 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 				}
 			} else {
 				c.nextPollAt[t.auth.ID] = now.Add(activePollRetryInterval)
-				if err != nil {
-					c.healthy = false
-				}
 			}
 			c.mu.Unlock()
+
+			passMu.Lock()
+			anyAttempted = true
+			if err == nil && snap != nil {
+				anySucceeded = true
+				changed = true
+			} else if err != nil {
+				anyFailed = true
+			}
+			passMu.Unlock()
 		}()
 	}
 	wg.Wait()
 
 	c.mu.Lock()
+	if anySucceeded {
+		c.healthy = true
+	} else if anyAttempted && anyFailed {
+		c.healthy = false
+	}
 	firstDoneChanged := !c.initialPollDone
 	c.initialPollDone = true
-	if changed && c.catalogCachePath != "" {
+	if (changed || evicted) && c.catalogCachePath != "" {
 		cachePath = c.catalogCachePath
-		cacheToSave = make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
+		cacheToSave = make(map[string]*quota.ActiveUsageSnapshot, len(c.activeCache))
 		for k, v := range c.activeCache {
 			cacheToSave[k] = v
 		}
@@ -237,7 +296,7 @@ func (c *Collector) pollDue(ctx context.Context, force bool) {
 	if cachePath != "" {
 		_ = SaveModelCatalogCache(cachePath, cacheToSave)
 	}
-	if (changed || firstDoneChanged) && c.onChanged != nil {
+	if (changed || evicted || firstDoneChanged) && c.onChanged != nil {
 		c.onChanged()
 	}
 }
@@ -272,7 +331,7 @@ func nextJitteredPollTime(now time.Time) time.Time {
 	return now.Add(activePollBaseInterval + jitter)
 }
 
-func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, prov string) (*ActiveUsageSnapshot, error) {
+func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, prov string) (*quota.ActiveUsageSnapshot, error) {
 	authIndex := a.EnsureIndex()
 	if authIndex == "" {
 		return nil, nil
@@ -288,7 +347,7 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 				headers["ChatGPT-Account-Id"] = strings.TrimSpace(acctID)
 			}
 		}
-		var snap *ActiveUsageSnapshot
+		var snap *quota.ActiveUsageSnapshot
 		var err error
 		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
@@ -299,11 +358,11 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 		if errCall != nil {
 			err = errCall
 		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			snap, err = ParseCodexActiveUsage([]byte(resp.Body), time.Now())
+			snap, err = ParseCodexUsageJSON([]byte(resp.Body), time.Now())
 		}
 		if models := c.fetchCodexOfficialModels(ctx, authIndex, headers); len(models) > 0 {
 			if snap == nil {
-				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				snap = &quota.ActiveUsageSnapshot{FetchedAt: time.Now()}
 				err = nil
 			}
 			snap.RecommendedModels = models
@@ -311,7 +370,7 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 		return snap, err
 
 	case "claude":
-		var snap *ActiveUsageSnapshot
+		var snap *quota.ActiveUsageSnapshot
 		var err error
 		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
@@ -325,11 +384,11 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 		if errCall != nil {
 			err = errCall
 		} else if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			snap, err = ParseClaudeActiveUsage([]byte(resp.Body), time.Now())
+			snap, err = ParseClaudeUsageJSON([]byte(resp.Body), time.Now())
 		}
 		if models := c.fetchClaudeOfficialModels(ctx, authIndex); len(models) > 0 {
 			if snap == nil {
-				snap = &ActiveUsageSnapshot{FetchedAt: time.Now()}
+				snap = &quota.ActiveUsageSnapshot{FetchedAt: time.Now()}
 				err = nil
 			}
 			snap.RecommendedModels = models
@@ -344,14 +403,14 @@ func (c *Collector) fetchActiveSnapshot(ctx context.Context, a *coreauth.Auth, p
 	return nil, nil
 }
 
-func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Auth, authIndex string) (*ActiveUsageSnapshot, error) {
+func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Auth, authIndex string) (*quota.ActiveUsageSnapshot, error) {
 	var projectID string
 	if a.Metadata != nil {
 		if p, ok := a.Metadata["project_id"].(string); ok {
 			projectID = strings.TrimSpace(p)
 		}
 	}
-	planTier := ExtractAntigravityPlanTier(a.Metadata)
+	planTier := quota.ExtractAntigravityPlanTier(a.Metadata)
 
 	headers := map[string]string{
 		"Authorization": "Bearer $TOKEN$",
@@ -386,7 +445,7 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 	}
 
 	var lastErr error
-	var snap *ActiveUsageSnapshot
+	var snap *quota.ActiveUsageSnapshot
 	for _, endpoint := range endpoints {
 		resp, errCall := c.engine.APICall(ctx, cpa.APICallRequest{
 			AuthIndex: authIndex,
@@ -408,7 +467,7 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			continue
 		}
-		parsed, errParse := ParseAntigravityActiveUsage([]byte(resp.Body), planTier, time.Now())
+		parsed, errParse := ParseAntigravityQuotaJSON([]byte(resp.Body), planTier, time.Now())
 		if errParse != nil {
 			lastErr = errParse
 			continue
@@ -420,7 +479,7 @@ func (c *Collector) fetchAntigravitySnapshot(ctx context.Context, a *coreauth.Au
 	}
 	if models := c.fetchAntigravityOfficialModels(ctx, authIndex, payload, headers); len(models) > 0 {
 		if snap == nil {
-			snap = &ActiveUsageSnapshot{FetchedAt: time.Now(), PlanType: planTier}
+			snap = &quota.ActiveUsageSnapshot{FetchedAt: time.Now(), PlanType: planTier}
 		}
 		snap.RecommendedModels = models
 	}
@@ -539,7 +598,7 @@ func (c *Collector) probeAntigravityLoadCodeAssist(ctx context.Context, authInde
 			}
 			for _, f := range []string{"id", "name"} {
 				if raw, ok := tierObj[f].(string); ok {
-					if norm := NormalizeAntigravityTier(raw); norm != "" {
+					if norm := quota.NormalizeAntigravityTier(raw); norm != "" {
 						planTier = norm
 						break
 					}
@@ -557,7 +616,7 @@ func (c *Collector) probeAntigravityLoadCodeAssist(ctx context.Context, authInde
 }
 
 // BuildSelfNodeStatus constructs the live NodeStatus for both local UI and /internal/v1/status.
-func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Config, activeStreams int, now time.Time) NodeStatus {
+func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Config, activeStreams int, now time.Time) quota.NodeStatus {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -567,7 +626,7 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 	}
 
 	c.mu.RLock()
-	cacheCopy := make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
+	cacheCopy := make(map[string]*quota.ActiveUsageSnapshot, len(c.activeCache))
 	for k, v := range c.activeCache {
 		cacheCopy[k] = v
 	}
@@ -583,11 +642,11 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 		if len(providers[i].Pools) > 0 {
 			anyAllowed := false
 			for j := range providers[i].Pools {
-				poolView := ProviderStatus{
+				poolView := quota.ProviderStatus{
 					Provider: providers[i].Provider,
 					Windows:  providers[i].Pools[j].Windows,
 				}
-				poolAllowed, _, _ := EvaluateLendingGuard(cfg, activeStreams, &poolView, now)
+				poolAllowed, _, _ := quota.EvaluateLendingGuard(cfg, activeStreams, &poolView, now)
 				providers[i].Pools[j].AvailableForCaller = poolAllowed
 				if poolAllowed {
 					anyAllowed = true
@@ -595,19 +654,19 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 			}
 			providers[i].AvailableForCaller = anyAllowed
 		} else {
-			allowed, _, _ := EvaluateLendingGuard(cfg, activeStreams, &providers[i], now)
+			allowed, _, _ := quota.EvaluateLendingGuard(cfg, activeStreams, &providers[i], now)
 			providers[i].AvailableForCaller = allowed
 		}
 	}
 
-	return NodeStatus{
+	return quota.NodeStatus{
 		NodeID:                 nodeID,
 		Hostname:               hostname,
 		OwnerLabel:             cfg.OwnerLabel,
 		OS:                     runtime.GOOS,
 		AppVersion:             c.appVersion,
 		UpstreamNetworkHealthy: healthy,
-		HostPolicy: HostPolicyStatus{
+		HostPolicy: quota.HostPolicyStatus{
 			LendingMode:          string(cfg.LendingMode),
 			ExpiringOnlyMinutes:  cfg.ExpiringOnlyMinutes,
 			ReservePrimaryPct:    cfg.ReservePrimaryPct,
@@ -619,61 +678,33 @@ func (c *Collector) BuildSelfNodeStatus(nodeID, hostname string, cfg config.Conf
 	}
 }
 
-// PoolAsProviderStatus extracts a specific sub-pool from a multi-pool ProviderStatus
-// (e.g. "gemini" or "claude_gpt" under an Antigravity subscription) as a standalone
-// ProviderStatus view so routing and lending guards evaluate that pool's exact windows.
-func PoolAsProviderStatus(p *ProviderStatus, poolID string) (*ProviderStatus, bool) {
-	if p == nil || len(p.Pools) == 0 {
+// FindProviderStatus returns the current normalized ProviderStatus for a canonical provider name.
+func (c *Collector) FindProviderStatus(provider string, now time.Time) (*quota.ProviderStatus, bool) {
+	if c == nil {
 		return nil, false
 	}
-	for i := range p.Pools {
-		if p.Pools[i].ID != poolID {
-			continue
-		}
-		pool := p.Pools[i]
-		protocols := pool.SupportedProtocols
-		if len(protocols) == 0 {
-			protocols = p.SupportedProtocols
-		}
-		return &ProviderStatus{
-			Provider:           p.Provider,
-			DisplayName:        pool.Label,
-			PlanType:           p.PlanType,
-			AvailableForCaller: pool.AvailableForCaller,
-			SupportedProtocols: protocols,
-			AvailableModels:    pool.AvailableModels,
-			Windows:            pool.Windows,
-			TelemetrySource:    p.TelemetrySource,
-			UpdatedAtUnix:      p.UpdatedAtUnix,
-			AccountCount:       p.AccountCount,
-		}, true
-	}
-	return nil, false
-}
-
-// FindProviderStatus returns the current normalized ProviderStatus for a canonical provider name.
-func (c *Collector) FindProviderStatus(provider string, now time.Time) (*ProviderStatus, bool) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	target := CanonicalProvider(provider)
+	target := quota.CanonicalProvider(provider)
 	var auths []*coreauth.Auth
-	if c != nil && c.engine != nil && c.engine.CoreManager != nil {
+	if c.engine != nil && c.engine.CoreManager != nil {
 		auths = c.engine.CoreManager.List()
 	}
 
 	c.mu.RLock()
-	cacheCopy := make(map[string]*ActiveUsageSnapshot, len(c.activeCache))
+	cacheCopy := make(map[string]*quota.ActiveUsageSnapshot, len(c.activeCache))
 	for k, v := range c.activeCache {
 		cacheCopy[k] = v
 	}
+	lookup := c.modelLookup
 	c.mu.RUnlock()
 
-	providers := AggregateProvidersWithModels(auths, cacheCopy, c.modelLookup, now)
+	providers := AggregateProvidersWithModels(auths, cacheCopy, lookup, now)
 	for i := range providers {
 		if providers[i].Provider == target {
 			if target == "gemini" {
-				if view, ok := PoolAsProviderStatus(&providers[i], "gemini"); ok {
+				if view, ok := quota.PoolAsProviderStatus(&providers[i], "gemini"); ok {
 					return view, true
 				}
 			}
@@ -681,13 +712,4 @@ func (c *Collector) FindProviderStatus(provider string, now time.Time) (*Provide
 		}
 	}
 	return nil, false
-}
-
-// PrimaryWindowSummary extracts the short window remaining % and reset timestamp for piggyback headers.
-func PrimaryWindowSummary(prov *ProviderStatus) (remainingPct float64, resetUnix int64, ok bool) {
-	w, found := FindShortWindow(prov)
-	if !found {
-		return 0, 0, false
-	}
-	return w.RemainingPct, w.ResetAtUnix, true
 }

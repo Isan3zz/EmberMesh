@@ -26,9 +26,112 @@ linters:
     - durationcheck
     - gosec
     - forbidigo
+    - depguard
+    - gocyclo
+    - funlen
     - gocritic
     - misspell
   settings:
+    gocyclo:
+      min-complexity: 30
+    funlen:
+      lines: 180
+      statements: 100
+      ignore-comments: true
+    depguard:
+      rules:
+        pure-leaf-packages:
+          files:
+            - "**/internal/fssec/**"
+            - "**/internal/provider/**"
+          deny:
+            - pkg: embermesh/internal/
+              desc: "Leaf packages (internal/fssec, internal/provider) must have zero internal embermesh dependencies."
+        pure-backend-no-ui:
+          files:
+            - "**/internal/app/**"
+            - "**/internal/agentcfg/**"
+            - "**/internal/config/**"
+            - "**/internal/cpa/**"
+            - "**/internal/fssec/**"
+            - "**/internal/gateway/**"
+            - "**/internal/keepawake/**"
+            - "**/internal/mesh/**"
+            - "**/internal/provider/**"
+            - "**/internal/quota/**"
+            - "**/internal/workbench/*.go"
+            - "**/internal/workbench/bridge/**"
+            - "**/internal/workbench/domain/**"
+            - "**/internal/workbench/harness/**"
+            - "**/internal/workbench/procutil/**"
+            - "**/internal/workbench/pty/**"
+            - "**/internal/workbench/store/**"
+            - "**/internal/workbench/worktree/**"
+          deny:
+            - pkg: github.com/vivaui/viva
+              desc: "Backend and domain packages must stay 100% pure Go without Viva UI dependencies."
+            - pkg: embermesh/internal/ui
+              desc: "Backend and domain packages must not import internal/ui."
+            - pkg: embermesh/internal/workbench/ui
+              desc: "Backend and domain packages must not import internal/workbench/ui; depend on internal/workbench/domain interfaces instead."
+        app-no-image-rendering:
+          files:
+            - "**/internal/app/**"
+          deny:
+            - pkg: image
+              desc: "internal/app must not render or decode images; tray/UI graphics belong in internal/ui."
+            - pkg: image/color
+              desc: "internal/app must not depend on image/color; tray/UI graphics belong in internal/ui."
+            - pkg: image/draw
+              desc: "internal/app must not depend on image/draw; tray/UI graphics belong in internal/ui."
+            - pkg: image/png
+              desc: "internal/app must not depend on image/png; tray/UI graphics belong in internal/ui."
+        quota-root-pure:
+          files:
+            - "**/internal/quota/*.go"
+            - "!**/internal/quota/collector/**"
+          deny:
+            - pkg: embermesh/internal/cpa
+              desc: "Root internal/quota must stay pure domain/evaluation logic without internal/cpa; collector code belongs in internal/quota/collector."
+            - pkg: github.com/router-for-me/CLIProxyAPI/v8
+              desc: "Root internal/quota must stay pure domain/evaluation logic without CLIProxyAPI/v8; collector code belongs in internal/quota/collector."
+        no-cliproxy-leak:
+          files:
+            - "**/internal/config/**"
+            - "**/internal/provider/**"
+            - "**/internal/mesh/**"
+            - "**/internal/gateway/**"
+            - "**/internal/ui/**"
+            - "**/internal/workbench/**"
+          deny:
+            - pkg: github.com/router-for-me/CLIProxyAPI/v8
+              desc: "CLIProxyAPI/v8 types must remain isolated inside internal/cpa and internal/quota/collector."
+        non-orchestrator-no-app:
+          files:
+            - "**/internal/agentcfg/**"
+            - "**/internal/config/**"
+            - "**/internal/cpa/**"
+            - "**/internal/fssec/**"
+            - "**/internal/gateway/**"
+            - "**/internal/keepawake/**"
+            - "**/internal/mesh/**"
+            - "**/internal/provider/**"
+            - "**/internal/quota/**"
+            - "**/internal/workbench/domain/**"
+            - "**/internal/workbench/harness/**"
+            - "**/internal/workbench/procutil/**"
+            - "**/internal/workbench/pty/**"
+            - "**/internal/workbench/store/**"
+            - "**/internal/workbench/worktree/**"
+          deny:
+            - pkg: embermesh/internal/app
+              desc: "Leaf and subsystem packages must not import top-level internal/app (use internal/fssec or narrow domain interfaces)."
+        pty-no-harness:
+          files:
+            - "**/internal/workbench/pty/**"
+          deny:
+            - pkg: embermesh/internal/workbench/harness
+              desc: "internal/workbench/pty must not import internal/workbench/harness (use internal/workbench/procutil)."
     staticcheck:
       # Enable all SA/S/ST checks; skip QF* IDE quickfixes and ST1000 internal package doc comments.
       checks:
@@ -69,6 +172,8 @@ linters:
           - noctx
           - bodyclose
           - forbidigo
+          - gocyclo
+          - funlen
       # Win32 FFI (advapi32 CredReadW/CredFree, user32 window/tray, kernel32 Job Object) legitimately requires unsafe pointers.
       - path: '^internal/(cpa/local_keyring|ui/platform|workbench/procutil/procutil)_windows\.go$'
         text: 'G103:'
@@ -79,6 +184,112 @@ linters:
         text: 'G306:'
         linters:
           - gosec
+      # Pre-existing legacy complexity/length baseline (ratchet-down only: DO NOT add new entries;
+      # remove each rule once the corresponding function is refactored below gocyclo<=30 / funlen<=180).
+      - path: '^internal/workbench/harness/acp\.go$'
+        text: "Function 'startWithCommand' is too long"
+        linters:
+          - funlen
+      - path: '^cmd/embermesh/main\.go$'
+        text: 'of func `run` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/agentcfg/agentcfg\.go$'
+        text: 'of func `scanTOMLLine` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/config/config\.go$'
+        text: 'of func `\(\*Config\)\.Normalize` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/cpa/local_detect\.go$'
+        text: 'of func `(convertAntigravityLocalJSON|convertClaudeLocalJSON)` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/cpa/management\.go$'
+        text: 'of func `convertCodexAuthJSON` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/mesh/node\.go$'
+        text: 'of func `(\(\*Node\)\.RefreshPeers|mergeFreshPiggyback)` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/quota/collector/auth_normalizer\.go$'
+        text: 'of func `(normalizeClaudeAuth|AggregateProvidersWithModels)` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/quota/collector/collector\.go$'
+        text: 'of func `\(\*Collector\)\.pollDue` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/quota/collector/official_models\.go$'
+        text: 'of func `ParseAntigravityRecommendedModels` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/ui/tray_presenter\.go$'
+        text: 'of func `buildTrayPresentation` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/ui/view_accounts\.go$'
+        text: "(of func `\\(\\*SettingsHost\\)\\.renderAccountsBody` is high|Function 'renderAccountsBody' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/ui/view_dashboard\.go$'
+        text: "(of func `\\(\\*Controller\\)\\.renderRoutingAndNodes` is high|Function 'renderRoutingAndNodes' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/ui/view_node_card\.go$'
+        text: "(of func `\\(\\*Controller\\)\\.renderNodeCard` is high|Function 'renderNodeCard' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/bridge/bridge\.go$'
+        text: 'of func `dispatchControlEvent` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/workbench/domain/reducer\.go$'
+        text: "(of func `ReplayStoredEvents` is high|Function 'ReplayStoredEvents' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/harness/acp\.go$'
+        text: "(of func `\\(\\*acpSession\\)\\.handleACPInbound` is high|Function 'handleACPInbound' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/harness/codex\.go$'
+        text: "(of func `\\(\\*codexSession\\)\\.handleNotificationOrRequest` is high|Function 'handleNotificationOrRequest' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/harness/tool_summary\.go$'
+        text: 'of func `classifyToolKind` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/workbench/ui/controller\.go$'
+        text: "(of func `NewStudioController` is high|Function 'NewStudioController' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/ui/sink\.go$'
+        text: 'of func `\(\*StudioController\)\.OnTurnComplete` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/workbench/ui/view_composer\.go$'
+        text: 'of func `\(\*StudioController\)\.renderComputeNodeGroup` is high'
+        linters:
+          - gocyclo
+      - path: '^internal/workbench/ui/view_diff_panel\.go$'
+        text: "(of func `\\(\\*DiffPanelState\\)\\.Render` is high|Function 'Render' (is too long|has too many statements))"
+        linters:
+          - gocyclo
+          - funlen
+      - path: '^internal/workbench/worktree/diff\.go$'
+        text: 'of func `ComputeDiffSummary` is high'
+        linters:
+          - gocyclo
 
 formatters:
   enable:

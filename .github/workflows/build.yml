@@ -37,10 +37,14 @@ jobs:
             exit 1
           fi
 
-      - name: Run golangci-lint (CGO_ENABLED=0)
+      - name: Run golangci-lint (Linux & Windows, CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
-        run: golangci-lint run ./...
+        run: |
+          echo ">>> golangci-lint GOOS=linux"
+          GOLANGCI_LINT_CACHE=/tmp/gl-cache-linux GOOS=linux golangci-lint run ./...
+          echo ">>> golangci-lint GOOS=windows"
+          GOLANGCI_LINT_CACHE=/tmp/gl-cache-windows GOOS=windows golangci-lint run ./...
 
       - name: Run cross-OS go vet (CGO_ENABLED=0)
         run: |
@@ -50,11 +54,36 @@ jobs:
           CGO_ENABLED=0 GOOS=linux go vet -tags "${{ env.TS_PRUNE_TAGS }}" ./...
           echo ">>> go vet GOOS=darwin (pure-Go packages)"
           CGO_ENABLED=0 GOOS=darwin go vet -tags "${{ env.TS_PRUNE_TAGS }}" \
-            ./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/gateway \
-            ./internal/keepawake ./internal/mesh ./internal/quota ./internal/ui/assets \
-            ./internal/workbench/bridge ./internal/workbench/store ./internal/workbench/procutil \
-            ./internal/workbench/harness ./internal/workbench/worktree ./internal/workbench/pty \
-            ./build/windows/patchres
+            ./internal/agentcfg ./internal/app ./internal/config ./internal/cpa ./internal/fssec \
+            ./internal/gateway ./internal/keepawake ./internal/mesh ./internal/provider \
+            ./internal/quota ./internal/quota/collector ./internal/ui/assets \
+            ./internal/workbench ./internal/workbench/bridge ./internal/workbench/domain \
+            ./internal/workbench/store ./internal/workbench/procutil ./internal/workbench/harness \
+            ./internal/workbench/worktree ./internal/workbench/pty ./build/windows/patchres
+
+      - name: Verify architectural invariants
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          echo ">>> Verify internal/quota root has zero transitive internal/cpa or CLIProxyAPI deps"
+          if go list -tags "${{ env.TS_PRUNE_TAGS }}" -f '{{join .Deps "\n"}}' ./internal/quota | grep -Eq '(^embermesh/internal/cpa($|/)|CLIProxyAPI)'; then
+            echo "ERROR: root internal/quota transitively depends on internal/cpa or CLIProxyAPI"
+            exit 1
+          fi
+          echo ">>> Verify leaf packages (internal/provider, internal/fssec) have zero internal deps"
+          for pkg in ./internal/provider ./internal/fssec; do
+            if go list -tags "${{ env.TS_PRUNE_TAGS }}" -f '{{join .Deps "\n"}}' "$pkg" | grep -Eq '^embermesh/internal/'; then
+              echo "ERROR: leaf package $pkg depends on embermesh/internal/*"
+              exit 1
+            fi
+          done
+          echo ">>> Verify internal/workbench/ui defines no duplicate gfx.Icon literals (icons live in internal/ui)"
+          if grep -rn --exclude='*_test.go' 'gfx\.Icon{' internal/workbench/ui/; then
+            echo "ERROR: define shared vector icons in internal/ui instead of internal/workbench/ui"
+            exit 1
+          fi
+          echo "All architectural invariants verified."
 
       - name: Verify shell scripts and example JSONs
         run: |
@@ -82,6 +111,17 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go test -v -tags "${{ env.TS_PRUNE_TAGS }}" ./internal/... ./build/windows/patchres/...
+
+      - name: Run Go race detector on pure-Go core & workbench backend packages
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race -count=1 -tags "${{ env.TS_PRUNE_TAGS }}" \
+            ./internal/fssec/... ./internal/provider/... ./internal/config/... ./internal/agentcfg/... ./internal/keepawake/... \
+            ./internal/cpa/... ./internal/quota/... ./internal/mesh/... ./internal/gateway/... \
+            ./internal/app/... ./internal/workbench/procutil/... ./internal/workbench/pty/... \
+            ./internal/workbench/store/... ./internal/workbench/worktree/... ./internal/workbench/harness/... \
+            ./internal/workbench/bridge/... ./internal/workbench/domain/... ./internal/workbench
 
   build:
     name: Build (${{ matrix.os }})

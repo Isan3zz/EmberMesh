@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -12,11 +14,24 @@ import (
 )
 
 func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
+	// Occupy the default port (if not already held by a live EmberMesh instance) to prove
+	// this test never collides with :17890.
+	if blocker, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", config.DefaultLocalGatewayPort)); err == nil {
+		defer func() { _ = blocker.Close() }()
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocate ephemeral port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
 	dir := t.TempDir()
 	cfg := config.Default()
-	cfg.LocalGatewayPort = 0
+	cfg.LocalGatewayPort = port
 
-	svc := emapp.NewAppService(cfg, dir, nil, nil, nil, nil)
+	svc := emapp.NewAppService(cfg, dir, nil, nil, nil)
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("start host app service: %v", err)
 	}
@@ -24,6 +39,11 @@ func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
 
 	br := NewInProcess(svc)
 	defer func() { _ = br.Close() }()
+
+	wantBaseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if got := br.GatewayBaseURL(); got != wantBaseURL {
+		t.Fatalf("unexpected GatewayBaseURL: got=%q want=%q", got, wantBaseURL)
+	}
 
 	snapCh := make(chan *emapp.MeshSnapshot, 4)
 	unsub := br.Subscribe(EventCallbacks{
@@ -63,7 +83,7 @@ func TestInProcessBridgeEventsAndSessionRoutes(t *testing.T) {
 	}
 }
 
-func TestDispatchControlEventTypedAndFallback(t *testing.T) {
+func TestDispatchControlEventTyped(t *testing.T) {
 	var (
 		gotSnap   *emapp.MeshSnapshot
 		gotStart  quota.OutboundStartEvent
@@ -81,25 +101,62 @@ func TestDispatchControlEventTypedAndFallback(t *testing.T) {
 		OnLoginURL:      func(u string) { gotLogin = u },
 	}
 
-	// Direct typed payload path (zero JSON).
+	// Pointer & value typed dispatch across all 6 control event types.
 	srcSnap := &emapp.MeshSnapshot{MeshState: "Running"}
 	dispatchControlEvent(emapp.ControlEvent{Event: "snapshot", Payload: srcSnap}, cb)
 	if gotSnap != srcSnap {
 		t.Fatalf("expected direct pointer pass-through for snapshot")
 	}
-	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_start", Payload: quota.OutboundStartEvent{SessionID: "s1"}}, cb)
-	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_done", Payload: quota.OutboundRecord{ID: "r1"}}, cb)
-	dispatchControlEvent(emapp.ControlEvent{Event: "failover", Payload: quota.FailoverEvent{Reason: "http_502"}}, cb)
-	dispatchControlEvent(emapp.ControlEvent{Event: "active_streams", Payload: []quota.ActiveStreamInfo{{StreamID: "st1"}}}, cb)
-	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Payload: map[string]any{"url": "https://login.example"}}, cb)
-	if gotStart.SessionID != "s1" || gotDone.ID != "r1" || gotFO.Reason != "http_502" || gotStream != 1 || gotLogin != "https://login.example" {
-		t.Fatalf("typed dispatch mismatch: start=%+v done=%+v fo=%+v streams=%d login=%q", gotStart, gotDone, gotFO, gotStream, gotLogin)
+	dispatchControlEvent(emapp.ControlEvent{Event: "snapshot", Payload: emapp.MeshSnapshot{MeshState: "Idle"}}, cb)
+	if gotSnap == nil || gotSnap.MeshState != "Idle" {
+		t.Fatalf("expected value snapshot dispatch, got %+v", gotSnap)
 	}
 
-	// JSON fallback when Payload is nil.
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_start", Payload: quota.OutboundStartEvent{SessionID: "s1"}}, cb)
+	if gotStart.SessionID != "s1" {
+		t.Fatalf("expected value outbound_start dispatch, got %+v", gotStart)
+	}
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_start", Payload: &quota.OutboundStartEvent{SessionID: "s2"}}, cb)
+	if gotStart.SessionID != "s2" {
+		t.Fatalf("expected pointer outbound_start dispatch, got %+v", gotStart)
+	}
+
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_done", Payload: quota.OutboundRecord{ID: "r1"}}, cb)
+	if gotDone.ID != "r1" {
+		t.Fatalf("expected value outbound_done dispatch, got %+v", gotDone)
+	}
+	dispatchControlEvent(emapp.ControlEvent{Event: "outbound_done", Payload: &quota.OutboundRecord{ID: "r2"}}, cb)
+	if gotDone.ID != "r2" {
+		t.Fatalf("expected pointer outbound_done dispatch, got %+v", gotDone)
+	}
+
+	dispatchControlEvent(emapp.ControlEvent{Event: "failover", Payload: quota.FailoverEvent{Reason: "http_502"}}, cb)
+	if gotFO.Reason != "http_502" {
+		t.Fatalf("expected value failover dispatch, got %+v", gotFO)
+	}
+	dispatchControlEvent(emapp.ControlEvent{Event: "failover", Payload: &quota.FailoverEvent{Reason: "http_429"}}, cb)
+	if gotFO.Reason != "http_429" {
+		t.Fatalf("expected pointer failover dispatch, got %+v", gotFO)
+	}
+
+	dispatchControlEvent(emapp.ControlEvent{Event: "active_streams", Payload: []quota.ActiveStreamInfo{{StreamID: "st1"}}}, cb)
+	if gotStream != 1 {
+		t.Fatalf("expected active_streams dispatch, got %d", gotStream)
+	}
+
+	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Payload: map[string]any{"url": "https://login.example"}}, cb)
+	if gotLogin != "https://login.example" {
+		t.Fatalf("expected map[string]any login_url dispatch, got %q", gotLogin)
+	}
+	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Payload: map[string]string{"url": "https://login2.example"}}, cb)
+	if gotLogin != "https://login2.example" {
+		t.Fatalf("expected map[string]string login_url dispatch, got %q", gotLogin)
+	}
+
+	// Nil payload / raw JSON data without typed payload is ignored cleanly.
 	gotLogin = ""
-	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Data: []byte(`{"url":"https://fallback.example"}`)}, cb)
-	if gotLogin != "https://fallback.example" {
-		t.Fatalf("expected JSON fallback login_url, got %q", gotLogin)
+	dispatchControlEvent(emapp.ControlEvent{Event: "login_url", Data: []byte(`{"url":"https://legacy.example"}`)}, cb)
+	if gotLogin != "" {
+		t.Fatalf("expected untyped JSON data to be ignored, got %q", gotLogin)
 	}
 }

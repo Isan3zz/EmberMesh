@@ -77,7 +77,10 @@ func (s *AppService) handleControlSnapshot(w http.ResponseWriter, _ *http.Reques
 }
 
 func (s *AppService) handleControlConfig(w http.ResponseWriter, _ *http.Request) {
-	writeControlJSON(w, http.StatusOK, s.GetConfig())
+	cfg := s.GetConfig()
+	cfg.TailscaleAuthKey = ""
+	cfg.LocalGatewayAPIKey = ""
+	writeControlJSON(w, http.StatusOK, cfg)
 }
 
 func (s *AppService) handleControlPutSessionRoute(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +90,7 @@ func (s *AppService) handleControlPutSessionRoute(w http.ResponseWriter, r *http
 		return
 	}
 	var pol gateway.SessionRoutePolicy
-	if err := decodeControlJSON(r, &pol); err != nil {
+	if err := decodeControlJSON(w, r, &pol); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -119,7 +122,7 @@ func (s *AppService) handleControlPutTheme(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		ThemeMode string `json:"theme_mode"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -137,7 +140,7 @@ func (s *AppService) handleControlPutRouting(w http.ResponseWriter, r *http.Requ
 		ConfirmExternal bool   `json:"confirm_external"`
 		ClearOverrides  bool   `json:"clear_overrides"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -148,7 +151,7 @@ func (s *AppService) handleControlPutRouting(w http.ResponseWriter, r *http.Requ
 		err = s.SetRoutingPolicy(body.Mode, body.TargetNodeID, body.ConfirmExternal)
 	}
 	if err != nil {
-		if err.Error() == ErrComplianceConfirmRequired {
+		if errors.Is(err, ErrComplianceRequired) {
 			writeControlError(w, http.StatusForbidden, "compliance_confirm_required", err.Error())
 			return
 		}
@@ -165,12 +168,12 @@ func (s *AppService) handleControlPutProviderRouting(w http.ResponseWriter, r *h
 		TargetNodeID    string `json:"target_node_id"`
 		ConfirmExternal bool   `json:"confirm_external"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 	if err := s.SetProviderRoutingPolicy(body.Provider, body.Mode, body.TargetNodeID, body.ConfirmExternal); err != nil {
-		if err.Error() == ErrComplianceConfirmRequired {
+		if errors.Is(err, ErrComplianceRequired) {
 			writeControlError(w, http.StatusForbidden, "compliance_confirm_required", err.Error())
 			return
 		}
@@ -194,7 +197,7 @@ func (s *AppService) handleControlDeleteProviderRouting(w http.ResponseWriter, r
 
 func (s *AppService) handleControlPatchLending(w http.ResponseWriter, r *http.Request) {
 	var patch HostPolicyPatch
-	if err := decodeControlJSON(r, &patch); err != nil {
+	if err := decodeControlJSON(w, r, &patch); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -207,7 +210,7 @@ func (s *AppService) handleControlPatchLending(w http.ResponseWriter, r *http.Re
 
 func (s *AppService) handleControlPutLending(w http.ResponseWriter, r *http.Request) {
 	var input HostPolicyInput
-	if err := decodeControlJSON(r, &input); err != nil {
+	if err := decodeControlJSON(w, r, &input); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -240,7 +243,7 @@ func (s *AppService) handleControlApproveNodes(w http.ResponseWriter, r *http.Re
 	var body struct {
 		NodeIDs []string `json:"node_ids"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -256,7 +259,7 @@ func (s *AppService) handleControlBlockPeer(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Blocked bool `json:"blocked"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -272,7 +275,7 @@ func (s *AppService) handleControlPutNodeAlias(w http.ResponseWriter, r *http.Re
 	var body struct {
 		Alias string `json:"alias"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -285,7 +288,7 @@ func (s *AppService) handleControlPutNodeAlias(w http.ResponseWriter, r *http.Re
 
 func (s *AppService) handleControlPutNetwork(w http.ResponseWriter, r *http.Request) {
 	var input NetworkConfigInput
-	if err := decodeControlJSON(r, &input); err != nil {
+	if err := decodeControlJSON(w, r, &input); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -337,7 +340,7 @@ func (s *AppService) handleControlSyncCredentials(w http.ResponseWriter, r *http
 		Provider string `json:"provider"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeControlJSON(r, &body); err != nil {
+		if err := decodeControlJSON(w, r, &body); err != nil {
 			writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 			return
 		}
@@ -367,7 +370,7 @@ func (s *AppService) handleControlOAuthStart(w http.ResponseWriter, r *http.Requ
 	var body struct {
 		Provider string `json:"provider"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -400,7 +403,7 @@ func (s *AppService) handleControlOAuthCallback(w http.ResponseWriter, r *http.R
 		State       string `json:"state"`
 		RedirectURL string `json:"redirect_url"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -424,7 +427,7 @@ func (s *AppService) handleControlApplyAgent(w http.ResponseWriter, r *http.Requ
 	var body struct {
 		AgentType string `json:"agent_type"`
 	}
-	if err := decodeControlJSON(r, &body); err != nil {
+	if err := decodeControlJSON(w, r, &body); err != nil {
 		writeControlError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
@@ -436,11 +439,11 @@ func (s *AppService) handleControlApplyAgent(w http.ResponseWriter, r *http.Requ
 	writeControlJSON(w, http.StatusOK, res)
 }
 
-func decodeControlJSON(r *http.Request, dst any) error {
+func decodeControlJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if r.Body == nil {
 		return errors.New("empty request body")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxControlBodyBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxControlBodyBytes))
 	if err := dec.Decode(dst); err != nil {
 		return err
 	}

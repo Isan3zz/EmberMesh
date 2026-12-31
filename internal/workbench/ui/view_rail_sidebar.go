@@ -37,7 +37,7 @@ func (c *StudioController) renderAgentRail() {
 					Tooltip("扫描、登录与管理本地编程 Agent（含自定义 ACP）").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				addBtn.Children(func() {
-					ui.Icon(IconPlus).Size(16, 16).Color(sp.Ink3)
+					ui.Icon(emui.IconPlus).Size(16, 16).Color(sp.Ink3)
 				})
 				if addBtn.Clicked() {
 					c.openAgentManagerModal()
@@ -57,7 +57,7 @@ func (c *StudioController) renderAgentRail() {
 					c.cycleThemeAsync()
 				}
 
-				gearActive := c.state.ShowSettingsModal
+				gearActive := c.state.Overlays.ShowSettingsModal
 				gearFg := sp.Ink3
 				if gearActive {
 					gearFg = sp.Ink1
@@ -70,7 +70,7 @@ func (c *StudioController) renderAgentRail() {
 					gearBtn.Background(sp.BgActive)
 				}
 				gearBtn.Children(func() {
-					ui.Icon(IconSettings).Size(16, 16).Color(gearFg)
+					ui.Icon(emui.IconSettings).Size(16, 16).Color(gearFg)
 				})
 				if gearBtn.Clicked() {
 					c.openSettingsModal(SettingsTabAccounts)
@@ -158,7 +158,7 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 					Tooltip("直接打开新对话页面").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				newChatBtn.Children(func() {
-					ui.Icon(IconPlus).Size(13, 13).Color(sp.Ink2)
+					ui.Icon(emui.IconPlus).Size(13, 13).Color(sp.Ink2)
 					ui.Text("新建对话").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 				})
 				if newChatBtn.Clicked() {
@@ -171,11 +171,11 @@ func (c *StudioController) renderThreadSidebar(_ emui.EmberPalette) {
 					Tooltip("导入本地仓库或新建项目目录").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				newProjBtn.Children(func() {
-					ui.Icon(IconFolderPlus).Size(14, 14).Color(sp.Ink2)
+					ui.Icon(emui.IconFolderPlus).Size(14, 14).Color(sp.Ink2)
 				})
 				if newProjBtn.Clicked() {
-					c.state.NewProjError = ""
-					c.state.ShowNewProjectDlg = true
+					c.state.NewProj.Error = ""
+					c.state.Overlays.ShowNewProjectDlg = true
 				}
 			})
 		})
@@ -221,7 +221,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 							Tooltip("新建自由对话").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						quickNew.Children(func() {
-							ui.Icon(IconPlus).Size(11, 11).Color(sp.Ink3)
+							ui.Icon(emui.IconPlus).Size(11, 11).Color(sp.Ink3)
 						})
 						if quickNew.Clicked() {
 							c.state.CollapsedProjects[genKey] = false
@@ -269,7 +269,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 								chev = emui.IconChevronRight
 							}
 							ui.Icon(chev).Size(11, 11).Color(sp.Ink3)
-							ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink3)
+							ui.Icon(emui.IconFolder).Size(13, 13).Color(sp.Ink3)
 							ui.Text(proj.Name).FontSize(11.5).Weight(gfx.WeightMedium).Color(sp.Ink2).Ellipsis()
 							ui.Text(fmt.Sprintf("%d", len(threads))).FontSize(11.5).Color(sp.Ink3)
 						})
@@ -282,7 +282,7 @@ func (c *StudioController) renderSidebarProjectList(sp StudioPalette) {
 							Tooltip("在 " + proj.Name + " 中新建对话").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						quickNew.Children(func() {
-							ui.Icon(IconPlus).Size(11, 11).Color(sp.Ink3)
+							ui.Icon(emui.IconPlus).Size(11, 11).Color(sp.Ink3)
 						})
 						if quickNew.Clicked() {
 							c.state.CollapsedProjects[proj.ID] = false
@@ -353,23 +353,8 @@ func (c *StudioController) renderThreadAgentEdgeWash(sp StudioPalette, agentKind
 	renderThreadAgentEdgeWashWithColor(sp, c.agentAccentColor(sp, agentKind), active)
 }
 
-var iconMoreHorizontal = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  2.8,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
-	Commands: []gfx.PathCommand{
-		gfx.MoveTo(5.0, 12.0),
-		gfx.LineTo(5.01, 12.0),
-		gfx.MoveTo(12.0, 12.0),
-		gfx.LineTo(12.01, 12.0),
-		gfx.MoveTo(19.0, 12.0),
-		gfx.LineTo(19.01, 12.0),
-	},
-}
-
 func (c *StudioController) populateThreadMenu(m *ui.MenuItems, th store.ThreadMeta) {
-	if m.Item("重命名").Icon(IconPencil).Clicked() {
+	if m.Item("重命名").Icon(emui.IconPencil).Clicked() {
 		c.startRenameThread(th)
 	}
 	pinLabel := "置顶会话"
@@ -379,7 +364,7 @@ func (c *StudioController) populateThreadMenu(m *ui.MenuItems, th store.ThreadMe
 	if m.Item(pinLabel).Icon(emui.IconPin).Clicked() {
 		c.togglePinThread(th.ID)
 	}
-	if m.Item("Fork 会话").Icon(IconGitBranch).Clicked() {
+	if m.Item("Fork 会话").Icon(emui.IconGitBranch).Clicked() {
 		c.forkThread(th)
 	}
 	m.Separator()
@@ -396,18 +381,18 @@ func (c *StudioController) renderThreadRowRight(sp StudioPalette, th store.Threa
 				Tooltip("更多操作").
 				Hover(ui.Look{}.Background(sp.BgActive))
 			moreBtn.Children(func() {
-				ui.Icon(iconMoreHorizontal).Size(12, 12).Color(sp.Ink2)
+				ui.Icon(emui.IconMoreHorizontal).Size(12, 12).Color(sp.Ink2)
 			})
 			if moreBtn.Clicked() {
-				if c.state.ThreadMenuID == th.ID && c.state.ThreadMenuOpen {
-					c.closeThreadMenu()
+				if c.state.Overlays.ThreadMenuID == th.ID && c.state.Overlays.ThreadMenuOpen {
+					c.state.Overlays.CloseThreadMenu()
 				} else {
-					c.state.ThreadMenuID = th.ID
-					c.state.ThreadMenuOpen = true
+					c.state.Overlays.ThreadMenuID = th.ID
+					c.state.Overlays.ThreadMenuOpen = true
 				}
 			}
-			if c.state.ThreadMenuID == th.ID {
-				ui.Menu(moreBtn, &c.state.ThreadMenuOpen, func(m *ui.MenuItems) {
+			if c.state.Overlays.ThreadMenuID == th.ID {
+				ui.Menu(moreBtn, &c.state.Overlays.ThreadMenuOpen, func(m *ui.MenuItems) {
 					m.Beside()
 					m.WidthRange(148, 220)
 					c.populateThreadMenu(m, th)
@@ -437,7 +422,7 @@ func (c *StudioController) renderThreadRowRight(sp StudioPalette, th store.Threa
 
 func (c *StudioController) renderThreadRenameRow(sp StudioPalette, th store.ThreadMeta) {
 	ui.Row().FillWidth().Items(ui.Center).Gap(4).Children(func() {
-		ui.TextField(&c.state.RenameThreadInput, "重命名会话输入", "输入新标题…").Grow(1).FontSize(12)
+		ui.TextField(&c.state.Overlays.RenameThreadInput, "重命名会话输入", "输入新标题…").Grow(1).FontSize(12)
 		saveBtn := ui.Row().Size(20, 20).Center().Radius(5).
 			Hit(ui.ID(), "保存会话重命名 "+th.ID).
 			Tooltip("保存").
@@ -456,7 +441,7 @@ func (c *StudioController) renderThreadRenameRow(sp StudioPalette, th store.Thre
 			ui.Icon(emui.IconClose).Size(9.5, 9.5).Color(sp.Ink3)
 		})
 		if cancelBtn.Clicked() {
-			c.state.RenamingThreadID = ""
+			c.state.Overlays.RenamingThreadID = ""
 		}
 	})
 }
@@ -465,8 +450,8 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 	rowID := ui.ID()
 	moreID := ui.ID()
 	delID := ui.ID()
-	if c.state.ThreadMenuID == th.ID && !c.state.ThreadMenuOpen {
-		c.state.ThreadMenuID = ""
+	if c.state.Overlays.ThreadMenuID == th.ID && !c.state.Overlays.ThreadMenuOpen {
+		c.state.Overlays.ThreadMenuID = ""
 	}
 	isHovered := false
 	if canvas := ui.Canvas(); canvas != nil {
@@ -477,8 +462,8 @@ func (c *StudioController) renderThreadRow(sp StudioPalette, th store.ThreadMeta
 	isSelected := c.state.ActiveThreadID == th.ID
 	isRunning := c.state.RunningThreads[th.ID]
 	isUnread := c.state.UnreadThreads[th.ID]
-	isMenuOpen := c.state.ThreadMenuID == th.ID && c.state.ThreadMenuOpen
-	isRenaming := c.state.RenamingThreadID == th.ID
+	isMenuOpen := c.state.Overlays.ThreadMenuID == th.ID && c.state.Overlays.ThreadMenuOpen
+	isRenaming := c.state.Overlays.RenamingThreadID == th.ID
 	showActions := !isRenaming && (isHovered || isMenuOpen)
 	nodeName := c.resolveThreadNodeLabel(th)
 
@@ -680,7 +665,7 @@ func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
 			}
 			if pct, _, _ := nodeQuotaMetaForModel(n, provKey, th.Model); pct > best {
 				best = pct
-				bestName = nodeDisplayName(n, snap.NodeAliases)
+				bestName = c.state.nodeDisplayName(n)
 			}
 		}
 		return "临期 · " + bestName
@@ -692,7 +677,7 @@ func (c *StudioController) resolveThreadNodeLabel(th store.ThreadMeta) string {
 	}
 	for _, p := range snap.Peers {
 		if p.NodeID == target || p.Hostname == target {
-			return nodeDisplayName(p, snap.NodeAliases)
+			return c.state.nodeDisplayName(p)
 		}
 	}
 	if alias := strings.TrimSpace(snap.NodeAliases[target]); alias != "" {

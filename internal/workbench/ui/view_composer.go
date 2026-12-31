@@ -30,7 +30,7 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 				// Seamless borderless multiline input area inside rounded-16 Composer Card
 				ui.Column().FillWidth().PadX(10).PadTop(8).PadBottom(2).Children(func() {
 					c.composerID = ui.ID()
-					ui.TextArea(&c.state.ComposerText, "对话输入框", "描述你的任务，或点击 + 上传文件与图片…", ui.WithID(c.composerID)).
+					ui.TextArea(&c.state.Composer.Text, "对话输入框", "描述你的任务，或点击 + 上传文件与图片…", ui.WithID(c.composerID)).
 						FillWidth().Height(58).FontSize(13.5).
 						Background(sp.BgComposer).Border(0, gfx.Color{})
 				})
@@ -43,7 +43,7 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 							Tooltip("上传文件或图片（支持拖拽与 Ctrl+V 粘贴截图）").
 							Hover(ui.Look{}.Background(sp.BgHover))
 						addBtn.Children(func() {
-							ui.Icon(IconPlus).Size(14, 14).Color(sp.Ink2)
+							ui.Icon(emui.IconPlus).Size(14, 14).Color(sp.Ink2)
 						})
 						if addBtn.Clicked() {
 							c.browseComposerAttachments()
@@ -60,10 +60,10 @@ func (c *StudioController) renderComposer(pal emui.EmberPalette) {
 								Tooltip("自动转移已开启：429 / 锁机时无感换机").
 								Hover(ui.Look{}.Background(sp.BgHover))
 							foTip.Children(func() {
-								ui.Icon(IconSwap).Size(13, 13).Color(sp.Ink3)
+								ui.Icon(emui.IconSwap).Size(13, 13).Color(sp.Ink3)
 							})
 							if foTip.Clicked() {
-								c.state.ShowComputePopover = !c.state.ShowComputePopover
+								c.state.Overlays.ShowComputePopover = !c.state.Overlays.ShowComputePopover
 							}
 						}
 						c.renderSendOrStopButton(pal, sp, th, isRunning)
@@ -93,7 +93,7 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 			if isInterrupting {
 				iconCol = sp.Ink3
 			}
-			ui.Icon(IconStop).Size(12, 12).Color(iconCol)
+			ui.Icon(emui.IconStop).Size(12, 12).Color(iconCol)
 		})
 		if stopBtn.Clicked() && !isInterrupting && th != nil {
 			tid := th.ID
@@ -111,7 +111,7 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 		return
 	}
 
-	disabled := strings.TrimSpace(c.state.ComposerText) == "" && len(c.state.ComposerAttachments) == 0
+	disabled := strings.TrimSpace(c.state.Composer.Text) == "" && len(c.state.Composer.Attachments) == 0
 	bg := sp.BtnPrimaryBg
 	fg := sp.BtnPrimaryFg
 	if disabled {
@@ -125,7 +125,7 @@ func (c *StudioController) renderSendOrStopButton(pal emui.EmberPalette, sp Stud
 		Tooltip("发送 (Enter · Shift+Enter 换行)").
 		Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
 	sendBtn.Children(func() {
-		ui.Icon(IconArrowUp).Size(14, 14).Color(fg)
+		ui.Icon(emui.IconArrowUp).Size(14, 14).Color(fg)
 	})
 	if sendBtn.Clicked() && !disabled {
 		c.sendComposerMessage()
@@ -166,11 +166,11 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 		ui.Icon(emui.IconChevronDown).Size(10, 10).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
-		c.closeComputePopover()
-		c.state.ShowPermissionPopover = !c.state.ShowPermissionPopover
+		c.state.Overlays.CloseComputePopover()
+		c.state.Overlays.ShowPermissionPopover = !c.state.Overlays.ShowPermissionPopover
 	}
 
-	ui.Popover(anchor, &c.state.ShowPermissionPopover, ui.PopoverSpec{
+	ui.Popover(anchor, &c.state.Overlays.ShowPermissionPopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
 		Width:   252,
 		Padding: 1,
@@ -201,12 +201,10 @@ func (c *StudioController) renderPermissionModePill(sp StudioPalette) {
 						}
 					})
 					if row.Clicked() {
-						c.state.ShowPermissionPopover = false
+						c.state.Overlays.ShowPermissionPopover = false
 						if th := c.state.activeThread(); th != nil {
 							th.PermissionMode = o.id
-							if c.st != nil {
-								_, _ = c.st.UpsertThread(*th)
-							}
+							c.setThreadPermissionModeAsync(*th, o.id)
 						} else {
 							c.state.Draft.PermissionMode = o.id
 						}
@@ -247,12 +245,12 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 	} else if snap != nil {
 		if targetNodeID == "" || targetNodeID == "self" || targetNodeID == snap.Self.NodeID {
 			n := snap.Self
-			nodeLabel = nodeDisplayName(n, snap.NodeAliases)
+			nodeLabel = c.state.nodeDisplayName(n)
 			pct, _, resetStr = nodeQuotaMetaForModel(n, ag.ProviderKey, model)
 		} else {
 			for _, p := range snap.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
-					nodeLabel = nodeDisplayName(p, snap.NodeAliases)
+					nodeLabel = c.state.nodeDisplayName(p)
 					pct, _, resetStr = nodeQuotaMetaForModel(p, ag.ProviderKey, model)
 					break
 				}
@@ -299,21 +297,21 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		ui.Icon(emui.IconChevronDown).Size(10.5, 10.5).Color(sp.Ink3)
 	})
 	if anchor.Clicked() {
-		c.state.ShowPermissionPopover = false
-		if c.state.ShowComputePopover {
-			c.closeComputePopover()
+		c.state.Overlays.ShowPermissionPopover = false
+		if c.state.Overlays.ShowComputePopover {
+			c.state.Overlays.CloseComputePopover()
 		} else {
-			c.state.ShowComputePopover = true
-			c.state.ComputeEffortSubOpen = false
-			c.state.ComputeEffortNodeKey = ""
-			c.state.ComputeEffortFamily = nil
+			c.state.Overlays.ShowComputePopover = true
+			c.state.Overlays.ComputeEffortSubOpen = false
+			c.state.Overlays.ComputeEffortNodeKey = ""
+			c.state.Overlays.ComputeEffortFamily = nil
+			c.state.Overlays.EditingAliasNodeID = ""
 		}
-		c.state.EditingAliasNodeID = ""
 	}
-	if !c.state.ShowComputePopover {
-		c.state.ComputeEffortSubOpen = false
-		c.state.ComputeEffortNodeKey = ""
-		c.state.ComputeEffortFamily = nil
+	if !c.state.Overlays.ShowComputePopover {
+		c.state.Overlays.ComputeEffortSubOpen = false
+		c.state.Overlays.ComputeEffortNodeKey = ""
+		c.state.Overlays.ComputeEffortFamily = nil
 	}
 
 	const (
@@ -322,13 +320,13 @@ func (c *StudioController) renderUnifiedComputeSelector(pal emui.EmberPalette, s
 		computePopDivW   float32 = 1
 		computePopRightW float32 = 188
 	)
-	showSubEffort := c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0
+	showSubEffort := c.state.Overlays.ComputeEffortSubOpen && c.state.Overlays.ComputeEffortFamily != nil && len(c.state.Overlays.ComputeEffortFamily.Efforts) > 0
 	popW := computePopLeftW + 2*computePopPad
 	if showSubEffort {
 		popW = computePopLeftW + computePopDivW + computePopRightW + 2*computePopPad
 	}
 
-	ui.Popover(anchor, &c.state.ShowComputePopover, ui.PopoverSpec{
+	ui.Popover(anchor, &c.state.Overlays.ShowComputePopover, ui.PopoverSpec{
 		Side:    style.PopoverTop,
 		Align:   ui.Start,
 		Width:   popW,
@@ -373,7 +371,7 @@ func (c *StudioController) renderComputePopoverBody(
 				sbCard.Children(func() {
 					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
-							ui.Icon(IconFlame).Size(13, 13).Color(sp.AccOrange)
+							ui.Icon(emui.IconFlame).Size(13, 13).Color(sp.AccOrange)
 							ui.Text("临期优先").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 						})
 						if isSB {
@@ -406,7 +404,7 @@ func (c *StudioController) renderComputePopoverBody(
 				foCard.Children(func() {
 					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
-							ui.Icon(IconSwap).Size(13, 13).Color(sp.AccSky)
+							ui.Icon(emui.IconSwap).Size(13, 13).Color(sp.AccSky)
 							ui.Text("自动转移").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 						})
 						if failoverOn || isSB {
@@ -426,11 +424,9 @@ func (c *StudioController) renderComputePopoverBody(
 			ui.Scroll().FillWidth().MaxHeight(265).Children(func() {
 				ui.Column().FillWidth().Pad(8).Gap(10).Children(func() {
 					var nodes []quota.PeerNode
-					var aliases map[string]string
 					if snap != nil {
 						nodes = append(nodes, snap.Self)
 						nodes = append(nodes, snap.Peers...)
-						aliases = snap.NodeAliases
 					} else {
 						nodes = append(nodes, quota.PeerNode{NodeID: "self", Hostname: "local", IsSelf: true, IsApproved: true, Online: true})
 					}
@@ -439,7 +435,7 @@ func (c *StudioController) renderComputePopoverBody(
 						if !node.IsSelf && !node.Online {
 							continue
 						}
-						c.renderComputeNodeGroup(pal, sp, node, aliases, ag.ProviderKey, scope, targetNodeID, curModel)
+						c.renderComputeNodeGroup(pal, sp, node, ag.ProviderKey, scope, targetNodeID, curModel)
 					}
 				})
 			})
@@ -453,13 +449,13 @@ func (c *StudioController) renderComputePopoverBody(
 				ui.Text("去配置 →").FontSize(11.5).Color(sp.Ink3)
 			})
 			if connectRow.Clicked() {
-				c.closeComputePopover()
+				c.state.Overlays.CloseComputePopover()
 				c.openSettingsModal(SettingsTabNetwork)
 			}
 		}) // end left column
 
-		if showSubEffort && c.state.ComputeEffortSubOpen && c.state.ComputeEffortFamily != nil && len(c.state.ComputeEffortFamily.Efforts) > 0 {
-			subFam := *c.state.ComputeEffortFamily
+		if showSubEffort && c.state.Overlays.ComputeEffortSubOpen && c.state.Overlays.ComputeEffortFamily != nil && len(c.state.Overlays.ComputeEffortFamily.Efforts) > 0 {
+			subFam := *c.state.Overlays.ComputeEffortFamily
 			ui.Column().Width(divW).Shrink(0).Background(sp.LineSubtle)
 			c.renderComputeEffortSubPane(sp, subFam, rightW)
 		}
@@ -470,11 +466,10 @@ func (c *StudioController) renderComputeNodeGroup(
 	pal emui.EmberPalette,
 	sp StudioPalette,
 	node quota.PeerNode,
-	aliases map[string]string,
 	providerKey string,
 	scope, targetNodeID, curModel string,
 ) {
-	displayName := nodeDisplayName(node, aliases)
+	displayName := c.state.nodeDisplayName(node)
 	pools, hasProvider := nodeModelPoolsForProvider(node, providerKey)
 	syncingLocal := node.IsSelf && !hasProvider && (c.state.Snapshot == nil || !c.state.Snapshot.GatewayRunning)
 	if !hasProvider && node.IsSelf && !syncingLocal {
@@ -502,14 +497,14 @@ func (c *StudioController) renderComputeNodeGroup(
 	ui.Column().FillWidth().Pad(8).Gap(6).Radius(10).
 		Background(sp.BgPill).Border(1, sp.LineSubtle).
 		Children(func() {
-			if c.state.EditingAliasNodeID == nodeKey {
+			if c.state.Overlays.EditingAliasNodeID == nodeKey {
 				ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
-					ui.TextField(&c.state.EditingAliasInput, "节点别名输入", "输入自定义备注名…").Grow(1).FontSize(11.5)
+					ui.TextField(&c.state.Overlays.EditingAliasInput, "节点别名输入", "输入自定义备注名…").Grow(1).FontSize(11.5)
 					if emui.SmallActionBtn(pal, "保存", true, false, false).Clicked() {
-						c.saveNodeAliasAsync(nodeKey, c.state.EditingAliasInput)
+						c.saveNodeAliasAsync(nodeKey, c.state.Overlays.EditingAliasInput)
 					}
 					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
-						c.state.EditingAliasNodeID = ""
+						c.state.Overlays.EditingAliasNodeID = ""
 					}
 				})
 			} else {
@@ -543,10 +538,10 @@ func (c *StudioController) renderComputeNodeGroup(
 							}
 							nextCollapsed := !isCollapsed
 							c.state.CollapsedComputeNodes[nodeKey] = nextCollapsed
-							if nextCollapsed && c.state.ComputeEffortSubOpen && c.state.ComputeEffortNodeKey == nodeKey {
-								c.state.ComputeEffortSubOpen = false
-								c.state.ComputeEffortNodeKey = ""
-								c.state.ComputeEffortFamily = nil
+							if nextCollapsed && c.state.Overlays.ComputeEffortSubOpen && c.state.Overlays.ComputeEffortNodeKey == nodeKey {
+								c.state.Overlays.ComputeEffortSubOpen = false
+								c.state.Overlays.ComputeEffortNodeKey = ""
+								c.state.Overlays.ComputeEffortFamily = nil
 							}
 						}
 						renameBtn := ui.Row().Size(20, 20).Center().Radius(5).
@@ -554,11 +549,11 @@ func (c *StudioController) renderComputeNodeGroup(
 							Tooltip("修改节点本地显示名称").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						renameBtn.Children(func() {
-							ui.Icon(IconPencil).Size(11, 11).Color(sp.Ink3)
+							ui.Icon(emui.IconPencil).Size(11, 11).Color(sp.Ink3)
 						})
 						if renameBtn.Clicked() {
-							c.state.EditingAliasNodeID = nodeKey
-							c.state.EditingAliasInput = displayName
+							c.state.Overlays.EditingAliasNodeID = nodeKey
+							c.state.Overlays.EditingAliasInput = displayName
 						}
 					})
 
@@ -710,10 +705,10 @@ func (c *StudioController) renderComputePoolSection(
 						ui.Icon(emui.IconCheck).Size(12, 12).Color(sp.AccEmerald)
 					}
 					if hasEfforts {
-						isSubOpenHere := c.state.ComputeEffortSubOpen &&
-							c.state.ComputeEffortNodeKey == nodeKey &&
-							c.state.ComputeEffortFamily != nil &&
-							strings.EqualFold(c.state.ComputeEffortFamily.BaseID, fam.BaseID)
+						isSubOpenHere := c.state.Overlays.ComputeEffortSubOpen &&
+							c.state.Overlays.ComputeEffortNodeKey == nodeKey &&
+							c.state.Overlays.ComputeEffortFamily != nil &&
+							strings.EqualFold(c.state.Overlays.ComputeEffortFamily.BaseID, fam.BaseID)
 						chev := emui.IconChevronRight
 						chevCol := sp.Ink4
 						if isSubOpenHere {

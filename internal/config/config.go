@@ -4,17 +4,26 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"embermesh/internal/fssec"
+	"embermesh/internal/provider"
 )
 
 const (
+	CurrentSchemaVersion        = 1
 	DefaultLocalGatewayPort     = 17890
+	MinReservePct               = 0.0
+	MaxReservePct               = 95.0
 	DefaultReservePrimaryPct    = 15.0
 	DefaultReserveSecondaryPct  = 10.0
+	MinExpiringOnlyMinutes      = 5
+	MaxExpiringOnlyMinutes      = 240
 	DefaultExpiringOnlyMinutes  = 60
 	DefaultMaxConcurrentStreams = 2
 	MinConcurrentStreams        = 1
@@ -52,16 +61,8 @@ const (
 	ThemeModeDark   ThemeMode = "dark"
 )
 
-// LocalContributionStats tracks strictly zero-payload local counters (never prompts/code).
-type LocalContributionStats struct {
-	StatsDate               string `json:"stats_date,omitempty"`
-	TodayServedCount        int64  `json:"today_served_count"`
-	TotalServedCount        int64  `json:"total_served_count"`
-	TotalFailoverSavedCount int64  `json:"total_failover_saved_count"`
-	TotalServedDurationMs   int64  `json:"total_served_duration_ms"`
-}
-
 type Config struct {
+	SchemaVersion              int                            `json:"schema_version,omitempty"`
 	LocalGatewayPort           int                            `json:"local_gateway_port"`
 	LocalGatewayAPIKey         string                         `json:"local_gateway_api_key,omitempty"`
 	ThemeMode                  ThemeMode                      `json:"theme_mode,omitempty"`
@@ -84,11 +85,12 @@ type Config struct {
 	ApprovedExternalNodeIDs    []string                       `json:"approved_external_node_ids,omitempty"`
 	NodeAliases                map[string]string              `json:"node_aliases,omitempty"`
 	SkippedAutoImportProviders []string                       `json:"skipped_auto_import_providers,omitempty"`
-	LocalStats                 LocalContributionStats         `json:"local_stats"`
+	LocalStats                 LocalContributionStats         `json:"local_stats,omitempty"`
 }
 
 func Default() Config {
 	return Config{
+		SchemaVersion:        CurrentSchemaVersion,
 		LocalGatewayPort:     DefaultLocalGatewayPort,
 		ThemeMode:            ThemeModeSystem,
 		RoutingMode:          RoutingModeManual,
@@ -104,6 +106,9 @@ func Default() Config {
 func (c *Config) Normalize() {
 	if c == nil {
 		return
+	}
+	if c.SchemaVersion <= 0 {
+		c.SchemaVersion = CurrentSchemaVersion
 	}
 	if c.LocalGatewayPort <= 0 || c.LocalGatewayPort > 65535 {
 		c.LocalGatewayPort = DefaultLocalGatewayPort
@@ -125,18 +130,22 @@ func (c *Config) Normalize() {
 	default:
 		c.LendingMode = LendingModeLocked
 	}
-	if c.ReservePrimaryPct < 0 {
+	if math.IsNaN(c.ReservePrimaryPct) || math.IsInf(c.ReservePrimaryPct, 0) || c.ReservePrimaryPct < MinReservePct {
 		c.ReservePrimaryPct = DefaultReservePrimaryPct
-	} else if c.ReservePrimaryPct > 95 {
-		c.ReservePrimaryPct = 95
+	} else if c.ReservePrimaryPct > MaxReservePct {
+		c.ReservePrimaryPct = MaxReservePct
 	}
-	if c.ReserveSecondaryPct < 0 {
+	if math.IsNaN(c.ReserveSecondaryPct) || math.IsInf(c.ReserveSecondaryPct, 0) || c.ReserveSecondaryPct < MinReservePct {
 		c.ReserveSecondaryPct = DefaultReserveSecondaryPct
-	} else if c.ReserveSecondaryPct > 95 {
-		c.ReserveSecondaryPct = 95
+	} else if c.ReserveSecondaryPct > MaxReservePct {
+		c.ReserveSecondaryPct = MaxReservePct
 	}
 	if c.ExpiringOnlyMinutes <= 0 {
 		c.ExpiringOnlyMinutes = DefaultExpiringOnlyMinutes
+	} else if c.ExpiringOnlyMinutes < MinExpiringOnlyMinutes {
+		c.ExpiringOnlyMinutes = MinExpiringOnlyMinutes
+	} else if c.ExpiringOnlyMinutes > MaxExpiringOnlyMinutes {
+		c.ExpiringOnlyMinutes = MaxExpiringOnlyMinutes
 	}
 	if c.MaxConcurrentStreams <= 0 {
 		c.MaxConcurrentStreams = DefaultMaxConcurrentStreams
@@ -154,7 +163,7 @@ func (c *Config) Normalize() {
 	c.TailscaleControlURL = strings.TrimSpace(c.TailscaleControlURL)
 	c.BlockedNodeIDs = dedupeTrimStrings(c.BlockedNodeIDs)
 	c.ApprovedExternalNodeIDs = dedupeTrimStrings(c.ApprovedExternalNodeIDs)
-	c.SkippedAutoImportProviders = dedupeLowerStrings(c.SkippedAutoImportProviders)
+	c.SkippedAutoImportProviders = dedupeProviderKeys(c.SkippedAutoImportProviders)
 	if len(c.NodeAliases) > 0 {
 		cleanedAliases := make(map[string]string, len(c.NodeAliases))
 		for k, v := range c.NodeAliases {
@@ -206,20 +215,7 @@ func (c *Config) Normalize() {
 
 // NormalizeProviderKey canonicalizes provider aliases for per-provider routing maps.
 func NormalizeProviderKey(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
-		return ""
-	case "codex", "openai":
-		return "codex"
-	case "claude", "anthropic":
-		return "claude"
-	case "antigravity", "gemini", "gemini-cli":
-		return "gemini"
-	case "copilot", "github-copilot":
-		return "copilot"
-	default:
-		return strings.ToLower(strings.TrimSpace(raw))
-	}
+	return provider.Normalize(raw)
 }
 
 // Clone returns a deep copy of Config safe for concurrent readers without sharing maps or slices.
@@ -417,67 +413,78 @@ func (c Config) ResolveNodeAlias(selector string) (string, bool) {
 }
 
 func (c *Config) IsAutoImportSkipped(provider string) bool {
-	p := strings.ToLower(strings.TrimSpace(provider))
+	p := NormalizeProviderKey(provider)
 	if p == "" {
 		return false
 	}
-	return slices.Contains(c.SkippedAutoImportProviders, p)
+	for _, item := range c.SkippedAutoImportProviders {
+		if NormalizeProviderKey(item) == p {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) SetAutoImportSkipped(provider string, skipped bool) {
-	p := strings.ToLower(strings.TrimSpace(provider))
+	p := NormalizeProviderKey(provider)
 	if p == "" {
 		return
 	}
 	if skipped {
-		if !slices.Contains(c.SkippedAutoImportProviders, p) {
-			c.SkippedAutoImportProviders = append(c.SkippedAutoImportProviders, p)
+		for i, item := range c.SkippedAutoImportProviders {
+			if NormalizeProviderKey(item) == p {
+				c.SkippedAutoImportProviders[i] = p
+				return
+			}
 		}
+		c.SkippedAutoImportProviders = append(c.SkippedAutoImportProviders, p)
 		return
 	}
 	c.SkippedAutoImportProviders = slices.DeleteFunc(c.SkippedAutoImportProviders, func(item string) bool {
-		return item == p
+		return NormalizeProviderKey(item) == p
 	})
+	if len(c.SkippedAutoImportProviders) == 0 {
+		c.SkippedAutoImportProviders = nil
+	}
 }
 
 func (c *Config) RolloverStatsIfNeeded(now time.Time) {
-	today := now.Format("2006-01-02")
-	if c.LocalStats.StatsDate != today {
-		c.LocalStats.StatsDate = today
-		c.LocalStats.TodayServedCount = 0
+	if c == nil {
+		return
 	}
+	c.LocalStats.RolloverIfNeeded(now)
 }
 
 func (c *Config) RecordServedRequest(durationMs int64, now time.Time) {
-	c.RolloverStatsIfNeeded(now)
-	c.LocalStats.TodayServedCount++
-	c.LocalStats.TotalServedCount++
-	if durationMs > 0 {
-		c.LocalStats.TotalServedDurationMs += durationMs
+	if c == nil {
+		return
 	}
+	c.LocalStats.RecordServed(durationMs, now)
 }
 
 func (c *Config) RecordFailoverSaved(now time.Time) {
-	c.RolloverStatsIfNeeded(now)
-	c.LocalStats.TotalFailoverSavedCount++
+	if c == nil {
+		return
+	}
+	c.LocalStats.RecordFailover(now)
 }
 
-func dedupeLowerStrings(in []string) []string {
+func dedupeProviderKeys(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(in))
 	seen := make(map[string]struct{}, len(in))
 	for _, s := range in {
-		lower := strings.ToLower(strings.TrimSpace(s))
-		if lower == "" {
+		key := NormalizeProviderKey(s)
+		if key == "" {
 			continue
 		}
-		if _, ok := seen[lower]; ok {
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen[lower] = struct{}{}
-		out = append(out, lower)
+		seen[key] = struct{}{}
+		out = append(out, key)
 	}
 	if len(out) == 0 {
 		return nil
@@ -532,7 +539,10 @@ func Load(path string) (Config, error) {
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		if len(data) > 0 {
-			_ = os.WriteFile(path+".corrupt.bak", data, 0o600)
+			bakPath := path + ".corrupt.bak"
+			if os.WriteFile(bakPath, data, 0o600) == nil {
+				_ = fssec.RestrictFileToCurrentUser(bakPath)
+			}
 		}
 		def := Default()
 		def.Normalize()
@@ -544,15 +554,22 @@ func Load(path string) (Config, error) {
 
 func Save(path string, cfg Config) error {
 	cfg.Normalize()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "config-*.tmp")
+	return writeFileAtomic(path, "config-*.tmp", data)
+}
+
+func writeFileAtomic(path, tempPattern string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := fssec.RestrictDirToCurrentUser(dir); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, tempPattern)
 	if err != nil {
 		return err
 	}
@@ -563,6 +580,10 @@ func Save(path string, cfg Config) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
+	if err := fssec.RestrictFileToCurrentUser(tmpPath); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
@@ -574,12 +595,15 @@ func Save(path string, cfg Config) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
+	if err := fssec.RestrictFileToCurrentUser(tmpPath); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false
+	if err := fssec.RestrictFileToCurrentUser(path); err != nil {
+		return err
+	}
 	return nil
 }

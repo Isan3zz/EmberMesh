@@ -30,6 +30,13 @@ func (s *eventStream) Events() <-chan AgentEvent { return s.events }
 
 func (s *eventStream) Done() <-chan struct{} { return s.doneCh }
 
+// SignalDone unblocks any pending Emit or waiter without closing the events channel yet.
+func (s *eventStream) SignalDone() {
+	s.signalOnce.Do(func() {
+		close(s.doneCh)
+	})
+}
+
 func (s *eventStream) Emit(ev AgentEvent) {
 	if ev.Timestamp <= 0 {
 		ev.Timestamp = time.Now().Unix()

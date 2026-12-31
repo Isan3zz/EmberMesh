@@ -18,7 +18,7 @@ const studioReadingMaxW float32 = 760
 func (c *StudioController) renderCenterColumn(pal emui.EmberPalette) {
 	sp := c.studioPalette()
 	ui.Column().Fill().Background(sp.BgCanvas).Children(func() {
-		if c.state.TerminalOpen {
+		if c.state.Panels.TerminalOpen {
 			ui.Column().Height(c.termSplit.Pos).FillWidth().Children(func() {
 				c.renderChatArea(pal)
 			})
@@ -83,7 +83,7 @@ func (c *StudioController) renderContextBar(sp StudioPalette) {
 				Tooltip("在外部编辑器中打开当前工作区").
 				Hover(ui.Look{}.Background(sp.BgHover))
 			ideBtn.Children(func() {
-				ui.Icon(IconExternalLink).Size(13, 13).Color(sp.Ink3)
+				ui.Icon(emui.IconExternalLink).Size(13, 13).Color(sp.Ink3)
 				ui.Text("VS Code").FontSize(11.5).Color(sp.Ink2)
 			})
 			if ideBtn.Clicked() && c.hooks.OpenInIDE != nil && workDir != "" {
@@ -145,16 +145,17 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 		Hit(ui.ID(), "选择项目下拉").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	projAnchor.Children(func() {
-		ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink2)
+		ui.Icon(emui.IconFolder).Size(13, 13).Color(sp.Ink2)
 		ui.Text(projLabel).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 		ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
 	})
 	if projAnchor.Clicked() {
-		c.state.ShowProjectMenu = !c.state.ShowProjectMenu
-		c.state.ShowBranchMenu = false
+		next := !c.state.Overlays.ShowProjectMenu
+		c.state.Overlays.CloseAllPopovers()
+		c.state.Overlays.ShowProjectMenu = next
 	}
 
-	ui.Popover(projAnchor, &c.state.ShowProjectMenu, ui.PopoverSpec{
+	ui.Popover(projAnchor, &c.state.Overlays.ShowProjectMenu, ui.PopoverSpec{
 		Side:    style.PopoverBottom,
 		Width:   272,
 		Padding: 1,
@@ -185,7 +186,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 					})
 					if freeRow.Clicked() {
 						c.selectDraftProject("")
-						c.state.ShowProjectMenu = false
+						c.state.Overlays.ShowProjectMenu = false
 					}
 
 					for _, p := range c.state.Projects {
@@ -208,7 +209,7 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 						})
 						if row.Clicked() {
 							c.selectDraftProject(proj.ID)
-							c.state.ShowProjectMenu = false
+							c.state.Overlays.ShowProjectMenu = false
 						}
 					}
 				})
@@ -219,13 +220,13 @@ func (c *StudioController) renderDraftProjectPicker(sp StudioPalette, selected s
 					Hit(ui.ID(), "下拉新建项目").
 					Hover(ui.Look{}.Background(sp.BgHover))
 				addRow.Children(func() {
-					ui.Icon(IconPlus).Size(13, 13).Color(sp.AccEmerald)
+					ui.Icon(emui.IconPlus).Size(13, 13).Color(sp.AccEmerald)
 					ui.Text("新建或导入项目…").FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 				})
 				if addRow.Clicked() {
-					c.state.ShowProjectMenu = false
-					c.state.NewProjError = ""
-					c.state.ShowNewProjectDlg = true
+					c.state.Overlays.ShowProjectMenu = false
+					c.state.NewProj.Error = ""
+					c.state.Overlays.ShowNewProjectDlg = true
 				}
 			})
 		})
@@ -250,31 +251,32 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 		Hit(ui.ID(), "选择基线分支").
 		Hover(ui.Look{}.Background(sp.BgHover))
 	brAnchor.Children(func() {
-		ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink2)
+		ui.Icon(emui.IconGitBranch).Size(13, 13).Color(sp.Ink2)
 		ui.Text(brLabel).FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 		if editable {
 			ui.Icon(emui.IconChevronDown).Size(11, 11).Color(sp.Ink3)
 		}
 	})
 	if brAnchor.Clicked() && editable {
-		c.state.ShowBranchMenu = !c.state.ShowBranchMenu
-		c.state.ShowProjectMenu = false
-		c.state.BranchSearch = ""
+		next := !c.state.Overlays.ShowBranchMenu
+		c.state.Overlays.CloseAllPopovers()
+		c.state.Overlays.ShowBranchMenu = next
+		c.state.Composer.BranchSearch = ""
 	}
 
-	ui.Popover(brAnchor, &c.state.ShowBranchMenu, ui.PopoverSpec{
+	ui.Popover(brAnchor, &c.state.Overlays.ShowBranchMenu, ui.PopoverSpec{
 		Side:    style.PopoverBottom,
 		Width:   280,
 		Padding: 1,
 	}, func() {
 		ui.Column().FillWidth().Background(sp.BgPopover).Radius(12).Children(func() {
 			ui.Column().FillWidth().Pad(8).Children(func() {
-				ui.TextField(&c.state.BranchSearch, "筛选已有分支", "筛选已有分支…").FillWidth().FontSize(11.5)
+				ui.TextField(&c.state.Composer.BranchSearch, "筛选已有分支", "筛选已有分支…").FillWidth().FontSize(11.5)
 			})
 			ui.Row().FillWidth().Height(1).Background(sp.LineSubtle)
 			ui.Scroll().FillWidth().MaxHeight(210).Children(func() {
 				ui.Column().FillWidth().Pad(6).Gap(2).Children(func() {
-					q := strings.ToLower(strings.TrimSpace(c.state.BranchSearch))
+					q := strings.ToLower(strings.TrimSpace(c.state.Composer.BranchSearch))
 					matched := 0
 					for _, b := range c.state.Draft.AvailableBranches {
 						if q != "" && !strings.Contains(strings.ToLower(b), q) {
@@ -291,7 +293,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 						}
 						row.Children(func() {
 							ui.Row().Grow(1).Items(ui.Center).Gap(7).Children(func() {
-								ui.Icon(IconGitBranch).Size(12, 12).Color(sp.Ink3)
+								ui.Icon(emui.IconGitBranch).Size(12, 12).Color(sp.Ink3)
 								ui.Text(br).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1).Ellipsis()
 							})
 							if sel {
@@ -300,7 +302,7 @@ func (c *StudioController) renderDraftBranchPicker(sp StudioPalette, proj store.
 						})
 						if row.Clicked() {
 							c.state.Draft.BaseBranch = br
-							c.state.ShowBranchMenu = false
+							c.state.Overlays.ShowBranchMenu = false
 						}
 					}
 					if matched == 0 {
@@ -347,7 +349,7 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 		ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).
 			Hover(ui.Look{}.Background(sp.BgHover)).
 			Children(func() {
-				ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink3)
+				ui.Icon(emui.IconFolder).Size(13, 13).Color(sp.Ink3)
 				ui.Text(projName).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1)
 			})
 		ui.Text("/").FontSize(12).Color(sp.Ink4)
@@ -355,7 +357,7 @@ func (c *StudioController) renderThreadContextBadges(sp StudioPalette, th *store
 			ui.Row().Height(28).PadX(8).Radius(8).Items(ui.Center).Gap(6).
 				Hover(ui.Look{}.Background(sp.BgHover)).
 				Children(func() {
-					ui.Icon(IconGitBranch).Size(13, 13).Color(sp.Ink3)
+					ui.Icon(emui.IconGitBranch).Size(13, 13).Color(sp.Ink3)
 					ui.Text(brDisplay).FontSize(12).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 				})
 		}
@@ -386,11 +388,11 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 		nodeLabel = "临期优先"
 	} else if c.state.Snapshot != nil {
 		if targetNodeID == "" || targetNodeID == "self" || targetNodeID == c.state.Snapshot.Self.NodeID {
-			nodeLabel = nodeDisplayName(c.state.Snapshot.Self, c.state.Snapshot.NodeAliases)
+			nodeLabel = c.state.nodeDisplayName(c.state.Snapshot.Self)
 		} else {
 			for _, p := range c.state.Snapshot.Peers {
 				if p.NodeID == targetNodeID || p.Hostname == targetNodeID {
-					nodeLabel = nodeDisplayName(p, c.state.Snapshot.NodeAliases)
+					nodeLabel = c.state.nodeDisplayName(p)
 					break
 				}
 			}
@@ -440,7 +442,7 @@ func (c *StudioController) renderDraftWelcome(sp StudioPalette) {
 						ui.Text(item.label).FontSize(12).Color(sp.Ink2)
 					})
 					if pill.Clicked() {
-						c.state.ComposerText = item.prompt
+						c.state.Composer.Text = item.prompt
 					}
 				}
 			})
@@ -505,7 +507,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			ui.Row().FillWidth().PadX(12).PadY(8).Radius(10).Items(ui.Center).Gap(8).
 				Background(sp.TintAmber).
 				Children(func() {
-					ui.Icon(IconSwap).Size(13, 13).Color(sp.AccAmber)
+					ui.Icon(emui.IconSwap).Size(13, 13).Color(sp.AccAmber)
 					ui.Text("算力自动转移：" + fo).FontSize(12).Weight(gfx.WeightMedium).Color(sp.AccAmber)
 				})
 		}
@@ -904,6 +906,10 @@ func (c *StudioController) renderDiffPane(pal emui.EmberPalette) {
 		c.hooks.RenderDiffPane(pal, c.state.activeThread())
 		return
 	}
+	if c.diffPanel != nil {
+		c.diffPanel.Render(pal, c.state.activeThread(), c.InvalidateUI)
+		return
+	}
 	sp := c.studioPalette()
 	ui.Column().Fill().Background(sp.BgSidebar).Children(func() {
 		ui.Row().FillWidth().Height(40).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
@@ -922,6 +928,13 @@ func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 		c.hooks.RenderTerminalPane(pal, c.state.activeThread())
 		return
 	}
+	if c.termPanel != nil {
+		c.termPanel.Render(pal, c.state.activeThread(), func() {
+			c.state.Panels.TerminalOpen = false
+			c.persistLayoutPrefs()
+		})
+		return
+	}
 	sp := c.studioPalette()
 	ui.Column().Fill().Background(sp.BgTerminal).Children(func() {
 		ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Justify(ui.Between).Background(sp.BgSidebar).Children(func() {
@@ -930,7 +943,7 @@ func (c *StudioController) renderTerminalPane(pal emui.EmberPalette) {
 				ui.Text("pwsh").FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink1)
 			})
 			if studioGhostIconBtn(sp, emui.IconChevronDown, 13, "收起终端", false).Clicked() {
-				c.state.TerminalOpen = false
+				c.state.Panels.TerminalOpen = false
 				c.persistLayoutPrefs()
 			}
 		})

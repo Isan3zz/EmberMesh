@@ -90,24 +90,35 @@ func run() error {
 	}
 	startSilent := slices.Contains(os.Args[1:], "--silent") || slices.Contains(os.Args[1:], "--minimized")
 
+	var appSvc *emapp.AppService
 	hooks := &emapp.RuntimeHooks{
 		InitRuntime: func() (*mesh.Node, *cpa.EmbeddedEngine, error) {
-			if err := mesh.InitMeshProxyIsolation(cfg.EnterpriseMeshProxyURL); err != nil {
+			liveCfg := cfg
+			if appSvc != nil {
+				liveCfg = appSvc.GetConfig()
+			}
+			if err := mesh.InitMeshProxyIsolation(liveCfg.EnterpriseMeshProxyURL); err != nil {
 				log.Printf("embermesh: init mesh proxy isolation: %v", err)
 			}
-			node, err := mesh.NewNode(dataDir, "", cfg.TailscaleAuthKey, cfg.TailscaleControlURL)
+			node, err := mesh.NewNode(dataDir, "", liveCfg.TailscaleAuthKey, liveCfg.TailscaleControlURL)
 			if err != nil {
 				return nil, nil, err
 			}
-			engine, err := cpa.NewEmbeddedEngine(dataDir, cfg.UpstreamAIProxyURL)
+			engine, err := cpa.NewEmbeddedEngine(dataDir, liveCfg.UpstreamAIProxyURL)
 			if err != nil {
+				_ = node.Close()
 				return nil, nil, err
 			}
 			return node, engine, nil
 		},
 	}
 
-	appSvc := emapp.NewAppService(cfg, dataDir, nil, nil, assets.TrayIconPNG, hooks)
+	appSvc = emapp.NewAppService(cfg, dataDir, nil, nil, hooks)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = appSvc.Shutdown()
+	}()
 	br := bridge.NewInProcess(appSvc)
 	defer func() { _ = br.Close() }()
 
@@ -140,13 +151,12 @@ func run() error {
 		dashCtrl.ShowPanelAsync(false)
 	}
 
-	studioHooks := studioSvc.Hooks()
-	studioHooks.OnSwitchToDashboard = switchToDashboard
+	studioHooks := wbui.HooksFromBackend(studioSvc, switchToDashboard)
 	studioCtrl = wbui.NewStudioController(br, st, studioHooks)
-	studioSvc.AttachController(studioCtrl)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	studioSvc.AttachUI(studioCtrl)
+	if th := studioCtrl.ActiveThreadMeta(); th != nil {
+		studioSvc.OnThreadSelected(th)
+	}
 
 	var quitOnce atomic.Bool
 	quitAll := func() {
@@ -196,6 +206,9 @@ func run() error {
 		}
 		go func() {
 			if err := appSvc.Start(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("embermesh: service start error: %v", err)
 				dashCtrl.ApplyErrorToast(err.Error())
 				studioCtrl.ApplyErrorToast(err.Error())

@@ -1,4 +1,4 @@
-package quota
+package collector
 
 import (
 	"path/filepath"
@@ -7,6 +7,8 @@ import (
 	"time"
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+
+	"embermesh/internal/quota"
 )
 
 func TestParseAntigravityRecommendedModels(t *testing.T) {
@@ -70,7 +72,7 @@ func TestParseCodexOfficialModels(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ParseCodexOfficialModels = %v, want %v", got, want)
 	}
-	if filtered := FilterCodingModelsPreserveOrder([]string{"gpt-6-luna", "codex-auto-review", "gpt-5.6-terra"}); !reflect.DeepEqual(filtered, []string{"gpt-6-luna", "gpt-5.6-terra"}) {
+	if filtered := quota.FilterCodingModelsPreserveOrder([]string{"gpt-6-luna", "codex-auto-review", "gpt-5.6-terra"}); !reflect.DeepEqual(filtered, []string{"gpt-6-luna", "gpt-5.6-terra"}) {
 		t.Fatalf("FilterCodingModelsPreserveOrder leaked internal review model: %v", filtered)
 	}
 }
@@ -100,20 +102,20 @@ func TestAggregateProvidersWithModels_PrefersRecommendedModels(t *testing.T) {
 	auths := []*coreauth.Auth{
 		{ID: "ag-1", Provider: "antigravity", UpdatedAt: now},
 	}
-	cache := map[string]*ActiveUsageSnapshot{
+	cache := map[string]*quota.ActiveUsageSnapshot{
 		"ag-1": {
 			FetchedAt: now,
 			PlanType:  "pro",
-			Groups: []AntigravityGroupQuota{
+			Groups: []quota.AntigravityGroupQuota{
 				{
 					ProviderKey: "gemini",
 					DisplayName: "Gemini",
-					Windows:     []QuotaWindow{{ID: WindowID5h, State: WindowStateActive, RemainingPct: 95}},
+					Windows:     []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 95}},
 				},
 				{
 					ProviderKey: "claude_gpt",
 					DisplayName: "Claude & GPT",
-					Windows:     []QuotaWindow{{ID: WindowID5h, State: WindowStateActive, RemainingPct: 90}},
+					Windows:     []quota.QuotaWindow{{ID: quota.WindowID5h, State: quota.WindowStateActive, RemainingPct: 90}},
 				},
 			},
 			RecommendedModels: []string{"gemini-4-carbon", "gemini-4-neon-high", "claude-opus-4-6-thinking"},
@@ -148,7 +150,7 @@ func TestCollectorIsPollDue_RetriesUntilOfficialModelsLoaded(t *testing.T) {
 	auth := &coreauth.Auth{ID: "ag-retry", Provider: "antigravity"}
 	// Even with very fresh passive headers, an account missing RecommendedModels must retry once nextPollAt passes.
 	auth.Quota.ObservedAt = now.Add(-10 * time.Second)
-	c.activeCache[auth.ID] = &ActiveUsageSnapshot{FetchedAt: now.Add(-time.Minute)}
+	c.activeCache[auth.ID] = &quota.ActiveUsageSnapshot{FetchedAt: now.Add(-time.Minute)}
 	c.nextPollAt[auth.ID] = now.Add(-time.Second)
 
 	if !c.isPollDue(auth, now) {
@@ -165,14 +167,14 @@ func TestCollectorIsPollDue_RetriesUntilOfficialModelsLoaded(t *testing.T) {
 func TestModelCatalogCache_InstantPoolsWithoutStaleQuota(t *testing.T) {
 	now := time.Now()
 	cachePath := filepath.Join(t.TempDir(), "model_catalog_cache.json")
-	live := map[string]*ActiveUsageSnapshot{
+	live := map[string]*quota.ActiveUsageSnapshot{
 		"ag-1": {
 			FetchedAt:         now,
 			PlanType:          "ultra",
 			RecommendedModels: []string{"gemini-4-neon-high", "claude-opus-5-5"},
-			Groups: []AntigravityGroupQuota{
-				{ProviderKey: "gemini", DisplayName: "Gemini", Windows: []QuotaWindow{{ID: WindowID5h, RemainingPct: 95}}},
-				{ProviderKey: "claude_gpt", DisplayName: "Claude 与 GPT", Windows: []QuotaWindow{{ID: WindowID5h, RemainingPct: 100}}},
+			Groups: []quota.AntigravityGroupQuota{
+				{ProviderKey: "gemini", DisplayName: "Gemini", Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, RemainingPct: 95}}},
+				{ProviderKey: "claude_gpt", DisplayName: "Claude 与 GPT", Windows: []quota.QuotaWindow{{ID: quota.WindowID5h, RemainingPct: 100}}},
 			},
 		},
 	}

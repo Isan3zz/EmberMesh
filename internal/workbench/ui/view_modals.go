@@ -13,7 +13,7 @@ import (
 
 func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 	// 1. Sovereign Lending Slide-Over Drawer
-	ui.Drawer(&c.state.ShowLendingDrawer, "本机算力出借主权", ui.DrawerSpec{
+	ui.Drawer(&c.state.Overlays.ShowLendingDrawer, "本机算力出借主权", ui.DrawerSpec{
 		Size:        340,
 		Description: "与托盘模式完全共享同一内核出借策略",
 	}, func() {
@@ -21,17 +21,17 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 	}, nil)
 
 	// 2. Settings Dialog (100% reuses internal/ui's AccountsView and NetworkView via MeshController!)
-	if c.state.ShowSettingsModal {
+	if c.state.Overlays.ShowSettingsModal {
 		c.renderSettingsDialog(pal)
 	}
 
 	// 3. Create / Import Project Dialog
-	if c.state.ShowNewProjectDlg {
+	if c.state.Overlays.ShowNewProjectDlg {
 		c.renderNewProjectDialog(pal)
 	}
 
 	// 4. Local Agent Scan, Login/Sync & Enablement Modal (+ Standalone Per-Agent Color Dialog above it)
-	if c.state.ShowAddAgentDlg {
+	if c.state.Overlays.ShowAddAgentDlg {
 		c.renderAgentManagerModal(pal)
 	}
 	if c.state.AgentMgr.ColorDlgOpen {
@@ -39,12 +39,12 @@ func (c *StudioController) renderOverlays(pal emui.EmberPalette) {
 	}
 
 	// 5. Compliance Confirmation Modal (single external node or upgrade batch migration)
-	if c.state.PendingCompliance != nil {
+	if c.state.Overlays.PendingCompliance != nil {
 		c.renderComplianceModal(pal)
 	}
 
 	// 6. Embedded-mode Active Borrowed Stream Close Guard
-	if c.state.ShowCloseConfirm {
+	if c.state.Overlays.ShowCloseConfirm {
 		c.renderCloseConfirmModal(pal)
 	}
 }
@@ -90,8 +90,11 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 							Hit(ui.ID(), "降低保留余量").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						decBtn.Children(func() { ui.Text("-").FontSize(13).Color(sp.Ink1) })
-						if decBtn.Clicked() && cfg.ReservePrimaryPct > 5 {
+						if decBtn.Clicked() && cfg.ReservePrimaryPct > config.MinReservePct {
 							next := cfg.ReservePrimaryPct - 5
+							if next < config.MinReservePct {
+								next = config.MinReservePct
+							}
 							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
 						}
 
@@ -102,8 +105,11 @@ func (c *StudioController) renderLendingDrawerBody(pal emui.EmberPalette) {
 							Hit(ui.ID(), "提高保留余量").
 							Hover(ui.Look{}.Background(sp.BgActive))
 						incBtn.Children(func() { ui.Text("+").FontSize(13).Color(sp.Ink1) })
-						if incBtn.Clicked() && cfg.ReservePrimaryPct < 60 {
+						if incBtn.Clicked() && cfg.ReservePrimaryPct < config.MaxReservePct {
 							next := cfg.ReservePrimaryPct + 5
+							if next > config.MaxReservePct {
+								next = config.MaxReservePct
+							}
 							patchPolicy(emapp.HostPolicyPatch{ReservePrimaryPct: &next})
 						}
 					})
@@ -172,10 +178,10 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 			Children(func() {
 				ui.Row().FillWidth().Height(42).PadX(12).Items(ui.Center).Justify(ui.Between).Children(func() {
 					ui.Row().Items(ui.Center).Gap(6).Children(func() {
-						if emui.SmallActionBtn(pal, "订阅账号", c.state.SettingsTab == SettingsTabAccounts, false, false).Clicked() {
+						if emui.SmallActionBtn(pal, "订阅账号", c.state.Overlays.SettingsTab == SettingsTabAccounts, false, false).Clicked() {
 							c.openSettingsModal(SettingsTabAccounts)
 						}
-						if emui.SmallActionBtn(pal, "远程设备连接", c.state.SettingsTab == SettingsTabNetwork, false, false).Clicked() {
+						if emui.SmallActionBtn(pal, "远程设备连接", c.state.Overlays.SettingsTab == SettingsTabNetwork, false, false).Clicked() {
 							c.openSettingsModal(SettingsTabNetwork)
 						}
 					})
@@ -189,7 +195,7 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 						return
 					}
 					onClose := func() { c.closeSettingsModal() }
-					if c.state.SettingsTab == SettingsTabAccounts {
+					if c.state.Overlays.SettingsTab == SettingsTabAccounts {
 						c.settingsHost.RenderAccounts(pal, onClose)
 					} else {
 						c.settingsHost.RenderNetwork(pal, onClose)
@@ -200,6 +206,7 @@ func (c *StudioController) renderSettingsDialog(pal emui.EmberPalette) {
 }
 
 func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
+	np := &c.state.NewProj
 	backdrop := ui.Column().Fill().Pad(24).Center().Background(pal.ModalBackdrop).
 		Hit(ui.ID(), "项目弹窗遮罩")
 	backdrop.Children(func() {
@@ -210,35 +217,35 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 				ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 					ui.Text("新建 / 导入本地项目").FontSize(13.5).Weight(gfx.WeightSemibold).Color(pal.TextPrimary)
 					if emui.ToolbarIconBtn(pal, emui.IconClose, 13, "关闭项目弹窗", false, false).Clicked() {
-						c.state.ShowNewProjectDlg = false
+						c.state.Overlays.ShowNewProjectDlg = false
 					}
 				})
 
-				if nextMode, ok := emui.SegmentedBar(pal, c.state.NewProjModeCreate, []emui.SegmentOption[bool]{
+				if nextMode, ok := emui.SegmentedBar(pal, np.ModeCreate, []emui.SegmentOption[bool]{
 					{ID: false, Label: "导入已有本地目录"},
 					{ID: true, Label: "新建本地项目"},
 				}); ok {
-					c.state.NewProjModeCreate = nextMode
+					np.ModeCreate = nextMode
 				}
 
-				if c.state.NewProjError != "" {
-					emui.FeedbackBanner(pal, false, c.state.NewProjError, func() { c.state.NewProjError = "" })
+				if np.Error != "" {
+					emui.FeedbackBanner(pal, false, np.Error, func() { np.Error = "" })
 				}
 
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("项目名称（可选）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NewProjName, "项目名称输入框", "例如：embermesh").FillWidth().FontSize(11.5)
+					ui.TextField(&np.Name, "项目名称输入框", "例如：embermesh").FillWidth().FontSize(11.5)
 				})
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					pathLabel := "本地目录绝对路径"
-					if c.state.NewProjModeCreate {
+					if np.ModeCreate {
 						pathLabel = "父目录或新项目绝对路径"
 					}
 					ui.Text(pathLabel).FontSize(11).Color(pal.TextSecondary)
 					ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
-						ui.TextField(&c.state.NewProjPath, "项目路径输入框", `例如：D:\projects\my-app`).Grow(1).FontSize(11.5)
+						ui.TextField(&np.Path, "项目路径输入框", `例如：D:\projects\my-app`).Grow(1).FontSize(11.5)
 						browseLabel := "选择目录"
-						if c.state.NewProjPicking {
+						if np.Picking {
 							browseLabel = "选择中…"
 						}
 						sp := c.studioPalette()
@@ -248,32 +255,36 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 							Tooltip("打开系统文件夹选择对话框").
 							Hover(ui.Look{}.Background(sp.BgHover))
 						browseBtn.Children(func() {
-							ui.Icon(IconFolder).Size(13, 13).Color(sp.Ink2)
+							ui.Icon(emui.IconFolder).Size(13, 13).Color(sp.Ink2)
 							ui.Text(browseLabel).FontSize(11.5).Color(sp.Ink1)
 						})
-						if browseBtn.Clicked() && !c.state.NewProjPicking {
+						if browseBtn.Clicked() && !np.Picking {
 							c.browseProjectDirectory()
 						}
 					})
 				})
 
-				if c.state.NewProjModeCreate {
+				if np.ModeCreate {
 					ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(8).Children(func() {
-						gitToggle := emui.SmallActionBtn(pal, "初始化 Git 仓库", c.state.NewProjInitGit, false, false)
+						gitToggle := emui.SmallActionBtn(pal, "初始化 Git 仓库", np.InitGit, false, false)
 						if gitToggle.Clicked() {
-							c.state.NewProjInitGit = !c.state.NewProjInitGit
+							np.InitGit = !np.InitGit
 						}
-						if c.state.NewProjInitGit {
-							ui.TextField(&c.state.NewProjBranch, "默认分支名", "main").Width(120).FontSize(11)
+						if np.InitGit {
+							ui.TextField(&np.Branch, "默认分支名", "main").Width(120).FontSize(11)
 						}
 					})
 				}
 
 				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
-					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
-						c.state.ShowNewProjectDlg = false
+					if emui.SmallActionBtn(pal, "取消", false, false, np.Busy).Clicked() {
+						c.state.Overlays.ShowNewProjectDlg = false
 					}
-					if emui.SmallActionBtn(pal, "确认添加", true, false, false).Clicked() {
+					confirmLbl := "确认添加"
+					if np.Busy {
+						confirmLbl = "添加中…"
+					}
+					if emui.SmallActionBtn(pal, confirmLbl, true, false, np.Busy).Clicked() {
 						c.submitNewProject()
 					}
 				})
@@ -282,7 +293,7 @@ func (c *StudioController) renderNewProjectDialog(pal emui.EmberPalette) {
 }
 
 func (c *StudioController) renderComplianceModal(pal emui.EmberPalette) {
-	req := c.state.PendingCompliance
+	req := c.state.Overlays.PendingCompliance
 	if req == nil {
 		return
 	}
@@ -305,7 +316,7 @@ func (c *StudioController) renderComplianceModal(pal emui.EmberPalette) {
 			Children(func() {
 				ui.Row().FillWidth().Items(ui.Start).Gap(12).Children(func() {
 					ui.Row().Size(34, 34).Center().Radius(10).Background(sp.TintAmber).Shrink(0).Children(func() {
-						ui.Icon(IconShieldAlert).Size(16, 16).Color(sp.AccAmber)
+						ui.Icon(emui.IconShieldAlert).Size(16, 16).Color(sp.AccAmber)
 					})
 					ui.Column().Grow(1).Gap(4).Children(func() {
 						ui.Text(title).FontSize(13.5).Weight(gfx.WeightSemibold).Color(sp.Ink1)
@@ -323,7 +334,7 @@ func (c *StudioController) renderComplianceModal(pal emui.EmberPalette) {
 				})
 				ui.Row().FillWidth().Justify(ui.End).Gap(8).Children(func() {
 					if emui.SmallActionBtn(pal, "取消", false, false, false).Clicked() {
-						c.state.PendingCompliance = nil
+						c.state.Overlays.PendingCompliance = nil
 					}
 					confirmLbl := "确认并切换"
 					if req.IsBatch {
@@ -349,11 +360,11 @@ func (c *StudioController) renderCloseConfirmModal(pal emui.EmberPalette) {
 					FontSize(11.5).LineHeight(17).Color(pal.TextSecondary)
 				ui.Row().FillWidth().Justify(ui.End).Gap(8).PadTop(4).Children(func() {
 					if emui.SmallActionBtn(pal, "保持运行", false, false, false).Clicked() {
-						c.state.ShowCloseConfirm = false
+						c.state.Overlays.ShowCloseConfirm = false
 						c.pendingAllow = nil
 					}
 					if emui.SmallActionBtn(pal, "确认退出", false, true, false).Clicked() {
-						c.state.ShowCloseConfirm = false
+						c.state.Overlays.ShowCloseConfirm = false
 						allow := c.pendingAllow
 						c.pendingAllow = nil
 						c.persistLayoutPrefs()

@@ -16,188 +16,232 @@ import (
 
 const tailscaleMachinesAdminURL = "https://login.tailscale.com/admin/machines"
 
-func (c *Controller) openExternalURL(rawURL string) {
+func (h *SettingsHost) openExternalURL(rawURL string) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
 		return
 	}
-	fn := c.openURL
+	fn := h.openURL
 	if fn == nil {
 		fn = vapp.OpenURL
 	}
 	_ = fn(u)
 }
 
-func (c *Controller) copyHostBadge(host string) {
-	h := strings.TrimSpace(host)
-	if h == "" {
+func (h *SettingsHost) copyHostBadge(host string) {
+	hHost := strings.TrimSpace(host)
+	if hHost == "" {
 		return
 	}
-	_ = vapp.SetClipboardText(h)
-	c.state.NetCopiedHost = true
-	c.state.NetMsg = "已复制本机节点名 " + h
-	c.state.NetMsgOK = true
-	c.postAfter(1600*time.Millisecond, func() {
-		c.state.NetCopiedHost = false
-		c.wake.Invalidate()
+	_ = vapp.SetClipboardText(hHost)
+	h.state.NetCopiedHost = true
+	h.state.NetMsg = "已复制本机节点名 " + hHost
+	h.state.NetMsgOK = true
+	h.postAfter(1600*time.Millisecond, func() {
+		h.state.NetCopiedHost = false
+		h.invalidate()
 	})
 }
 
-func (c *Controller) copyOrFetchLoginURLAsync() {
-	if u := strings.TrimSpace(c.state.LoginURL); u != "" {
+func (h *SettingsHost) copyOrFetchLoginURLAsync() {
+	if u := strings.TrimSpace(h.state.LoginURL); u != "" {
 		_ = vapp.SetClipboardText(u)
-		c.state.NetCopiedLogin = true
-		c.state.NetMsg = "已复制登录链接"
-		c.state.NetMsgOK = true
-		c.postAfter(1600*time.Millisecond, func() {
-			c.state.NetCopiedLogin = false
-			c.wake.Invalidate()
+		h.state.NetCopiedLogin = true
+		h.state.NetMsg = "已复制登录链接"
+		h.state.NetMsgOK = true
+		h.postAfter(1600*time.Millisecond, func() {
+			h.state.NetCopiedLogin = false
+			h.invalidate()
 		})
 		return
 	}
+	if h.svc == nil {
+		return
+	}
 	go func() {
-		url, err := c.svc.StartTailscaleLogin(false)
-		c.postUI(func() {
+		url, err := h.svc.StartTailscaleLogin(false)
+		h.post(func() {
 			if err != nil {
-				c.state.NetMsg = err.Error()
-				c.state.NetMsgOK = false
+				h.state.NetMsg = err.Error()
+				h.state.NetMsgOK = false
 			} else if strings.TrimSpace(url) == "" {
-				c.state.NetMsg = "暂未获取到登录链接，请稍后重试"
-				c.state.NetMsgOK = false
+				h.state.NetMsg = "暂未获取到登录链接，请稍后重试"
+				h.state.NetMsgOK = false
 			} else {
-				c.state.LoginURL = url
+				h.state.LoginURL = url
+				if h.onLoginURL != nil {
+					h.onLoginURL(url)
+				}
 				_ = vapp.SetClipboardText(url)
-				c.state.NetCopiedLogin = true
-				c.state.NetMsg = "已复制登录链接"
-				c.state.NetMsgOK = true
-				c.postAfter(1600*time.Millisecond, func() {
-					c.state.NetCopiedLogin = false
-					c.wake.Invalidate()
+				h.state.NetCopiedLogin = true
+				h.state.NetMsg = "已复制登录链接"
+				h.state.NetMsgOK = true
+				h.postAfter(1600*time.Millisecond, func() {
+					h.state.NetCopiedLogin = false
+					h.invalidate()
 				})
 			}
-			c.wake.Invalidate()
+			h.invalidate()
 		})
 	}()
 }
 
-func (c *Controller) refreshNetworkPeersAsync() {
-	if c.state.Refreshing {
+func (h *SettingsHost) startTailscaleLoginAsync() {
+	if h.svc == nil {
 		return
 	}
-	c.state.Refreshing = true
 	go func() {
-		snap, err := c.svc.RefreshMesh()
-		c.postUI(func() {
-			c.state.Refreshing = false
+		url, err := h.svc.StartTailscaleLogin(true)
+		h.post(func() {
 			if err != nil {
-				c.state.NetMsg = err.Error()
-				c.state.NetMsgOK = false
-			} else if snap != nil {
-				c.applySnapshotOnUI(snap)
-			}
-			c.wake.Invalidate()
-		})
-	}()
-}
-
-func (c *Controller) logoutTailscaleAsync() {
-	if c.state.NetLoggingOut {
-		return
-	}
-	c.state.NetLoggingOut = true
-	c.state.NetMsg = ""
-	go func() {
-		err := c.svc.LogoutTailscale()
-		snap, _ := c.svc.GetMeshSnapshot()
-		c.postUI(func() {
-			c.state.NetLoggingOut = false
-			if err != nil {
-				c.state.NetMsg = "退出组网账号失败：" + err.Error()
-				c.state.NetMsgOK = false
-			} else {
-				c.state.LoginURL = ""
-				if snap != nil {
-					c.applySnapshotOnUI(snap)
+				h.state.NetMsg = err.Error()
+				h.state.NetMsgOK = false
+				if h.onError != nil {
+					h.onError(err.Error())
 				}
-				c.state.NetMsg = "已退出原组网账号，点击「一键浏览器登录」即可登录新账号"
-				c.state.NetMsgOK = true
+			} else if url != "" {
+				h.state.LoginURL = url
+				h.state.NetMsg = "已打开浏览器登录，完成后将自动在线"
+				h.state.NetMsgOK = true
+				if h.onLoginURL != nil {
+					h.onLoginURL(url)
+				}
 			}
-			c.wake.Invalidate()
+			h.invalidate()
 		})
 	}()
 }
 
-func (c *Controller) saveNetworkConfigAsync() {
-	if c.state.NetSaving {
+func (h *SettingsHost) logoutTailscaleAsync() {
+	if h.svc == nil || h.state.NetLoggingOut {
 		return
 	}
-	c.state.NetSaving = true
-	c.state.NetMsg = ""
-
-	ownerLabel := strings.TrimSpace(c.state.NetOwnerLabel)
-	netIn := emapp.NetworkConfigInput{
-		OwnerLabel:                 &ownerLabel,
-		UpstreamAIProxyURL:         strings.TrimSpace(c.state.NetUpstreamProxy),
-		EnterpriseMeshProxyURL:     strings.TrimSpace(c.state.NetMeshProxy),
-		TailscaleAuthKey:           strings.TrimSpace(c.state.NetAuthKey),
-		TailscaleControlURL:        strings.TrimSpace(c.state.NetControlURL),
-		LocalGatewayAPIKey:         strings.TrimSpace(c.state.NetLocalAPIKey),
-		AllowCrossProtocolFallback: c.state.NetCrossProto,
-	}
-
+	h.state.NetLoggingOut = true
+	h.state.NetMsg = ""
 	go func() {
-		err := c.svc.UpdateNetworkConfig(netIn)
-		snap, _ := c.svc.GetMeshSnapshot()
-		c.postUI(func() {
-			c.state.NetSaving = false
+		err := h.svc.LogoutTailscale()
+		snap, _ := h.svc.GetMeshSnapshot()
+		h.post(func() {
+			h.state.NetLoggingOut = false
 			if err != nil {
-				c.state.NetMsg = err.Error()
-				c.state.NetMsgOK = false
+				h.state.NetMsg = "退出组网账号失败：" + err.Error()
+				h.state.NetMsgOK = false
+				if h.onError != nil {
+					h.onError(err.Error())
+				}
 			} else {
-				c.state.NetMsg = "配置已热更新并保存"
-				c.state.NetMsgOK = true
+				h.state.LoginURL = ""
+				if h.onLoginURL != nil {
+					h.onLoginURL("")
+				}
+				if snap != nil {
+					h.handleSnapshotOnUI(snap)
+				}
+				h.state.NetMsg = "已退出原组网账号，点击「一键浏览器登录」即可登录新账号"
+				h.state.NetMsgOK = true
+			}
+			h.invalidate()
+		})
+	}()
+}
+
+func (h *SettingsHost) togglePeerBlockAsync(node quota.PeerNode) {
+	if h.svc == nil {
+		return
+	}
+	go func() {
+		err := h.svc.SetPeerBlocked(node.NodeID, !node.IsBlocked)
+		snap, _ := h.svc.GetMeshSnapshot()
+		h.post(func() {
+			if err != nil {
+				h.state.NetMsg = err.Error()
+				h.state.NetMsgOK = false
+				if h.onError != nil {
+					h.onError(err.Error())
+				}
+				h.invalidate()
+				return
 			}
 			if snap != nil {
-				c.applySnapshotOnUI(snap)
+				h.handleSnapshotOnUI(snap)
+			} else {
+				h.invalidate()
 			}
-			c.wake.Invalidate()
 		})
 	}()
 }
 
-func resolveNetworkPeerName(p quota.PeerNode, snapAliases, cfgAliases map[string]string) string {
-	if snapAliases != nil {
-		if a := strings.TrimSpace(snapAliases[p.NodeID]); a != "" {
-			return a
-		}
+func (h *SettingsHost) refreshNetworkPeersAsync() {
+	if h.svc == nil || h.state.NetRefreshing {
+		return
 	}
-	if cfgAliases != nil {
-		if a := strings.TrimSpace(cfgAliases[p.NodeID]); a != "" {
-			return a
-		}
-	}
-	if a := strings.TrimSpace(p.Alias); a != "" {
-		return a
-	}
-	if p.Status != nil {
-		if l := strings.TrimSpace(p.Status.OwnerLabel); l != "" {
-			return l
-		}
-	}
-	if h := strings.TrimSpace(p.Hostname); h != "" {
-		return h
-	}
-	return p.NodeID
+	h.state.NetRefreshing = true
+	go func() {
+		snap, err := h.svc.RefreshMesh()
+		h.post(func() {
+			h.state.NetRefreshing = false
+			if err != nil {
+				h.state.NetMsg = err.Error()
+				h.state.NetMsgOK = false
+				h.invalidate()
+				return
+			}
+			if snap != nil {
+				h.handleSnapshotOnUI(snap)
+			} else {
+				h.invalidate()
+			}
+		})
+	}()
 }
 
-func (c *Controller) advancedNetworkConfiguredCount() int {
+func (h *SettingsHost) saveNetworkConfigAsync() {
+	if h.svc == nil || h.state.NetSaving {
+		return
+	}
+	h.state.NetSaving = true
+	h.state.NetMsg = ""
+
+	ownerLabel := strings.TrimSpace(h.state.NetOwnerLabel)
+	netIn := emapp.NetworkConfigInput{
+		OwnerLabel:                 &ownerLabel,
+		UpstreamAIProxyURL:         strings.TrimSpace(h.state.NetUpstreamProxy),
+		EnterpriseMeshProxyURL:     strings.TrimSpace(h.state.NetMeshProxy),
+		TailscaleAuthKey:           strings.TrimSpace(h.state.NetAuthKey),
+		TailscaleControlURL:        strings.TrimSpace(h.state.NetControlURL),
+		LocalGatewayAPIKey:         strings.TrimSpace(h.state.NetLocalAPIKey),
+		AllowCrossProtocolFallback: h.state.NetCrossProto,
+	}
+
+	go func() {
+		err := h.svc.UpdateNetworkConfig(netIn)
+		snap, _ := h.svc.GetMeshSnapshot()
+		h.post(func() {
+			h.state.NetSaving = false
+			if err != nil {
+				h.state.NetMsg = err.Error()
+				h.state.NetMsgOK = false
+			} else {
+				h.state.NetMsg = "配置已热更新并保存"
+				h.state.NetMsgOK = true
+			}
+			if snap != nil {
+				h.handleSnapshotOnUI(snap)
+			} else {
+				h.invalidate()
+			}
+		})
+	}()
+}
+
+func (h *SettingsHost) advancedNetworkConfiguredCount() int {
 	n := 0
 	for _, v := range []string{
-		c.state.NetUpstreamProxy,
-		c.state.NetMeshProxy,
-		c.state.NetControlURL,
-		c.state.NetAuthKey,
-		c.state.NetLocalAPIKey,
+		h.state.NetUpstreamProxy,
+		h.state.NetMeshProxy,
+		h.state.NetControlURL,
+		h.state.NetAuthKey,
+		h.state.NetLocalAPIKey,
 	} {
 		if strings.TrimSpace(v) != "" {
 			n++
@@ -206,39 +250,33 @@ func (c *Controller) advancedNetworkConfiguredCount() int {
 	return n
 }
 
-func (c *Controller) renderNetworkView(pal EmberPalette) {
-	snap := c.state.Snapshot
+func (h *SettingsHost) renderNetworkBody(pal EmberPalette) {
+	snap := h.state.Snapshot
 
-	ui.Column().Fill().Background(pal.BgCanvas).Children(func() {
-		c.renderDrawerHeader(pal, "远程设备连接", func() {
-			c.state.Drawer = DrawerNone
-		})
+	ui.Scroll().Grow(1).FillWidth().Children(func() {
+		ui.Column().FillWidth().Pad(14).Gap(10).Children(func() {
+			if h.state.NetMsg != "" {
+				FeedbackBanner(pal, h.state.NetMsgOK, h.state.NetMsg, func() {
+					h.state.NetMsg = ""
+				})
+			}
 
-		ui.Scroll().Grow(1).FillWidth().Children(func() {
-			ui.Column().FillWidth().Pad(14).Gap(10).Children(func() {
-				if c.state.NetMsg != "" {
-					FeedbackBanner(pal, c.state.NetMsgOK, c.state.NetMsg, func() {
-						c.state.NetMsg = ""
-					})
-				}
+			// Card 1: Mesh Status, Self Identity & Connected Peers
+			h.renderNetworkStatusCard(pal, snap)
 
-				// Card 1: Mesh Status, Self Identity & Connected Peers
-				c.renderNetworkStatusCard(pal, snap)
+			// Card 2: Zero-Secret Two-Way Connection Guide
+			h.renderNetworkGuideCard(pal, snap)
 
-				// Card 2: Zero-Secret Two-Way Connection Guide
-				c.renderNetworkGuideCard(pal, snap)
+			// Card 3: General Preferences
+			h.renderNetworkPrefsCard(pal)
 
-				// Card 3: General Preferences
-				c.renderNetworkPrefsCard(pal)
-
-				// Card 4: Collapsed-by-default Advanced Network & Private Deployment
-				c.renderNetworkAdvancedCard(pal)
-			})
+			// Card 4: Collapsed-by-default Advanced Network & Private Deployment
+			h.renderNetworkAdvancedCard(pal)
 		})
 	})
 }
 
-func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshSnapshot) {
+func (h *SettingsHost) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshSnapshot) {
 	ui.Column().FillWidth().Pad(12).Gap(10).Radius(10).
 		Background(pal.SurfaceCard).Border(1, pal.BorderCard).
 		Children(func() {
@@ -259,11 +297,11 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 						ui.Text("一键浏览器登录").FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.PrimaryBtnFg)
 					})
 					if loginBtn.Clicked() {
-						c.startTailscaleLoginAsync()
+						h.startTailscaleLoginAsync()
 					}
 
 					cpLbl := "复制登录链接"
-					if c.state.NetCopiedLogin {
+					if h.state.NetCopiedLogin {
 						cpLbl = "已复制链接"
 					}
 					copyBtn := ui.Row().Height(28).PadX(10).Center().Radius(7).
@@ -275,7 +313,7 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 							StateFrom(copyBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
 					})
 					if copyBtn.Clicked() {
-						c.copyOrFetchLoginURLAsync()
+						h.copyOrFetchLoginURLAsync()
 					}
 				})
 				return
@@ -302,14 +340,14 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 						ui.Text(selfHost).FontSize(11).MonoFace(CodeMonoFace()).Color(pal.TextPrimary).Ellipsis()
 						cpIc := IconCopy
 						cpCol := pal.TextMuted
-						if c.state.NetCopiedHost {
+						if h.state.NetCopiedHost {
 							cpIc = IconCheck
 							cpCol = pal.EmeraldText
 						}
 						ui.Icon(cpIc).Size(10.5, 10.5).Color(cpCol).Shrink(0)
 					})
 					if hostBadge.Clicked() {
-						c.copyHostBadge(selfHost)
+						h.copyHostBadge(selfHost)
 					}
 
 					if selfIP != "" {
@@ -318,7 +356,7 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 				})
 
 				refLbl := "刷新"
-				if c.state.Refreshing {
+				if h.state.NetRefreshing {
 					refLbl = "刷新中"
 				}
 				refBtn := ui.Row().Height(22).PadX(7).Radius(5).Items(ui.Center).Gap(4).Shrink(0).
@@ -326,7 +364,7 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 					Hit(ui.ID(), "刷新远程设备").
 					Tooltip("探测远程设备状态与链路延迟").
 					Hover(ui.Look{}.Background(pal.SurfaceHover))
-				if c.state.Refreshing {
+				if h.state.NetRefreshing {
 					refBtn.Opacity(0.5)
 				}
 				refBtn.Children(func() {
@@ -334,8 +372,8 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 					ui.Text(refLbl).FontSize(11).Color(pal.TextSecondary).
 						StateFrom(refBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
 				})
-				if refBtn.Clicked() && !c.state.Refreshing {
-					c.refreshNetworkPeersAsync()
+				if refBtn.Clicked() && !h.state.NetRefreshing {
+					h.refreshNetworkPeersAsync()
 				}
 			})
 
@@ -351,12 +389,12 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 				})
 
 				outLbl := "切换账号"
-				if c.state.NetLoggingOut {
+				if h.state.NetLoggingOut {
 					outLbl = "退出中…"
 				}
 				outBtn := ui.Row().Height(22).PadX(8).Radius(5).Center().Shrink(0).
 					Background(pal.SurfaceSubtle).Border(1, pal.BorderSubtle)
-				if c.state.NetLoggingOut {
+				if h.state.NetLoggingOut {
 					outBtn.Opacity(0.5).HitWith(ui.ID(), "切换组网账号", gfx.HitOptions{Disabled: true})
 				} else {
 					outBtn.Hit(ui.ID(), "切换组网账号").
@@ -367,22 +405,22 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 					ui.Text(outLbl).FontSize(11).Color(pal.TextSecondary).
 						StateFrom(outBtn).Hover(ui.Look{}.Color(pal.TextPrimary))
 				})
-				if outBtn.Clicked() && !c.state.NetLoggingOut {
-					c.logoutTailscaleAsync()
+				if outBtn.Clicked() && !h.state.NetLoggingOut {
+					h.logoutTailscaleAsync()
 				}
 			})
 
 			// Inline Owner Label Row
 			ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 				ui.Text("本机名称").FontSize(11).Color(pal.TextSecondary).Shrink(0)
-				ui.TextField(&c.state.NetOwnerLabel, "节点备注名", "例如：家里主力台式机").Grow(1).FontSize(11.5)
+				ui.TextField(&h.state.NetOwnerLabel, "节点备注名", "例如：家里主力台式机").Grow(1).FontSize(11.5)
 				saveLbl := "保存"
-				if c.state.NetSaving {
+				if h.state.NetSaving {
 					saveLbl = "保存中"
 				}
 				saveBtn := ui.Row().Height(26).PadX(10).Center().Radius(6).Shrink(0).
 					Background(pal.PrimaryBtnBg)
-				if c.state.NetSaving {
+				if h.state.NetSaving {
 					saveBtn.Opacity(0.5).HitWith(ui.ID(), "保存本机名称", gfx.HitOptions{Disabled: true})
 				} else {
 					saveBtn.Hit(ui.ID(), "保存本机名称").Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
@@ -390,8 +428,8 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 				saveBtn.Children(func() {
 					ui.Text(saveLbl).FontSize(11).Weight(gfx.WeightMedium).Color(pal.PrimaryBtnFg)
 				})
-				if saveBtn.Clicked() && !c.state.NetSaving {
-					c.saveNetworkConfigAsync()
+				if saveBtn.Clicked() && !h.state.NetSaving {
+					h.saveNetworkConfigAsync()
 				}
 			})
 
@@ -404,14 +442,14 @@ func (c *Controller) renderNetworkStatusCard(pal EmberPalette, snap *emapp.MeshS
 				ui.Column().FillWidth().Gap(6).Children(func() {
 					for _, peer := range snap.Peers {
 						p := peer
-						c.renderNetworkPeerRow(pal, p, snap.NodeAliases)
+						h.renderNetworkPeerRow(pal, p, snap.NodeAliases)
 					}
 				})
 			}
 		})
 }
 
-func (c *Controller) renderNetworkPeerRow(pal EmberPalette, p quota.PeerNode, snapAliases map[string]string) {
+func (h *SettingsHost) renderNetworkPeerRow(pal EmberPalette, p quota.PeerNode, snapAliases map[string]string) {
 	dotCol := pal.ZincBar
 	if p.IsBlocked {
 		dotCol = pal.RoseBar
@@ -419,7 +457,7 @@ func (c *Controller) renderNetworkPeerRow(pal EmberPalette, p quota.PeerNode, sn
 		dotCol = pal.EmeraldBar
 	}
 
-	name := resolveNetworkPeerName(p, snapAliases, c.state.Config.NodeAliases)
+	name := ResolveNodeDisplayName(p, snapAliases, h.state.Config.NodeAliases)
 	roleLabel := "我的设备"
 	if p.IsPartner {
 		roleLabel = "好友共享"
@@ -456,13 +494,13 @@ func (c *Controller) renderNetworkPeerRow(pal EmberPalette, p quota.PeerNode, sn
 					ui.Text(blkLbl).FontSize(10.5).Weight(gfx.WeightMedium).Color(fg)
 				})
 				if blkBtn.Clicked() {
-					c.togglePeerBlockAsync(p)
+					h.togglePeerBlockAsync(p)
 				}
 			}
 		})
 }
 
-func (c *Controller) renderNetworkGuideCard(pal EmberPalette, snap *emapp.MeshSnapshot) {
+func (h *SettingsHost) renderNetworkGuideCard(pal EmberPalette, snap *emapp.MeshSnapshot) {
 	emHost := "em-<本机名>"
 	if snap != nil && strings.TrimSpace(snap.Self.Hostname) != "" {
 		emHost = strings.TrimSpace(snap.Self.Hostname)
@@ -493,7 +531,7 @@ func (c *Controller) renderNetworkGuideCard(pal EmberPalette, snap *emapp.MeshSn
 						ui.Text("打开 Tailscale 后台 ↗").FontSize(10.5).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
 					})
 					if adminBtn.Clicked() {
-						c.openExternalURL(tailscaleMachinesAdminURL)
+						h.openExternalURL(tailscaleMachinesAdminURL)
 					}
 				})
 
@@ -510,18 +548,18 @@ func (c *Controller) renderNetworkGuideCard(pal EmberPalette, snap *emapp.MeshSn
 		})
 }
 
-func (c *Controller) renderNetworkPrefsCard(pal EmberPalette) {
+func (h *SettingsHost) renderNetworkPrefsCard(pal EmberPalette) {
 	ui.Column().FillWidth().Pad(12).Gap(10).Radius(10).
 		Background(pal.SurfaceCard).Border(1, pal.BorderCard).
 		Children(func() {
 			ui.Column().FillWidth().Gap(5).Children(func() {
 				ui.Text("界面外观").FontSize(11).Color(pal.TextSecondary)
-				if nextTheme, ok := SegmentedBar(pal, c.state.Config.ThemeMode, []SegmentOption[config.ThemeMode]{
+				if nextTheme, ok := SegmentedBar(pal, h.state.Config.ThemeMode, []SegmentOption[config.ThemeMode]{
 					{ID: config.ThemeModeSystem, Label: "跟随系统"},
 					{ID: config.ThemeModeLight, Label: "浅色模式"},
 					{ID: config.ThemeModeDark, Label: "深色模式"},
 				}); ok {
-					c.setThemeAsync(nextTheme)
+					h.setThemeAsync(nextTheme)
 				}
 			})
 
@@ -532,19 +570,19 @@ func (c *Controller) renderNetworkPrefsCard(pal EmberPalette) {
 					ui.Text("同渠道耗尽时允许跨渠道兜底").FontSize(11).Weight(gfx.WeightMedium).Color(pal.TextPrimary)
 					ui.Text("例如 Codex 耗尽时自动回退至其他可用渠道").FontSize(10).Color(pal.TextMuted)
 				})
-				ui.Switch(&c.state.NetCrossProto, "允许跨渠道兜底")
+				ui.Switch(&h.state.NetCrossProto, "允许跨渠道兜底")
 			})
-			if c.state.NetCrossProto != c.state.NetCrossProtoLast && !c.state.NetSaving {
-				c.state.NetCrossProtoLast = c.state.NetCrossProto
-				c.saveNetworkConfigAsync()
+			if h.state.NetCrossProto != h.state.NetCrossProtoLast && !h.state.NetSaving {
+				h.state.NetCrossProtoLast = h.state.NetCrossProto
+				h.saveNetworkConfigAsync()
 			}
 		})
 }
 
-func (c *Controller) renderNetworkAdvancedCard(pal EmberPalette) {
-	advCount := c.advancedNetworkConfiguredCount()
+func (h *SettingsHost) renderNetworkAdvancedCard(pal EmberPalette) {
+	advCount := h.advancedNetworkConfiguredCount()
 	chev := IconChevronRight
-	if c.state.NetShowAdvanced {
+	if h.state.NetShowAdvanced {
 		chev = IconChevronDown
 	}
 
@@ -568,10 +606,10 @@ func (c *Controller) renderNetworkAdvancedCard(pal EmberPalette) {
 				ui.Icon(chev).Size(12, 12).Color(pal.TextMuted).Shrink(0)
 			})
 			if headerBtn.Clicked() {
-				c.state.NetShowAdvanced = !c.state.NetShowAdvanced
+				h.state.NetShowAdvanced = !h.state.NetShowAdvanced
 			}
 
-			if !c.state.NetShowAdvanced {
+			if !h.state.NetShowAdvanced {
 				return
 			}
 
@@ -579,41 +617,41 @@ func (c *Controller) renderNetworkAdvancedCard(pal EmberPalette) {
 			ui.Column().FillWidth().Pad(12).Gap(10).Children(func() {
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("AI 出站代理（仅用于海外模型 API）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NetUpstreamProxy, "AI 出站代理", "socks5://127.0.0.1:7890（留空直连）").
+					ui.TextField(&h.state.NetUpstreamProxy, "AI 出站代理", "socks5://127.0.0.1:7890（留空直连）").
 						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("内网组网代理（可选，受限办公网连 DERP）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NetMeshProxy, "内网组网代理", "留空默认国内直连（自动隔离系统代理）").
+					ui.TextField(&h.state.NetMeshProxy, "内网组网代理", "留空默认国内直连（自动隔离系统代理）").
 						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("Control URL（可选，私有 Headscale）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NetControlURL, "Control URL", "默认官方控制面（修改需重启）").
+					ui.TextField(&h.state.NetControlURL, "Control URL", "默认官方控制面（修改需重启）").
 						FillWidth().MonoFace(CodeMonoFace()).FontSize(11)
 				})
 
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("Tailscale AuthKey（可选）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NetAuthKey, "Tailscale AuthKey", "tskey-auth-...（修改需重启）").
+					ui.TextField(&h.state.NetAuthKey, "Tailscale AuthKey", "tskey-auth-...（修改需重启）").
 						FillWidth().MonoFace(CodeMonoFace()).FontSize(11).Secure()
 				})
 
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					ui.Text("本地网关鉴权密钥（可选）").FontSize(11).Color(pal.TextSecondary)
-					ui.TextField(&c.state.NetLocalAPIKey, "本地网关鉴权密钥", "留空则本机 127.0.0.1 免密接入").
+					ui.TextField(&h.state.NetLocalAPIKey, "本地网关鉴权密钥", "留空则本机 127.0.0.1 免密接入").
 						FillWidth().MonoFace(CodeMonoFace()).FontSize(11).Secure()
 				})
 
 				saveLbl := "保存高级设置"
-				if c.state.NetSaving {
+				if h.state.NetSaving {
 					saveLbl = "保存中..."
 				}
 				saveBtn := ui.Row().FillWidth().Height(28).Center().Radius(7).
 					Background(pal.PrimaryBtnBg)
-				if c.state.NetSaving {
+				if h.state.NetSaving {
 					saveBtn.Opacity(0.5).HitWith(ui.ID(), "保存高级网络设置", gfx.HitOptions{Disabled: true})
 				} else {
 					saveBtn.Hit(ui.ID(), "保存高级网络设置").Hover(ui.Look{}.Background(pal.PrimaryBtnHoverBg))
@@ -621,8 +659,8 @@ func (c *Controller) renderNetworkAdvancedCard(pal EmberPalette) {
 				saveBtn.Children(func() {
 					ui.Text(saveLbl).FontSize(11.5).Weight(gfx.WeightMedium).Color(pal.PrimaryBtnFg)
 				})
-				if saveBtn.Clicked() && !c.state.NetSaving {
-					c.saveNetworkConfigAsync()
+				if saveBtn.Clicked() && !h.state.NetSaving {
+					h.saveNetworkConfigAsync()
 				}
 			})
 		})
