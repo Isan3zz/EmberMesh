@@ -61,8 +61,9 @@ type StudioController struct {
 	st    *store.Store
 	hooks StudioHooks
 
-	diffPanel *DiffPanelState
-	termPanel *TerminalPanelState
+	diffPanel  *DiffPanelState
+	rightPanel *RightInspectorState
+	termPanel  *TerminalPanelState
 
 	vivaApp        *vapp.Application
 	window         *vapp.Window
@@ -259,35 +260,19 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 	c.snapSlot = c.delivery.NewLatest()
 	c.streamSlot = c.delivery.NewLatest()
 
-	// When wired via domain.StudioBackend, StudioController owns DiffPanelState and TerminalPanelState
-	// directly so internal/workbench stays free of UI imports and repaints route via InvalidateUI().
-	if backend := hooks.Backend; backend != nil {
-		if hooks.RenderDiffPane == nil {
-			c.diffPanel = NewDiffPanelState()
-			c.diffPanel.OnRevertHunk = backend.RevertWorkingHunk
-			c.diffPanel.OnRevertHunkByLines = backend.RevertWorkingHunkByLines
-			c.diffPanel.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
-				switch action {
-				case "commit":
-					return backend.QuickGitCommit(workDir, commitMsg)
-				case "merge":
-					return backend.QuickGitMergeBack(workDir, baseBranch)
-				default:
-					return fmt.Errorf("unsupported git action: %s", action)
+	// Own DiffPanelState / RightInspectorState (unless RenderDiffPane is overridden) and
+	// TerminalPanelState (when wired via domain.StudioBackend).
+	c.initRightInspector(prefs)
+	if backend := hooks.Backend; backend != nil && hooks.RenderTerminalPane == nil {
+		c.termPanel = NewTerminalPanelState(
+			func() string {
+				if c.br != nil && c.br.GatewayBaseURL() != "" {
+					return c.br.GatewayBaseURL()
 				}
-			}
-		}
-		if hooks.RenderTerminalPane == nil {
-			c.termPanel = NewTerminalPanelState(
-				func() string {
-					if c.br != nil && c.br.GatewayBaseURL() != "" {
-						return c.br.GatewayBaseURL()
-					}
-					return "http://127.0.0.1:17890"
-				},
-				c.InvalidateUI,
-			)
-		}
+				return "http://127.0.0.1:17890"
+			},
+			c.InvalidateUI,
+		)
 	}
 
 	// Ensure ActiveThreadID exists and belongs to an enabled Agent; otherwise open Direct New Chat Draft.
@@ -307,6 +292,7 @@ func NewStudioController(br bridge.Bridge, st *store.Store, hooks StudioHooks) *
 
 	// Default draft project & model.
 	c.initDraftDefaults()
+	c.syncRightInspectorWorkspace()
 	c.recomputeTheme()
 
 	oauthCtrl := emui.NewOAuthFlowController(br, c.postUI)
@@ -384,12 +370,282 @@ func (c *StudioController) initDraftDefaults() {
 	}
 }
 
+func (c *StudioController) initRightInspector(prefs store.StudioPreferences) {
+	if c.hooks.RenderDiffPane != nil {
+		return
+	}
+	c.diffPanel = NewDiffPanelState()
+	if backend := c.hooks.Backend; backend != nil {
+		c.diffPanel.OnRevertHunk = backend.RevertWorkingHunk
+		c.diffPanel.OnRevertHunkByLines = backend.RevertWorkingHunkByLines
+		c.diffPanel.OnQuickGit = func(action, workDir, baseBranch, commitMsg string) error {
+			switch action {
+			case "commit":
+				return backend.QuickGitCommit(workDir, commitMsg)
+			case "merge":
+				return backend.QuickGitMergeBack(workDir, baseBranch)
+			default:
+				return fmt.Errorf("unsupported git action: %s", action)
+			}
+		}
+	}
+	c.rightPanel = NewRightInspectorState(c.diffPanel, RightPanelTab(prefs.RightPanelTab), RightInspectorCallbacks{
+		OnTabChanged: func(_ RightPanelTab) {
+			c.persistLayoutPrefs()
+		},
+		OnAttachFile:     c.attachWorkspaceRelPath,
+		OnInsertPath:     c.insertWorkspaceRelPath,
+		OnCopyPath:       c.copyWorkspaceRelPath,
+		OnOpenExternal:   c.openWorkspaceRelPathExternal,
+		OnRevealInFolder: c.revealWorkspaceRelPath,
+		OnReviewComment:  c.handleReviewComment,
+		OnToast: func(ok bool, msg string) {
+			c.state.ToastOK = ok
+			c.state.ToastText = msg
+		},
+	})
+}
+
+func (c *StudioController) handleReviewComment(formatted string, sendNow bool) {
+	comment := strings.TrimSpace(formatted)
+	if comment == "" {
+		return
+	}
+	if strings.TrimSpace(c.state.Composer.Text) == "" {
+		c.state.Composer.Text = comment
+	} else {
+		c.state.Composer.Text = strings.TrimRight(c.state.Composer.Text, " \t\r\n") + "\n\n" + comment
+	}
+
+	th := c.state.activeThread()
+	running := th != nil && c.state.RunningThreads[th.ID]
+	switch {
+	case sendNow && !running:
+		c.sendComposerMessage()
+	case sendNow && running:
+		c.state.ToastOK = true
+		c.state.ToastText = "当前会话推理中，评审意见已填入输入框"
+	default:
+		c.state.ToastOK = true
+		c.state.ToastText = "已回填评审意见到输入框"
+	}
+	c.wake.Invalidate()
+}
+
+func extractLastTurnModifiedFiles(workDir string, msgs []*ChatMessage) []string {
+	wd := strings.TrimSpace(workDir)
+	if wd == "" || len(msgs) == 0 {
+		return nil
+	}
+	var latest *ChatMessage
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && msgs[i].Role == "assistant" {
+			latest = msgs[i]
+			break
+		}
+	}
+	if latest == nil {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	var paths []string
+	collectTool := func(tool *ToolCardItem) {
+		if tool == nil || tool.IsError {
+			return
+		}
+		kind := resolvedToolKind(tool, tool.InputSummary, tool.RawInput)
+		if kind != "edit" && kind != "write" {
+			return
+		}
+		rel, _, ok := worktree.ResolveToolFilePath(wd, tool.InputSummary, tool.RawInput)
+		if !ok {
+			return
+		}
+		norm := normalizeDiffRelPath(rel)
+		if norm == "" {
+			return
+		}
+		if _, dup := seen[norm]; dup {
+			return
+		}
+		seen[norm] = struct{}{}
+		paths = append(paths, norm)
+	}
+
+	for i := range latest.Segments {
+		if latest.Segments[i].Kind != SegmentTools {
+			continue
+		}
+		for j := range latest.Segments[i].Tools {
+			collectTool(&latest.Segments[i].Tools[j])
+		}
+	}
+	for i := range latest.Tools {
+		collectTool(&latest.Tools[i])
+	}
+	return paths
+}
+
+func (c *StudioController) syncRightInspectorLastTurnFiles() {
+	if c.rightPanel == nil {
+		return
+	}
+	th := c.state.activeThread()
+	if th == nil || strings.TrimSpace(th.WorkDir) == "" {
+		c.rightPanel.SetLastTurnFiles(nil, c.InvalidateUI)
+		return
+	}
+	paths := extractLastTurnModifiedFiles(th.WorkDir, c.state.MessagesByThread[th.ID])
+	c.rightPanel.SetLastTurnFiles(paths, c.InvalidateUI)
+}
+
+func (c *StudioController) activeRightWorkspaceContext() RightWorkspaceContext {
+	if th := c.state.activeThread(); th != nil {
+		return RightWorkspaceContext{
+			ThreadID:      th.ID,
+			WorkDir:       th.WorkDir,
+			BaseBranch:    th.BaseBranch,
+			WorkspaceMode: th.WorkspaceMode,
+			IsDraft:       false,
+		}
+	}
+	if proj, ok := c.state.projectByID(c.state.Draft.ProjectID); ok {
+		return RightWorkspaceContext{
+			WorkDir:       proj.Path,
+			BaseBranch:    c.state.Draft.BaseBranch,
+			WorkspaceMode: store.WorkspaceModeDirect,
+			IsDraft:       true,
+		}
+	}
+	return RightWorkspaceContext{}
+}
+
+func (c *StudioController) syncRightInspectorWorkspace() {
+	if c.rightPanel == nil {
+		return
+	}
+	c.rightPanel.SetWorkspace(c.activeRightWorkspaceContext(), c.InvalidateUI)
+	c.syncRightInspectorLastTurnFiles()
+}
+
+func (c *StudioController) openWorkspaceFileInInspector(relPath string, line int, preferDiff bool) {
+	if c.rightPanel == nil {
+		return
+	}
+	wantCtx := c.activeRightWorkspaceContext()
+	if c.rightPanel.ctx.WorkDir != wantCtx.WorkDir || c.rightPanel.ctx.ThreadID != wantCtx.ThreadID {
+		c.rightPanel.SetWorkspace(wantCtx, c.InvalidateUI)
+		c.syncRightInspectorLastTurnFiles()
+	}
+	if !c.state.Panels.DiffOpen {
+		c.state.Panels.DiffOpen = true
+		c.persistLayoutPrefs()
+	}
+	if preferDiff {
+		c.rightPanel.OpenDiffOrFile(relPath, line, c.InvalidateUI)
+	} else {
+		c.rightPanel.OpenFile(relPath, line, false, c.InvalidateUI)
+	}
+	c.wake.Invalidate()
+}
+
+func (c *StudioController) attachWorkspaceRelPath(relPath string) {
+	wd := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	if wd == "" {
+		return
+	}
+	absPath, _, err := worktree.ResolveWorkspacePath(wd, relPath)
+	if err != nil {
+		c.state.ToastOK = false
+		c.state.ToastText = err.Error()
+		return
+	}
+	c.addComposerAttachmentsAsync([]string{absPath}, false, false)
+}
+
+func (c *StudioController) insertWorkspaceRelPath(relPath string) {
+	clean := normalizeDiffRelPath(relPath)
+	if clean == "" {
+		return
+	}
+	token := "@" + clean
+	cur := c.state.Composer.Text
+	switch {
+	case cur == "":
+		c.state.Composer.Text = token
+	case strings.HasSuffix(cur, " ") || strings.HasSuffix(cur, "\n") || strings.HasSuffix(cur, "\t"):
+		c.state.Composer.Text = cur + token
+	default:
+		c.state.Composer.Text = cur + " " + token
+	}
+	c.state.ToastOK = true
+	c.state.ToastText = "已插入路径: " + token
+}
+
+func (c *StudioController) copyWorkspaceRelPath(relPath string) {
+	clean := normalizeDiffRelPath(relPath)
+	if clean == "" {
+		return
+	}
+	if err := vapp.SetClipboardText(clean); err != nil {
+		c.state.ToastOK = false
+		c.state.ToastText = "复制路径失败: " + err.Error()
+		return
+	}
+	c.state.ToastOK = true
+	c.state.ToastText = "已复制路径: " + clean
+}
+
+func (c *StudioController) openWorkspaceRelPathExternal(relPath string, line int) {
+	wd := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	if wd == "" {
+		return
+	}
+	absPath, _, err := worktree.ResolveWorkspacePath(wd, relPath)
+	if err != nil {
+		c.state.ToastOK = false
+		c.state.ToastText = err.Error()
+		return
+	}
+	go func() {
+		if openErr := worktree.OpenInEditor("", wd, absPath, line); openErr != nil {
+			c.postUI(func() {
+				c.state.ToastOK = false
+				c.state.ToastText = "打开外部编辑器失败: " + openErr.Error()
+			})
+		}
+	}()
+}
+
+func (c *StudioController) revealWorkspaceRelPath(relPath string) {
+	wd := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	if wd == "" {
+		return
+	}
+	absPath, _, err := worktree.ResolveWorkspacePath(wd, relPath)
+	if err != nil {
+		c.state.ToastOK = false
+		c.state.ToastText = err.Error()
+		return
+	}
+	go func() {
+		if revErr := worktree.RevealInFileManager(absPath); revErr != nil {
+			c.postUI(func() {
+				c.state.ToastOK = false
+				c.state.ToastText = "在文件夹中显示失败: " + revErr.Error()
+			})
+		}
+	}()
+}
+
 func (c *StudioController) selectDraftProject(projectID string) {
 	c.state.Draft.ProjectID = projectID
 	proj, ok := c.state.projectByID(projectID)
 	if !ok {
 		c.state.Draft.AvailableBranches = nil
 		c.state.Draft.BaseBranch = ""
+		c.syncRightInspectorWorkspace()
 		return
 	}
 	c.applyDraftProjectWithBranches(proj, c.listProjectBranches(proj))
@@ -410,6 +666,7 @@ func (c *StudioController) applyDraftProjectWithBranches(proj store.Project, bra
 	} else if c.state.Draft.WorkspaceMode == "" {
 		c.state.Draft.WorkspaceMode = store.WorkspaceModeWorktree
 	}
+	c.syncRightInspectorWorkspace()
 }
 
 func (c *StudioController) listProjectBranches(proj store.Project) []string {
@@ -866,6 +1123,9 @@ func (c *StudioController) persistLayoutPrefs() {
 		p.TerminalHeight = termH
 		p.DiffOpen = c.state.Panels.DiffOpen
 		p.TerminalOpen = c.state.Panels.TerminalOpen
+		if c.rightPanel != nil {
+			p.RightPanelTab = string(c.rightPanel.ActiveTab())
+		}
 		p.AgentRailInitialized = c.state.AgentRailInitialized
 		p.EnabledAgentKinds = enabledCopy
 		p.AgentAccentColors = colorsCopy
@@ -884,6 +1144,9 @@ func (c *StudioController) Close() {
 
 	if c.state.AgentMgr.OAuth != nil {
 		c.state.AgentMgr.OAuth.Stop()
+	}
+	if c.rightPanel != nil {
+		c.rightPanel.Close()
 	}
 	if c.termPanel != nil {
 		c.termPanel.CloseAll()
@@ -923,10 +1186,23 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if isPrimaryShiftLetter(ev, 'f') && !c.hasBlockingModal() && c.rightPanel != nil {
+		c.state.Overlays.CloseAllPopovers()
+		if !c.state.Panels.DiffOpen {
+			c.state.Panels.DiffOpen = true
+			c.persistLayoutPrefs()
+		}
+		c.rightPanel.OpenSearch(c.InvalidateUI)
+		c.wake.Invalidate()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if ev.Key == gfx.KeyEnter && c.state.Overlays.RenamingThreadID != "" && !c.hasBlockingModal() {
 		c.commitRenameThread(c.state.Overlays.RenamingThreadID)
 		c.wake.Invalidate()
 		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if res := c.handleRightInspectorKey(ev); res.Handled {
+		return res
 	}
 	if ev.Key == gfx.KeyEscape {
 		if c.state.AgentMgr.ColorDlgOpen {
@@ -954,6 +1230,23 @@ func (c *StudioController) handleGlobalKey(ev gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	return gfx.EventResult{}
+}
+
+func (c *StudioController) handleRightInspectorKey(ev gfx.KeyEvent) gfx.EventResult {
+	if c.hasBlockingModal() || !c.state.Panels.DiffOpen || c.rightPanel == nil {
+		return gfx.EventResult{}
+	}
+	if ev.Key == gfx.KeyEscape && c.state.Overlays.HasOpenPopover() {
+		return gfx.EventResult{}
+	}
+	if !isPrimaryLetter(ev, 's') && !isPrimaryLetter(ev, 'f') && ev.Key != gfx.KeyEscape {
+		return gfx.EventResult{}
+	}
+	res := c.rightPanel.HandleKey(ev, c.InvalidateUI)
+	if res.Handled {
+		c.wake.Invalidate()
+	}
+	return res
 }
 
 func (c *StudioController) handleGlobalShortcut(ev gfx.KeyEvent) gfx.EventResult {
@@ -1005,6 +1298,7 @@ func (c *StudioController) switchAgent(agentKind string) {
 		c.state.Draft.Effort = ""
 	}
 	c.persistLayoutPrefs()
+	c.syncRightInspectorWorkspace()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -1020,6 +1314,7 @@ func (c *StudioController) openNewDraftChat(projectID string) {
 	}
 	c.state.ActiveThreadID = ""
 	c.state.Overlays.CloseAllPopovers()
+	c.syncRightInspectorWorkspace()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(nil)
 	}
@@ -1034,6 +1329,7 @@ func (c *StudioController) selectThread(threadID string) {
 	c.ensureThreadMessagesLoaded(threadID)
 	c.state.Overlays.CloseAllPopovers()
 	c.persistLayoutPrefs()
+	c.syncRightInspectorWorkspace()
 	if c.hooks.OnThreadSelected != nil {
 		c.hooks.OnThreadSelected(c.state.activeThread())
 	}
@@ -1542,6 +1838,7 @@ func (c *StudioController) sendComposerMessage() {
 					c.RefreshStoreData()
 					c.state.ActiveThreadID = th.ID
 					c.persistLayoutPrefs()
+					c.syncRightInspectorWorkspace()
 					if len(c.state.MessagesByThread[th.ID]) == 0 {
 						c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 							TurnID:      store.NewID("turn"),
@@ -1594,6 +1891,7 @@ func (c *StudioController) sendComposerMessage() {
 		c.state.Threads = append([]store.ThreadMeta{th}, c.state.Threads...)
 	}
 	c.state.ActiveThreadID = th.ID
+	c.syncRightInspectorWorkspace()
 	c.state.MessagesByThread[th.ID] = append(c.state.MessagesByThread[th.ID], &ChatMessage{
 		TurnID:      store.NewID("turn"),
 		Role:        "user",
@@ -1625,7 +1923,8 @@ func (c *StudioController) deleteThread(threadID string) {
 	if target == nil {
 		return
 	}
-	if c.state.ActiveThreadID == threadID {
+	wasActive := c.state.ActiveThreadID == threadID
+	if wasActive {
 		c.state.ActiveThreadID = ""
 	}
 	if c.state.Overlays.ThreadMenuID == threadID {
@@ -1642,6 +1941,9 @@ func (c *StudioController) deleteThread(threadID string) {
 	if c.st != nil {
 		_ = c.st.DeleteThread(threadID)
 		c.state.Threads = c.st.ListThreads("")
+	}
+	if wasActive {
+		c.syncRightInspectorWorkspace()
 	}
 	if c.termPanel != nil {
 		c.termPanel.CloseThread(threadID)

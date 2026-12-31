@@ -63,7 +63,7 @@ func (c *StudioController) renderTopBar(pal emui.EmberPalette) {
 					c.state.Panels.TerminalOpen = !c.state.Panels.TerminalOpen
 					c.persistLayoutPrefs()
 				}
-				if studioGhostIconBtn(sp, emui.IconPanelRight, 15, "切换变更审查面板", c.state.Panels.DiffOpen).Clicked() {
+				if studioGhostIconBtn(sp, emui.IconPanelRight, 15, "切换右侧工作区面板（变更 / 文件 / 搜索）", c.state.Panels.DiffOpen).Clicked() {
 					c.state.Panels.DiffOpen = !c.state.Panels.DiffOpen
 					c.persistLayoutPrefs()
 				}

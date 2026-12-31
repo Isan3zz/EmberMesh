@@ -90,6 +90,14 @@ type ToolCardItem struct {
 	DurationMs    int64     `json:"duration_ms,omitempty"`
 	StartedAt     time.Time `json:"-"`
 	Expanded      bool      `json:"-"`
+
+	// Cached workspace file resolution (UI-thread only; avoids per-frame os.Stat).
+	resolvedWorkDir string `json:"-"`
+	resolvedRelPath string `json:"-"`
+	resolvedLine    int    `json:"-"`
+	resolvedChecked bool   `json:"-"`
+	resolvedDone    bool   `json:"-"`
+	resolvedSig     string `json:"-"`
 }
 
 // PermissionCardItem represents an inline interactive tool approval card.
