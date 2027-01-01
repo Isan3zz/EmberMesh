@@ -92,12 +92,13 @@ type ToolCardItem struct {
 	Expanded      bool      `json:"-"`
 
 	// Cached workspace file resolution (UI-thread only; avoids per-frame os.Stat).
-	resolvedWorkDir string `json:"-"`
-	resolvedRelPath string `json:"-"`
-	resolvedLine    int    `json:"-"`
-	resolvedChecked bool   `json:"-"`
-	resolvedDone    bool   `json:"-"`
-	resolvedSig     string `json:"-"`
+	resolvedWorkDir  string `json:"-"`
+	resolvedRelPath  string `json:"-"`
+	resolvedLine     int    `json:"-"`
+	resolvedChecked  bool   `json:"-"`
+	resolvedDone     bool   `json:"-"`
+	resolvedIndexRev uint64 `json:"-"`
+	resolvedSig      string `json:"-"`
 }
 
 // PermissionCardItem represents an inline interactive tool approval card.
@@ -111,6 +112,8 @@ type PermissionCardItem struct {
 	Allowed       bool
 	Cancelled     bool
 	CancelReason  string
+
+	fileCache workspaceSingleFileCache
 }
 
 // QuotaAttributionBadge displays zero-pollution per-turn aggregated compute attribution.
@@ -145,6 +148,7 @@ type TurnSegment struct {
 	ToolsExpanded       bool            `json:"-"`
 
 	mdState *markdown.State
+	mdLinks markdownLinkCache
 }
 
 // ChatMessage represents one rendered turn block in the conversation stream.
@@ -172,7 +176,9 @@ type ChatMessage struct {
 	Streaming           bool
 	ExitBanner          string
 
-	mdState *markdown.State
+	mdState      *markdown.State
+	mdLinks      markdownLinkCache
+	userFileRefs userFileRefsCache
 }
 
 // SettingsTab selects which shared internal/ui settings panel is shown inside Studio's Settings dialog.

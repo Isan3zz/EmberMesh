@@ -14,6 +14,7 @@ import (
 	emui "embermesh/internal/ui"
 	"embermesh/internal/workbench/harness"
 	"embermesh/internal/workbench/store"
+	"embermesh/internal/workbench/worktree"
 )
 
 func formatAttachmentSize(size int64) string {
@@ -292,26 +293,52 @@ func (c *StudioController) renderComposerAttachments(sp StudioPalette) {
 	if len(c.state.Composer.Attachments) == 0 {
 		return
 	}
+	workDir := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	var index *worktree.WorkspaceFileIndex
+	var indexRev uint64
+	if workDir != "" {
+		index, indexRev = c.workspaceFileIndexFor(workDir)
+	}
 	var removePath string
 	ui.Flow().FillWidth().PadX(12).PadTop(10).PadBottom(2).Gap(6).Children(func() {
 		for _, item := range c.state.Composer.Attachments {
 			att := item
+			name := att.Name
+			if name == "" {
+				name = filepath.Base(att.Path)
+			}
+			relPath, canOpen := c.resolveCachedAttachmentRelPath(workDir, index, indexRev, att.Path)
 			icon := emui.IconFileText
 			iconCol := sp.Ink3
 			if att.Kind == "image" {
 				icon = emui.IconImage
 				iconCol = sp.AccSky
 			}
-			ui.Row().Height(26).MaxWidth(250).PadX(8).Radius(8).Items(ui.Center).Gap(5).
+			nameCol := sp.Ink1
+			if canOpen {
+				nameCol = sp.AccSky
+			}
+			ui.Row().Height(26).MaxWidth(250).PadX(4).Radius(8).Items(ui.Center).Gap(3).
 				Background(sp.BgPill).Border(1, sp.LineSubtle).
 				Children(func() {
-					ui.Icon(icon).Size(12, 12).Color(iconCol)
-					ui.Text(att.Name).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
-					if att.SizeBytes > 0 {
-						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
+					body := ui.Row().Height(20).PadX(4).Radius(6).Items(ui.Center).Gap(5).Clip()
+					if canOpen {
+						body.Hit(ui.ID(), "预览待发送附件 "+name).
+							Tooltip("在右侧面板查看 " + relPath).
+							Hover(ui.Look{}.Background(sp.BgHover))
+					}
+					body.Children(func() {
+						ui.Icon(icon).Size(12, 12).Color(iconCol).Shrink(0)
+						ui.Text(name).FontSize(11).Weight(gfx.WeightMedium).Color(nameCol).Ellipsis()
+						if att.SizeBytes > 0 {
+							ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
+						}
+					})
+					if canOpen && body.Clicked() {
+						c.openWorkspaceFileInInspector(relPath, 0, false)
 					}
 					rmBtn := ui.Row().Size(16, 16).Center().Radius(4).Shrink(0).
-						Hit(ui.ID(), "移除附件 "+att.Name).
+						Hit(ui.ID(), "移除附件 "+name).
 						Tooltip("移除附件").
 						Hover(ui.Look{}.Background(sp.BgHover))
 					rmBtn.Children(func() {
@@ -332,8 +359,15 @@ func (c *StudioController) renderMessageAttachments(sp StudioPalette, atts []har
 	if len(atts) == 0 {
 		return
 	}
+	workDir := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir)
+	var index *worktree.WorkspaceFileIndex
+	var indexRev uint64
+	if workDir != "" {
+		index, indexRev = c.workspaceFileIndexFor(workDir)
+	}
 	ui.Flow().Gap(6).Children(func() {
-		for _, att := range atts {
+		for _, item := range atts {
+			att := item
 			icon := emui.IconFileText
 			iconCol := sp.Ink3
 			if att.Kind == "image" {
@@ -344,15 +378,26 @@ func (c *StudioController) renderMessageAttachments(sp StudioPalette, atts []har
 			if name == "" {
 				name = filepath.Base(att.Path)
 			}
-			ui.Row().Height(24).MaxWidth(240).PadX(8).Radius(7).Items(ui.Center).Gap(5).
-				Background(sp.BgPill).Border(1, sp.LineSubtle).
-				Children(func() {
-					ui.Icon(icon).Size(11.5, 11.5).Color(iconCol)
-					ui.Text(name).FontSize(11).Weight(gfx.WeightMedium).Color(sp.Ink1).Ellipsis()
-					if att.SizeBytes > 0 {
-						ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
-					}
-				})
+			relPath, canOpen := c.resolveCachedAttachmentRelPath(workDir, index, indexRev, att.Path)
+			nameCol := sp.Ink1
+			chip := ui.Row().Height(24).MaxWidth(240).PadX(8).Radius(7).Items(ui.Center).Gap(5).
+				Background(sp.BgPill).Border(1, sp.LineSubtle)
+			if canOpen {
+				nameCol = sp.AccSky
+				chip.Hit(ui.ID(), "打开消息附件 "+name).
+					Tooltip("在右侧面板查看 " + relPath).
+					Hover(ui.Look{}.Background(sp.TintSky))
+			}
+			chip.Children(func() {
+				ui.Icon(icon).Size(11.5, 11.5).Color(iconCol).Shrink(0)
+				ui.Text(name).FontSize(11).Weight(gfx.WeightMedium).Color(nameCol).Ellipsis()
+				if att.SizeBytes > 0 {
+					ui.Text(formatAttachmentSize(att.SizeBytes)).FontSize(11).Color(sp.Ink3).Shrink(0)
+				}
+			})
+			if canOpen && chip.Clicked() {
+				c.openWorkspaceFileInInspector(relPath, 0, false)
+			}
 		}
 	})
 }

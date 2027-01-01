@@ -487,6 +487,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 					c.renderMessageAttachments(sp, m.Attachments)
 					if strings.TrimSpace(m.Text) != "" {
 						ui.Wrap(m.Text).FontSize(14).LineHeight(22).Color(sp.Ink1)
+						c.renderUserMessageFileRefs(sp, m)
 					}
 				})
 		})
@@ -516,7 +517,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 		if len(m.Segments) > 0 {
 			for i := 0; i < len(m.Segments); {
 				if m.Segments[i].Kind == SegmentText {
-					c.renderMarkdownBlock(sp, fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState)
+					c.renderMarkdownBlock(sp, fmt.Sprintf("回复正文 %s_%d", m.TurnID, i), m.Segments[i].Text, &m.Segments[i].mdState, &m.Segments[i].mdLinks)
 					i++
 					continue
 				}
@@ -533,7 +534,7 @@ func (c *StudioController) renderChatMessage(pal emui.EmberPalette, sp StudioPal
 			if len(m.Tools) > 0 {
 				c.renderToolTimeline(sp, m)
 			}
-			c.renderMarkdownBlock(sp, "回复正文 "+m.TurnID, m.Text, &m.mdState)
+			c.renderMarkdownBlock(sp, "回复正文 "+m.TurnID, m.Text, &m.mdState, &m.mdLinks)
 		}
 
 		for i := range m.Permissions {
@@ -723,7 +724,7 @@ func (c *StudioController) renderThinkingBlock(sp StudioPalette, hitKey, text, k
 	}
 }
 
-func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text string, statePtr **markdown.State) {
+func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text string, statePtr **markdown.State, linkCache *markdownLinkCache) {
 	if text == "" {
 		return
 	}
@@ -739,9 +740,17 @@ func (c *StudioController) renderMarkdownBlock(sp StudioPalette, label, text str
 				Highlight:  c.hooks.HighlightCode,
 			},
 		}
+		bindMarkdownFileLinkPointer(*statePtr, func(relPath string, line int) {
+			c.openWorkspaceFileInInspector(relPath, line, false)
+		})
+	}
+	source := text
+	if workDir := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir); workDir != "" && linkCache != nil {
+		index, indexRev := c.workspaceFileIndexFor(workDir)
+		source = linkCache.resolve(workDir, "", text, index, indexRev)
 	}
 	(*statePtr).Look = studioMarkdownLook(sp)
-	(*statePtr).Source = text
+	(*statePtr).Source = source
 	h := (*statePtr).Height()
 	if h <= 0 {
 		h = float32(strings.Count(text, "\n")+2) * 24
@@ -814,6 +823,15 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 	if th != nil && th.WorkspaceMode == store.WorkspaceModeWorktree {
 		scopeLabel = "Worktree 范围"
 	}
+	var permRelPath string
+	var permLine int
+	var permHasFile bool
+	if perm.CommandOrPath != "" {
+		if wd := strings.TrimSpace(c.activeRightWorkspaceContext().WorkDir); wd != "" {
+			index, indexRev := c.workspaceFileIndexFor(wd)
+			permRelPath, permLine, permHasFile = perm.fileCache.resolve(wd, perm.CommandOrPath, index, indexRev)
+		}
+	}
 	ui.Column().FillWidth().Pad(14).Gap(10).Radius(12).
 		Background(sp.BgElevated).Border(1, sp.LineDefault).
 		Children(func() {
@@ -878,6 +896,21 @@ func (c *StudioController) renderPermissionCard(pal emui.EmberPalette, sp Studio
 				})
 				if denyBtn.Clicked() {
 					sendDecision(false, false)
+				}
+
+				if permHasFile {
+					viewBtn := ui.Row().Height(28).PadX(10).Center().Radius(8).Gap(5).
+						Background(sp.BgPill).Border(1, sp.LineSubtle).
+						Hit(ui.ID(), "查看审批文件 "+perm.RequestID).
+						Tooltip("在右侧面板查看 " + formatFileLocation(permRelPath, permLine)).
+						Hover(ui.Look{}.Background(sp.TintSky))
+					viewBtn.Children(func() {
+						ui.Icon(emui.IconFileText).Size(12, 12).Color(sp.AccSky)
+						ui.Text("查看文件").FontSize(12).Color(sp.AccSky)
+					})
+					if viewBtn.Clicked() {
+						c.openWorkspaceFileInInspector(permRelPath, permLine, false)
+					}
 				}
 			})
 		})

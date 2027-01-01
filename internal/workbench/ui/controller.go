@@ -82,16 +82,17 @@ type StudioController struct {
 	studio       StudioPalette
 	settingsHost *emui.SettingsHost
 
-	sidebarSplit      ui.SplitterState
-	diffSplit         ui.SplitterState
-	termSplit         ui.SplitterState
-	workspaceTotalW   float32
-	workspaceTotalH   float32
-	desiredDiffW      float32
-	desiredTermH      float32
-	lastSyncedDiffPos float32
-	lastSyncedTermPos float32
-	composerID        gfx.ID
+	sidebarSplit        ui.SplitterState
+	diffSplit           ui.SplitterState
+	termSplit           ui.SplitterState
+	workspaceTotalW     float32
+	workspaceTotalH     float32
+	desiredDiffW        float32
+	desiredTermH        float32
+	lastSyncedDiffPos   float32
+	lastSyncedTermPos   float32
+	composerID          gfx.ID
+	attachmentPathCache workspaceAttachmentPathCache
 
 	state StudioState
 
