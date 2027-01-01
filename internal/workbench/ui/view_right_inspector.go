@@ -154,6 +154,12 @@ func NewRightInspectorState(diff *DiffPanelState, initialTab RightPanelTab, cbs 
 			r.diff.RefreshAsync(onUpd)
 			r.explorer.RefreshAsync(onUpd)
 		},
+		OnOpenFile: func(relPath string, line int) {
+			r.OpenFile(relPath, line, false, r.getOnUpdated())
+		},
+		GetFileIndex: func(workDir string) (*worktree.WorkspaceFileIndex, uint64) {
+			return r.FileIndexSnapshotFor(workDir, r.getOnUpdated())
+		},
 		OnAttachFile:    cbs.OnAttachFile,
 		OnOpenExternal:  r.openExternal,
 		OnReviewComment: cbs.OnReviewComment,
@@ -307,6 +313,15 @@ func (r *RightInspectorState) Close() {
 	if r.search != nil {
 		r.search.Close()
 	}
+}
+
+// FileIndexSnapshotFor forwards a non-blocking precompiled workspace file index request to the explorer.
+func (r *RightInspectorState) FileIndexSnapshotFor(workDir string, onUpdated func()) (*worktree.WorkspaceFileIndex, uint64) {
+	if r == nil || r.explorer == nil {
+		return nil, 0
+	}
+	r.setOnUpdated(onUpdated)
+	return r.explorer.FileIndexSnapshotFor(workDir, onUpdated)
 }
 
 // OpenFile switches to the Files tab, highlights relPath in the tree, and opens it in the viewer/editor.

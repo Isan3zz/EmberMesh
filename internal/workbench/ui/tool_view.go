@@ -95,16 +95,26 @@ func (c *StudioController) resolveToolCardFile(tool *ToolCardItem, target, rawIn
 		return "", 0, false
 	}
 	sig := target + "\x00" + rawIn
+	index, indexRev := c.workspaceFileIndexFor(wd)
 	if tool.resolvedChecked &&
 		tool.resolvedWorkDir == wd &&
 		tool.resolvedSig == sig &&
+		tool.resolvedIndexRev == indexRev &&
 		(tool.resolvedRelPath != "" || tool.resolvedDone == tool.Done) {
 		return tool.resolvedRelPath, tool.resolvedLine, tool.resolvedRelPath != ""
 	}
-	rel, ln, matched := worktree.ResolveToolFilePath(wd, target, rawIn)
+	var rel string
+	var ln int
+	var matched bool
+	if index != nil {
+		rel, ln, matched = index.ResolveToolFilePath(target, rawIn)
+	} else {
+		rel, ln, matched = worktree.ResolveToolFilePath(wd, target, rawIn)
+	}
 	tool.resolvedWorkDir = wd
 	tool.resolvedSig = sig
 	tool.resolvedDone = tool.Done
+	tool.resolvedIndexRev = indexRev
 	tool.resolvedChecked = true
 	if matched {
 		tool.resolvedRelPath = rel
@@ -210,10 +220,23 @@ func (c *StudioController) renderToolTimelineRow(sp StudioPalette, tool *ToolCar
 	hdr.Children(func() {
 		ui.Row().Grow(1).Items(ui.Center).Gap(7).Clip().Children(func() {
 			ui.Icon(meta.icon).Size(13, 13).Color(iconCol).Shrink(0)
-			ui.Row().Grow(1).Items(ui.Baseline).Gap(7).Clip().Children(func() {
+			ui.Row().Grow(1).Items(ui.Center).Gap(7).Clip().Children(func() {
 				ui.Text(meta.verb).FontSize(12).Weight(gfx.WeightMedium).Color(sp.Ink1).Shrink(0)
 				if target != "" {
-					ui.Text(target).Grow(1).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2).Ellipsis()
+					if hasFile {
+						fileLink := ui.Row().PadX(5).PadY(1).Radius(4).Items(ui.Center).Clip().
+							Hit(ui.ID(), "打开工具文件 "+relPath).
+							Tooltip("在右侧面板查看 " + formatFileLocation(relPath, line)).
+							Hover(ui.Look{}.Background(sp.TintSky))
+						fileLink.Children(func() {
+							ui.Text(target).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.AccSky).Ellipsis()
+						})
+						if fileLink.Clicked() {
+							c.openWorkspaceFileInInspector(relPath, line, false)
+						}
+					} else {
+						ui.Text(target).Grow(1).FontSize(11.5).MonoFace(emui.CodeMonoFace()).Color(sp.Ink2).Ellipsis()
+					}
 				}
 			})
 		})

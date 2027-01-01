@@ -35,6 +35,8 @@ var nextPreviewBitmapID atomic.Uint64
 // FileViewerCallbacks connects file viewer actions back to the inspector and workbench shell.
 type FileViewerCallbacks struct {
 	OnFileSaved     func(relPath string)
+	OnOpenFile      func(relPath string, line int)
+	GetFileIndex    func(workDir string) (*worktree.WorkspaceFileIndex, uint64)
 	OnAttachFile    func(relPath string)
 	OnOpenExternal  func(relPath string, line int)
 	OnReviewComment func(formatted string, sendNow bool)
@@ -79,6 +81,7 @@ type openFileTab struct {
 	externallyDeleted   bool
 	markdownPreview     bool
 	mdState             *markdown.State
+	mdLinks             markdownLinkCache
 	code                codeTabState
 	bitmap              gfx.Bitmap
 	imgW, imgH          int
@@ -1269,9 +1272,32 @@ func (v *FileViewerState) renderMarkdownPreview(sp StudioPalette, tab *openFileT
 				Highlight:  highlight.MarkdownHighlighter(),
 			},
 		}
+		bindMarkdownFileLinkPointer(tab.mdState, func(relPath string, line int) {
+			if v.callbacks.OnOpenFile != nil {
+				v.callbacks.OnOpenFile(relPath, line)
+				return
+			}
+			v.OpenFile(relPath, line, false, v.activeOnUpdated)
+		})
+	}
+	v.mu.Lock()
+	workDir := v.workDir
+	v.mu.Unlock()
+	linkedSource := source
+	if workDir != "" {
+		baseDir := path.Dir(tab.relPath)
+		if baseDir == "." {
+			baseDir = ""
+		}
+		var index *worktree.WorkspaceFileIndex
+		var indexRev uint64
+		if v.callbacks.GetFileIndex != nil {
+			index, indexRev = v.callbacks.GetFileIndex(workDir)
+		}
+		linkedSource = tab.mdLinks.resolve(workDir, baseDir, source, index, indexRev)
 	}
 	tab.mdState.Look = studioMarkdownLook(sp)
-	tab.mdState.Source = source
+	tab.mdState.Source = linkedSource
 	h := tab.mdState.Height()
 	if h <= 0 {
 		h = float32(strings.Count(source, "\n")+2) * 21

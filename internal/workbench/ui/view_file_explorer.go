@@ -55,8 +55,11 @@ type FileExplorerState struct {
 	rootLoading     bool
 	errText         string
 	allFiles        []string
+	allFilesIndex   *worktree.WorkspaceFileIndex
 	allFilesLoaded  bool
 	allFilesLoading bool
+	allFilesFailed  bool
+	allFilesRev     uint64
 	hasActiveFilter bool
 	crudSeq         uint64
 	pendingCrud     *explorerCrudResult
@@ -116,8 +119,11 @@ func (f *FileExplorerState) SetWorkDir(workDir string, onUpdated func()) {
 	f.rootLoading = false
 	f.errText = ""
 	f.allFiles = nil
+	f.allFilesIndex = nil
 	f.allFilesLoaded = false
 	f.allFilesLoading = false
+	f.allFilesFailed = false
+	f.allFilesRev++
 	f.hasActiveFilter = false
 	f.crudSeq++
 	f.pendingCrud = nil
@@ -161,7 +167,7 @@ func (f *FileExplorerState) RefreshAsync(onUpdated func()) {
 			dirs = append(dirs, dir)
 		}
 	}
-	reloadIndex := f.allFilesLoaded || f.hasActiveFilter
+	reloadIndex := f.allFilesLoaded || f.hasActiveFilter || f.allFilesFailed
 	f.mu.Unlock()
 
 	go func() {
@@ -182,10 +188,12 @@ func (f *FileExplorerState) RefreshAsync(onUpdated func()) {
 		}
 
 		var idxFiles []string
+		var compiledIdx *worktree.WorkspaceFileIndex
 		var idxOK bool
 		if reloadIndex {
 			if list, err := worktree.ListWorkspaceFiles(context.Background(), workDir, worktree.DefaultMaxIndexFiles); err == nil {
 				idxFiles = list
+				compiledIdx = worktree.NewWorkspaceFileIndex(workDir, list, len(list) < worktree.DefaultMaxIndexFiles)
 				idxOK = true
 			}
 		}
@@ -210,8 +218,11 @@ func (f *FileExplorerState) RefreshAsync(onUpdated func()) {
 			f.rootLoading = false
 			if idxOK {
 				f.allFiles = idxFiles
+				f.allFilesIndex = compiledIdx
 				f.allFilesLoaded = true
 				f.allFilesLoading = false
+				f.allFilesFailed = false
+				f.allFilesRev++
 			}
 		}
 		f.mu.Unlock()
@@ -260,11 +271,39 @@ func (f *FileExplorerState) loadDirAsync(relDir string, onUpdated func()) {
 	}()
 }
 
+// FileIndexSnapshotFor returns the precompiled immutable workspace file index and revision for
+// workDir without blocking the UI thread. When workDir matches the active explorer root and the
+// index has not yet been loaded, it triggers one asynchronous background load and invokes onUpdated.
+func (f *FileExplorerState) FileIndexSnapshotFor(workDir string, onUpdated func()) (*worktree.WorkspaceFileIndex, uint64) {
+	clean := strings.TrimSpace(workDir)
+	if clean == "" {
+		return nil, 0
+	}
+	f.mu.Lock()
+	if f.workDir != clean {
+		f.mu.Unlock()
+		return nil, 0
+	}
+	if f.allFilesLoaded {
+		idx := f.allFilesIndex
+		rev := f.allFilesRev
+		f.mu.Unlock()
+		return idx, rev
+	}
+	rev := f.allFilesRev
+	shouldLoad := !f.allFilesLoading && !f.allFilesFailed
+	f.mu.Unlock()
+	if shouldLoad {
+		f.ensureFileIndexAsync(onUpdated)
+	}
+	return nil, rev
+}
+
 func (f *FileExplorerState) ensureFileIndexAsync(onUpdated func()) {
 	f.mu.Lock()
 	workDir := f.workDir
 	gen := f.generation
-	if workDir == "" || f.allFilesLoaded || f.allFilesLoading {
+	if workDir == "" || f.allFilesLoaded || f.allFilesLoading || f.allFilesFailed {
 		f.mu.Unlock()
 		return
 	}
@@ -273,16 +312,27 @@ func (f *FileExplorerState) ensureFileIndexAsync(onUpdated func()) {
 
 	go func() {
 		files, err := worktree.ListWorkspaceFiles(context.Background(), workDir, worktree.DefaultMaxIndexFiles)
+		var compiledIdx *worktree.WorkspaceFileIndex
+		if err == nil {
+			compiledIdx = worktree.NewWorkspaceFileIndex(workDir, files, len(files) < worktree.DefaultMaxIndexFiles)
+		}
+		notify := false
 		f.mu.Lock()
 		if f.generation == gen && f.workDir == workDir {
 			f.allFilesLoading = false
 			if err == nil {
 				f.allFiles = files
+				f.allFilesIndex = compiledIdx
 				f.allFilesLoaded = true
+				f.allFilesFailed = false
+				f.allFilesRev++
+				notify = true
+			} else {
+				f.allFilesFailed = true
 			}
 		}
 		f.mu.Unlock()
-		if onUpdated != nil {
+		if notify && onUpdated != nil {
 			onUpdated()
 		}
 	}()
