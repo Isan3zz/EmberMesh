@@ -105,7 +105,7 @@ func classifyToolKind(name, acpKind, mcpServer string, args map[string]any) stri
 		return "write"
 	case hasAnyKey(args, "Target", "Replacement", "old_string", "new_string", "Edits", "changes"):
 		return "edit"
-	case hasAnyKey(args, "Path", "file_path", "path", "TargetFile", "AbsolutePath"):
+	case hasAnyKey(args, "Path", "file_path", "filePath", "filepath", "path", "TargetFile", "target_file", "TargetPath", "target_path", "AbsolutePath"):
 		return "read"
 	case mcpServer != "":
 		return "mcp"
@@ -227,12 +227,12 @@ func FormatToolOutput(raw string) string {
 }
 
 func extractPathFromArgs(args map[string]any) string {
-	if p := firstStringVal(args, "Path", "file_path", "path", "TargetFile", "AbsolutePath", "file"); p != "" {
+	if p := firstStringVal(args, "Path", "file_path", "filePath", "filepath", "path", "TargetFile", "target_file", "TargetPath", "target_path", "AbsolutePath", "file"); p != "" {
 		return p
 	}
 	if changes, ok := args["changes"].([]any); ok && len(changes) > 0 {
 		if cm, ok := changes[0].(map[string]any); ok {
-			if p := firstStringVal(cm, "path", "file", "file_path"); p != "" {
+			if p := firstStringVal(cm, "path", "file", "file_path", "filePath"); p != "" {
 				return p
 			}
 		}
