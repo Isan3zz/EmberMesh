@@ -289,21 +289,40 @@ func WriteWorkspaceFile(workDir, relPath, content string, preserveCRLF bool) (mo
 // ResolveToolFilePath extracts a workspace-relative file path and optional 1-based line number
 // from a tool call's target summary and/or raw input payload.
 func ResolveToolFilePath(workDir, rawTarget, rawInput string) (relPath string, line int, ok bool) {
-	absRoot, realRoot, err := resolveWorkspaceRoot(workDir)
-	if err != nil {
+	return ResolveToolFilePathWithIndex(workDir, rawTarget, rawInput, nil)
+}
+
+// ResolveToolFilePathWithIndex extracts a workspace-relative file path and optional 1-based line
+// number from a tool call's target summary and/or raw input payload, falling back to unique matches
+// in indexFiles when the tool summary uses a compacted path (e.g. "ui/controller.go").
+func ResolveToolFilePathWithIndex(workDir, rawTarget, rawInput string, indexFiles []string) (relPath string, line int, ok bool) {
+	resolver, valid := newWorkspaceRefResolver(workDir, "", indexFiles)
+	if !valid {
 		return "", 0, false
 	}
+	return resolveToolFilePathWithResolver(resolver, rawTarget, rawInput)
+}
 
-	candidates, targetPath, targetLine := extractToolFileCandidates(rawTarget, rawInput)
+// ResolveToolFilePath extracts a workspace-relative file path and optional 1-based line number
+// using this precompiled workspace index.
+func (idx *WorkspaceFileIndex) ResolveToolFilePath(rawTarget, rawInput string) (relPath string, line int, ok bool) {
+	if idx == nil {
+		return "", 0, false
+	}
+	return resolveToolFilePathWithResolver(newWorkspaceRefResolverFromIndex(idx, ""), rawTarget, rawInput)
+}
+
+func resolveToolFilePathWithResolver(resolver *workspaceRefResolver, rawTarget, rawInput string) (relPath string, line int, ok bool) {
+	candidates, targetRaw := extractToolFileCandidates(rawTarget, rawInput)
 	for _, cand := range candidates {
-		cleanRel, matched := resolveCandidateWorkspaceFile(absRoot, realRoot, cand.rawPath)
+		cleanRel, parsedLine, matched := resolver.resolve(cand.rawRef)
 		if !matched {
 			continue
 		}
-		matchedLine := cand.line
-		if matchedLine == 0 && targetLine > 0 && targetPath != "" {
-			if tRel, tOK := resolveCandidateWorkspaceFile(absRoot, realRoot, targetPath); tOK && tRel == cleanRel {
-				matchedLine = targetLine
+		matchedLine := firstPositive(parsedLine, cand.line)
+		if matchedLine == 0 && targetRaw != "" {
+			if tRel, tLine, tOK := resolver.resolve(targetRaw); tOK && tRel == cleanRel && tLine > 0 {
+				matchedLine = tLine
 			}
 		}
 		return cleanRel, matchedLine, true
@@ -312,8 +331,8 @@ func ResolveToolFilePath(workDir, rawTarget, rawInput string) (relPath string, l
 }
 
 type toolFileCandidate struct {
-	rawPath string
-	line    int
+	rawRef string
+	line   int
 }
 
 func resolveWorkspaceRoot(workDir string) (absRoot, realRoot string, err error) {
@@ -645,28 +664,63 @@ func atomicWriteFile(absPath string, data []byte, mode fs.FileMode) error {
 	return nil
 }
 
-func extractToolFileCandidates(rawTarget, rawInput string) (candidates []toolFileCandidate, targetPath string, targetLine int) {
+var toolFileJSONKeys = []string{
+	"file_path",
+	"filePath",
+	"filepath",
+	"path",
+	"Path",
+	"TargetFile",
+	"target_file",
+	"TargetPath",
+	"target_path",
+	"AbsolutePath",
+	"file",
+	"filename",
+}
+
+func extractToolFileCandidates(rawTarget, rawInput string) (candidates []toolFileCandidate, targetRaw string) {
+	appendCand := func(raw string, fallbackLine int) {
+		cleaned := stripWrappingQuotes(raw)
+		if cleaned == "" {
+			return
+		}
+		candidates = append(candidates, toolFileCandidate{
+			rawRef: cleaned,
+			line:   fallbackLine,
+		})
+	}
+
 	trimmedInput := strings.TrimSpace(rawInput)
 	var jsonLine int
 	if strings.HasPrefix(trimmedInput, "{") {
 		var obj map[string]any
 		if json.Unmarshal([]byte(trimmedInput), &obj) == nil && len(obj) > 0 {
 			jsonLine = extractJSONLine(obj)
-			for _, key := range []string{"file_path", "path", "Path", "TargetFile", "AbsolutePath", "file", "filename"} {
-				rawVal, ok := obj[key].(string)
-				if !ok {
-					continue
+			for _, key := range toolFileJSONKeys {
+				if rawVal, ok := obj[key].(string); ok {
+					appendCand(rawVal, jsonLine)
 				}
-				cleaned := stripWrappingQuotes(rawVal)
-				if cleaned == "" {
-					continue
+			}
+			if changes, ok := obj["changes"].([]any); ok {
+				for _, item := range changes {
+					cm, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					itemLine := firstPositive(extractJSONLine(cm), jsonLine)
+					for _, key := range []string{"path", "file", "file_path", "filePath"} {
+						if rawVal, ok := cm[key].(string); ok {
+							appendCand(rawVal, itemLine)
+						}
+					}
 				}
-				p, l := splitPathAndLine(cleaned)
-				if p != "" {
-					candidates = append(candidates, toolFileCandidate{
-						rawPath: p,
-						line:    firstPositive(l, jsonLine),
-					})
+			}
+			if files, ok := obj["files"].([]any); ok {
+				for _, item := range files {
+					if rawVal, ok := item.(string); ok {
+						appendCand(rawVal, jsonLine)
+					}
 				}
 			}
 		}
@@ -674,13 +728,8 @@ func extractToolFileCandidates(rawTarget, rawInput string) (candidates []toolFil
 
 	cleanedTarget := stripWrappingQuotes(rawTarget)
 	if cleanedTarget != "" {
-		targetPath, targetLine = splitPathAndLine(cleanedTarget)
-		if targetPath != "" {
-			candidates = append(candidates, toolFileCandidate{
-				rawPath: targetPath,
-				line:    firstPositive(targetLine, jsonLine),
-			})
-		}
+		targetRaw = cleanedTarget
+		appendCand(cleanedTarget, jsonLine)
 	}
 
 	if trimmedInput != "" && !strings.HasPrefix(trimmedInput, "{") {
@@ -688,15 +737,10 @@ func extractToolFileCandidates(rawTarget, rawInput string) (candidates []toolFil
 		if idx := strings.IndexAny(firstLine, "\r\n"); idx >= 0 {
 			firstLine = firstLine[:idx]
 		}
-		cleaned := stripWrappingQuotes(firstLine)
-		if cleaned != "" {
-			if p, l := splitPathAndLine(cleaned); p != "" {
-				candidates = append(candidates, toolFileCandidate{rawPath: p, line: l})
-			}
-		}
+		appendCand(firstLine, 0)
 	}
 
-	return candidates, targetPath, targetLine
+	return candidates, targetRaw
 }
 
 func extractJSONLine(obj map[string]any) int {
@@ -714,132 +758,6 @@ func extractJSONLine(obj map[string]any) int {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 				return n
 			}
-		}
-	}
-	return 0
-}
-
-func stripWrappingQuotes(s string) string {
-	s = strings.TrimSpace(s)
-	for len(s) >= 2 {
-		first, last := s[0], s[len(s)-1]
-		if (first == '"' && last == '"') ||
-			(first == '\'' && last == '\'') ||
-			(first == '`' && last == '`') {
-			s = strings.TrimSpace(s[1 : len(s)-1])
-			continue
-		}
-		break
-	}
-	return s
-}
-
-func splitPathAndLine(raw string) (string, int) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", 0
-	}
-	if base, lineNum, ok := splitHashLineAnchor(s); ok {
-		return base, lineNum
-	}
-	if base, lineNum, ok := splitTrailingColonLineRange(s); ok {
-		return base, lineNum
-	}
-	base, firstNum, ok := splitTrailingPositiveColonInt(s)
-	if !ok {
-		return s, 0
-	}
-	if prevBase, lineNum, ok2 := splitTrailingPositiveColonInt(base); ok2 {
-		return prevBase, lineNum
-	}
-	return base, firstNum
-}
-
-func splitHashLineAnchor(s string) (prefix string, line int, ok bool) {
-	idx := strings.LastIndexByte(s, '#')
-	if idx <= 0 {
-		return "", 0, false
-	}
-	frag := s[idx+1:]
-	if len(frag) < 2 || (frag[0] != 'L' && frag[0] != 'l') {
-		return "", 0, false
-	}
-	rest := frag[1:]
-	if dash := strings.IndexByte(rest, '-'); dash >= 0 {
-		startNum, ok1 := parsePositiveASCIIInt(rest[:dash])
-		endPart := rest[dash+1:]
-		if len(endPart) > 0 && (endPart[0] == 'L' || endPart[0] == 'l') {
-			endPart = endPart[1:]
-		}
-		if _, ok2 := parsePositiveASCIIInt(endPart); !ok1 || !ok2 {
-			return "", 0, false
-		}
-		return s[:idx], startNum, true
-	}
-	startNum, ok1 := parsePositiveASCIIInt(rest)
-	if !ok1 {
-		return "", 0, false
-	}
-	return s[:idx], startNum, true
-}
-
-func splitTrailingColonLineRange(s string) (prefix string, line int, ok bool) {
-	idx := strings.LastIndexByte(s, ':')
-	if idx <= 0 || (idx == 1 && isASCIIAlpha(s[0])) {
-		return "", 0, false
-	}
-	suffix := s[idx+1:]
-	dash := strings.IndexByte(suffix, '-')
-	if dash <= 0 {
-		return "", 0, false
-	}
-	startNum, ok1 := parsePositiveASCIIInt(suffix[:dash])
-	if _, ok2 := parsePositiveASCIIInt(suffix[dash+1:]); !ok1 || !ok2 {
-		return "", 0, false
-	}
-	return s[:idx], startNum, true
-}
-
-func splitTrailingPositiveColonInt(s string) (prefix string, num int, ok bool) {
-	idx := strings.LastIndexByte(s, ':')
-	if idx <= 0 {
-		return "", 0, false
-	}
-	// Preserve Windows drive letter prefix such as "D:\..." or "D:...".
-	if idx == 1 && isASCIIAlpha(s[0]) {
-		return "", 0, false
-	}
-	n, ok := parsePositiveASCIIInt(s[idx+1:])
-	if !ok {
-		return "", 0, false
-	}
-	return s[:idx], n, true
-}
-
-func parsePositiveASCIIInt(s string) (int, bool) {
-	if s == "" || !isASCIIDigits(s) {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n <= 0 {
-		return 0, false
-	}
-	return n, true
-}
-
-func isASCIIDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func firstPositive(vals ...int) int {
-	for _, v := range vals {
-		if v > 0 {
-			return v
 		}
 	}
 	return 0
